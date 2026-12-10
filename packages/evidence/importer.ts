@@ -1,0 +1,184 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import sharp from "sharp";
+import type { Candidate, Field } from "../contracts/model.js";
+import { LiRAError } from "../contracts/errors.js";
+
+export const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_PIXELS = 20_000_000;
+const MAX_PAGES = 15;
+const BUDGET_MS = 35_000;
+const exec = promisify(execFile);
+const markers: Record<string, Field> = {
+  "SURVEY NUMBER": "PARCEL", "SURVEY NO.": "PARCEL", "SURVEY NO": "PARCEL",
+  "SY. NO.": "PARCEL", "SY. NO": "PARCEL", "SY NO.": "PARCEL", "SY NO": "PARCEL",
+  "PARCEL": "PARCEL", "ಸರ್ವೇ ಸಂಖ್ಯೆ": "PARCEL", "ಸರ್ವೆ ಸಂಖ್ಯೆ": "PARCEL",
+  "EXTENT": "EXTENT", "LAND EXTENT": "EXTENT", "ವಿಸ್ತೀರ್ಣ": "EXTENT", "HOLDER": "HOLDER", "ಹಕ್ಕುದಾರ": "HOLDER",
+  "VILLAGE": "VILLAGE", "ಗ್ರಾಮ": "VILLAGE", "RELATIONSHIP": "RELATIONSHIP",
+  "ENCUMBRANCE": "ENCUMBRANCE", "BOUNDARY": "BOUNDARY",
+};
+export type EvidenceKind = "pdf" | "jpeg" | "png";
+export interface Extraction {
+  pages: number;
+  sha256: string;
+  status: "CANDIDATES" | "NEEDS_SOURCE";
+  candidates: Candidate[];
+}
+export interface Extractor {
+  extract(bytes: Buffer, format: EvidenceKind, sourceId: string, signal?: AbortSignal): Promise<Extraction>;
+}
+
+export function sniff(bytes: Buffer, contentType: string): EvidenceKind {
+  if (bytes.length > MAX_BYTES) throw new LiRAError(413, "SOURCE_TOO_LARGE");
+  let format: EvidenceKind | undefined;
+  if (bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) format = "pdf";
+  else if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) format = "png";
+  else if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) format = "jpeg";
+  if (!format || contentType !== "image/" + format && !(format === "pdf" && contentType === "application/pdf")) {
+    throw new LiRAError(415, "UNSUPPORTED_SOURCE");
+  }
+  if (format === "pdf") {
+    const raw = bytes.toString("latin1");
+    // PDF names allow hex-encoded characters. Inspect without unescaping any document text into a command.
+    const names = raw.replace(/#([a-f\d]{2})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)));
+    if (!/%%EOF\s*$/.test(raw) || /\/(?:Encrypt|JavaScript|JS|Launch|EmbeddedFiles?|Filespec|OpenAction|RichMedia|XFA|URI|GoToR|GoToE|SubmitForm|ImportData|AA)\b/.test(names)) {
+      throw new LiRAError(422, "UNSAFE_OR_LOCKED_PDF");
+    }
+  }
+  return format;
+}
+
+function binary(name: string) {
+  if (process.platform !== "win32") return name === "tesseract" ? process.env.LIRA_TESSERACT_PATH || name : process.env.LIRA_POPPLER_DIR ? join(process.env.LIRA_POPPLER_DIR, name) : name;
+  if (name === "tesseract") return process.env.LIRA_TESSERACT_PATH ||
+    [join(process.env.ProgramFiles ?? "C:/Program Files", "Tesseract-OCR", "tesseract.exe")].find(existsSync) || name;
+  if (process.env.LIRA_POPPLER_DIR) return join(process.env.LIRA_POPPLER_DIR, name + ".exe");
+  const installed = join(process.env.LOCALAPPDATA ?? tmpdir(), "Microsoft", "WinGet", "Packages");
+  if (existsSync(installed)) {
+    const packageDir = readdirSync(installed).find(entry => entry.startsWith("oschwartz10612.Poppler_"));
+    if (packageDir) {
+      const directory = join(installed, packageDir);
+      for (const release of readdirSync(directory)) {
+        const path = join(directory, release, "Library", "bin", name + ".exe");
+        if (existsSync(path)) return path;
+      }
+    }
+  }
+  return name;
+}
+
+function fromText(text: string, pageIndex: number, sourceId: string, method: "text" | "ocr"): Candidate[] {
+  const candidates: Candidate[] = [];
+  for (const [lineIndex, line] of text.split(/\r?\n/).entries()) {
+    const match = /^\s*([^:=]{2,45})\s*[:=]\s*(.{1,160})$/.exec(line);
+    if (!match) continue;
+    const label = match[1]!.trim().replace(/^[*+•·-]\s+/, "").replace(/\s+/g, " ").normalize("NFC").toUpperCase();
+    const fieldCode = markers[label];
+    if (fieldCode) candidates.push({ fieldCode, original: match[2]!, pointer: { sourceId, pageIndex,
+      field: (method === "ocr" ? "ocr-line-" : "line-") + (lineIndex + 1) } });
+    if (candidates.length >= 12) break;
+  }
+  return candidates;
+}
+
+export class LocalExtractor implements Extractor {
+  readonly root: string;
+  private busy = 0;
+  constructor(root = resolve(process.env.LIRA_TEMP_ROOT ?? join(tmpdir(), "lira-transient"))) { this.root = root; }
+
+  async cleanup() {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    for (const entry of await readdir(this.root, { withFileTypes: true })) {
+      const match = /^work-(\d+)-[A-Za-z0-9]+$/.exec(entry.name);
+      if (!entry.isDirectory() || !match) continue;
+      let alive = true;
+      try { process.kill(Number(match[1]), 0); } catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+      if (!alive) await rm(join(this.root, entry.name), { recursive: true, force: true });
+    }
+  }
+
+  async extract(bytes: Buffer, format: EvidenceKind, sourceId: string, signal?: AbortSignal): Promise<Extraction> {
+    if (this.busy >= 2) throw new LiRAError(429, "DESK_BUSY");
+    this.busy += 1;
+    let directory: string | undefined;
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const budget = AbortSignal.timeout(BUDGET_MS);
+    const operation = signal ? AbortSignal.any([signal, budget]) : budget;
+    try {
+      sniff(bytes, format === "pdf" ? "application/pdf" : "image/" + format);
+      operation.throwIfAborted();
+      await mkdir(this.root, { recursive: true, mode: 0o700 });
+      directory = await mkdtemp(join(this.root, "work-" + process.pid + "-"));
+      const cwd = directory;
+      const run = async (name: string, args: string[]) => {
+        const { stdout } = await exec(binary(name), args, {
+          cwd, signal: operation, timeout: 15_000, maxBuffer: 1024 * 1024, windowsHide: true, shell: false,
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
+            TEMP: cwd, TMP: cwd, LANG: "C", LC_ALL: "C", OMP_THREAD_LIMIT: "1", HOME: cwd,
+            HTTP_PROXY: "http://127.0.0.1:1", HTTPS_PROXY: "http://127.0.0.1:1" },
+        });
+        return stdout;
+      };
+      const ocr = (file: string) => run("tesseract", [file, "stdout", "--tessdata-dir",
+        resolve(process.env.TESSDATA_PREFIX ?? "packages/evidence/tessdata"), "-l", "kan+eng", "--psm", "11"]);
+      const upload = join(cwd, "source." + format);
+      let pages = 1;
+      const candidates: Candidate[] = [];
+      if (format === "pdf") {
+        await writeFile(upload, bytes, { mode: 0o600, flag: "wx" });
+        const info = await run("pdfinfo", [upload]);
+        if (!/^Encrypted:\s+no\b/im.test(info) || !/^JavaScript:\s+no\b/im.test(info)) throw new LiRAError(422, "UNSAFE_OR_LOCKED_PDF");
+        pages = Number(/^Pages:\s+(\d+)/im.exec(info)?.[1]);
+        if (!Number.isInteger(pages) || pages < 1 || pages > MAX_PAGES) throw new LiRAError(422, "PDF_PAGE_LIMIT");
+        const attached = await run("pdfdetach", ["-list", upload]);
+        if (!/^0 embedded files/i.test(attached)) throw new LiRAError(422, "UNSAFE_OR_LOCKED_PDF");
+        const text = await run("pdftotext", ["-f", "1", "-l", String(pages), "-layout", "-enc", "UTF-8", upload, "-"]);
+        const extractedPages = text.split("\f");
+        for (let index = 0; index < pages && candidates.length < 30; index++) {
+          candidates.push(...fromText(extractedPages[index] ?? "", index, sourceId, "text"));
+        }
+        let ocrPages = 0;
+        for (let index = 0; index < pages && ocrPages < 3 && candidates.length < 30; index++) {
+          const found = new Set(candidates.filter(row => row.pointer.pageIndex === index).map(row => row.fieldCode));
+          if (found.has("PARCEL") && found.has("EXTENT")) continue;
+          ocrPages++;
+          const prefix = join(cwd, "scan-" + index);
+          await run("pdftoppm", ["-f", String(index + 1), "-l", String(index + 1), "-singlefile", "-scale-to", "2600", "-png", upload, prefix]);
+          const imagePath = prefix + ".png";
+          if ((await stat(imagePath)).size > MAX_BYTES * 2) throw new LiRAError(422, "PIXEL_LIMIT");
+          candidates.push(...fromText(await ocr(imagePath), index, sourceId, "ocr").filter(row => !found.has(row.fieldCode)));
+        }
+      } else {
+        const decoded = sharp(bytes, { limitInputPixels: MAX_PIXELS, failOn: "error", sequentialRead: true });
+        const metadata = await decoded.metadata();
+        if (metadata.format !== format || !metadata.width || !metadata.height ||
+          metadata.width * metadata.height > MAX_PIXELS || (metadata.pages ?? 1) !== 1) throw new LiRAError(422, "PIXEL_LIMIT_OR_IMAGE_FORMAT");
+        const normalized = join(cwd, "normalized.png");
+        await decoded.rotate().flatten({ background: "#ffffff" }).greyscale()
+          .resize({ width: 2600, height: 2600, fit: "inside", withoutEnlargement: true }).png().toFile(normalized);
+        candidates.push(...fromText(await ocr(normalized), 0, sourceId, "ocr"));
+      }
+      return { pages, sha256, status: candidates.length ? "CANDIDATES" : "NEEDS_SOURCE", candidates: candidates.slice(0, 30) };
+    } catch (error) {
+      if (error instanceof LiRAError) throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      throw new LiRAError(operation.aborted ? 503 : code === "ENOENT" ? 503 : 422,
+        operation.aborted ? "SOURCE_WORKER_TIMEOUT" : code === "ENOENT" ? "SOURCE_WORKER_UNAVAILABLE" : "SOURCE_UNREADABLE_USE_MANUAL");
+    } finally {
+      try { if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+      finally { this.busy -= 1; }
+    }
+  }
+}
+
+// Available to the local CLI for visual verification with the same pinned installation.
+export async function pdfTool(name: "pdfinfo" | "pdftoppm" | "pdftotext" | "pdffonts", args: string[]) {
+  return exec(binary(name), args, { shell: false, windowsHide: true, timeout: 15_000, maxBuffer: 1024 * 1024 });
+}
+
+

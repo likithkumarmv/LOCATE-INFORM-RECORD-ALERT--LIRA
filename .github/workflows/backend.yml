@@ -1,0 +1,42 @@
+name: LiRA backend
+on:
+  push:
+  pull_request:
+
+jobs:
+  local-verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      FIREBASE_PROJECT_ID: demo-lira
+      LIRA_MODE: EMULATOR
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.node-version'
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install local OCR and PDF tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils tesseract-ocr fonts-liberation
+          npm install --global npm@11.17.0
+          npm ci
+          npx --no-install playwright-core install --with-deps chromium
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run test:rules
+      - run: npm run test:integration
+      - run: npm run test:e2e
+      - run: npm run build
+      - run: npm run openapi:generate
+      - run: git diff --exit-code -- packages/contracts/openapi.json
+      - run: npm run lab:test
+      - run: npm run lab -- --out artifacts/lab/cpu.json
+

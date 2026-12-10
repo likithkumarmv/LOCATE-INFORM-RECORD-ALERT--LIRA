@@ -1,0 +1,113 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "cases",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "assigned",
+          "arrayConfig": "CONTAINS"
+        },
+        {
+          "fieldPath": "updatedAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sandboxInbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "state",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "createdAt",
+          "order": "ASCENDING"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "sandboxInbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "caseId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "events",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "dueAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "events",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "state", "order": "ASCENDING" },
+        { "fieldPath": "checkedAt", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "cases",
+      "fieldPath": "material",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "revisions",
+      "fieldPath": "snapshot",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "sources",
+      "fieldPath": "reference",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "sources",
+      "fieldPath": "dateText",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "facts",
+      "fieldPath": "original",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "facts",
+      "fieldPath": "value",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "findings",
+      "fieldPath": "sources",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "packets",
+      "fieldPath": "projection",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "proposals",
+      "fieldPath": "projection",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "approvals",
+      "fieldPath": "proposal",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "backupExports",
+      "fieldPath": "capsule",
+      "indexes": []
+    }
+  ]
+}

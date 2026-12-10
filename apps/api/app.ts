@@ -1,0 +1,386 @@
+import { createHash, randomUUID } from "node:crypto";
+import fastify, { LogController, type FastifyReply, type FastifyRequest, type HTTPMethods } from "fastify";
+import multipart from "@fastify/multipart";
+import swagger from "@fastify/swagger";
+import { Type as T, type Static, type TSchema } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
+import * as s from "../../packages/contracts/schema.js";
+import { hidden, LiRAError } from "../../packages/contracts/errors.js";
+import { publicHelp } from "../../packages/domain/explain.js";
+import { questionFor } from "../../packages/domain/policy.js";
+import type { SyntheticModel } from "../../packages/domain/ports.js";
+import { LocalExtractor, MAX_BYTES, sniff, type Extractor } from "../../packages/evidence/importer.js";
+import { ChromiumPrinter, type Printer } from "../../packages/reporting/print.js";
+import type { Store, TokenAuth } from "../../packages/firebase/store.js";
+import { nextStep } from "../../packs/karnataka.js";
+import { directoryEntry, directoryRelease, jurisdictionDirectory } from "../../packs/india-directory.js";
+import { landLawGoals, landLawReferences } from "../../packs/india-land-law.js";
+import { searchSouthIndiaCorpus } from "../../packs/south-india-corpus.js";
+import { Cases } from "./cases.js";
+import { loopbackHost, loopbackPeer, type Config } from "./config.js";
+import { Core, etag, type Scope, type WriteInput } from "./core.js";
+import { Effects } from "./effects.js";
+import { Ops } from "./ops.js";
+import { Workers } from "./workers.js";
+
+const org = "/v1/orgs/:orgId";
+const kase = org + "/cases/:caseId";
+const statuses = [400, 401, 403, 404, 409, 412, 413, 415, 422, 428, 429, 500, 503];
+const apiError = { ...s.errorSchema, $id: "LiRAErrorResponse" };
+const errorResponses = Object.fromEntries(statuses.map(status => [status, { $ref: apiError.$id + "#" }]));
+const headerValue = (line: string | string[] | undefined) => typeof line === "string" ? line : undefined;
+const idKey = /^[A-Za-z0-9][A-Za-z0-9_.-]{7,95}$/;
+const matchKey = /^"v[1-9][0-9]{0,8}"$/;
+
+interface Dependencies {
+  config: Config; store: Store; auth: TokenAuth; extractor?: Extractor; printer?: Printer; model?: SyntheticModel;
+  clock?: () => string; ids?: () => string; log?: boolean; backupSecret?: string; rate?: number;
+}
+type Handler<B, Q> = (ctx: { body: B; query: Q; params: Record<string, string>; scope: Scope; request: FastifyRequest; reply: FastifyReply; write: WriteInput }) => Promise<unknown>;
+interface RouteDefinition<B extends TSchema, Q extends TSchema> {
+  method: HTTPMethods; path: string; summary: string; body?: B; query?: Q; response: TSchema;
+  status?: number; public?: boolean; mutate?: boolean; match?: boolean; upload?: boolean; pdf?: boolean;
+}
+
+export async function buildApp(deps: Dependencies) {
+  const { config } = deps;
+  const app = fastify({
+    logger: deps.log ? { level: "info", base: { application: "lira", environment: config.mode },
+      serializers: { req: () => ({}), res: () => ({}) } } : false,
+    logController: new LogController({ disableRequestLogging: true }), genReqId: () => randomUUID(), bodyLimit: 128 * 1024, requestTimeout: 55_000,
+    connectionTimeout: 60_000, trustProxy: false,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: true, useDefaults: false, allErrors: false } },
+    routerOptions: { maxParamLength: 96 },
+  });
+  app.addSchema(apiError);
+  await app.register(swagger, {
+    transform: ({ schema, url }) => ({
+      url,
+      schema: url.endsWith("/sources/import") ? {
+        ...schema, consumes: ["multipart/form-data"], body: s.obj({
+          metadata: T.String({ description: "JSON encoding of sourceInput. Send kind, issuer, reference, issuedOn, dateText and version.", "x-json-schema": s.sourceInput } as object),
+          file: T.String({ format: "binary" }),
+        }),
+      } : schema,
+    }),
+    openapi: {
+    openapi: "3.1.0", info: { title: "LiRA Backend", version: "1.0.0", description: "Source-linked land-record preparation and independent sandbox acknowledgement." },
+    components: { securitySchemes: { StaffToken: { type: "http", scheme: "bearer", bearerFormat: "Firebase ID token" } } },
+  } });
+  await app.register(multipart, { limits: { files: 1, fields: 1, parts: 3, fileSize: MAX_BYTES + 1, fieldSize: 2048, headerPairs: 32 } });
+  const core = new Core(config, deps.store, deps.clock, deps.ids);
+  const effects = new Effects(core, deps.printer ?? new ChromiumPrinter());
+  const cases = new Cases(core, effects);
+  const ops = new Ops(core, deps.backupSecret);
+  const workers = new Workers(core, cases, deps.extractor ?? new LocalExtractor(), deps.model);
+  app.addHook("onClose", async () => { await workers.close(); });
+
+  const actor = new WeakMap<FastifyRequest, string>();
+  const uploadSlots = new Set<string>();
+  app.addHook("onRequestAbort", async request => { uploadSlots.delete(request.id); });
+  const quotas = new Map<string, { expires: number; used: number }>();
+  const maxRequests = deps.rate ?? 240;
+  let readinessProbe: Promise<void> | undefined;
+  const limit = (key: string, maximum: number) => {
+    const now = Date.now();
+    if (quotas.size > 300) for (const [id, entry] of quotas) if (entry.expires <= now) quotas.delete(id);
+    if (quotas.size > 10_000 && !quotas.has(key)) throw new LiRAError(429, "RATE_LIMIT");
+    let slot = quotas.get(key);
+    if (!slot || slot.expires <= now) {
+      slot = { used: 0, expires: now + 60_000 };
+      quotas.set(key, slot);
+    }
+    if (++slot.used > maximum) throw new LiRAError(429, "RATE_LIMIT");
+  };
+
+  app.addHook("onRequest", async (request, reply) => {
+    reply.header("x-request-id", request.id).header("cache-control", "no-store").header("x-content-type-options", "nosniff");
+    const host = request.headers.host ?? "";
+    const origin = request.headers.origin;
+    if (config.mode === "HOSTED_FIXTURE" ? !config.hosts.includes(host) : !loopbackHost(host) ||
+      (config.hosts.length > 0 && !config.hosts.includes(host)) || !loopbackPeer(request.ip)) throw new LiRAError(403, "INVALID_INGRESS");
+    const multipartBody = request.headers["content-type"]?.toLowerCase().startsWith("multipart/") === true;
+    if (multipartBody && (config.mode === "HOSTED_FIXTURE" || !config.raw)) throw new LiRAError(415, "RAW_UPLOAD_DISABLED");
+    if (origin) {
+      if (!config.origins.includes(origin)) throw new LiRAError(403, "ORIGIN_NOT_ALLOWED");
+      reply.header("access-control-allow-origin", origin).header("vary", "Origin")
+        .header("access-control-expose-headers", "ETag, X-Request-Id, X-Content-Sha256");
+      if (request.method === "OPTIONS") {
+        await reply.code(204).header("access-control-allow-methods", "GET, POST, PATCH, OPTIONS")
+          .header("access-control-allow-headers", "authorization, content-type, idempotency-key, if-match").send();
+      }
+    }
+  });
+  app.options("/*", async (_request, reply) => reply.code(204).send());
+
+  app.setNotFoundHandler(async () => { throw hidden(); });
+  app.setErrorHandler((error, request, reply) => {
+    const fault = error as { validation?: unknown; statusCode?: number; code?: string | number };
+    const upstream = ["4", "8", "10", "13", "14", "16", "ECONNREFUSED", "ENETUNREACH", "ETIMEDOUT"].includes(String(fault.code));
+    const typed = error instanceof LiRAError ? error
+      : fault.validation ? new LiRAError(400, "INVALID_REQUEST")
+      : upstream ? new LiRAError(503, "AUTHORITY_UNAVAILABLE")
+      : fault.statusCode === 413 ? new LiRAError(413, "SOURCE_TOO_LARGE")
+      : fault.statusCode === 415 ? new LiRAError(415, "UNSUPPORTED_MEDIA")
+      : fault.statusCode && fault.statusCode < 500 ? new LiRAError(fault.statusCode, "INVALID_REQUEST")
+      : new LiRAError(500, "INTERNAL_ERROR");
+    if (typed.status >= 500) request.log.warn({ requestId: request.id, code: typed.code, kind: error instanceof Error ? error.name : "unknown" }, "failure");
+    if (typed.status === 429) reply.header("retry-after", "60");
+    reply.code(typed.status).send({ error: { code: typed.code, messageKey: "error." + typed.code.toLowerCase(),
+      retryable: typed.retryable }, requestId: request.id });
+  });
+  app.addHook("onResponse", (request, reply, done) => {
+    uploadSlots.delete(request.id);
+    const route = request.routeOptions.url;
+    if (route && !route.includes("/public/")) request.log.info({
+      requestId: request.id, route, method: request.method, status: reply.statusCode,
+      latencyMs: Math.round(reply.elapsedTime),
+    }, "http");
+    done();
+  });
+
+  function route<B extends TSchema = typeof s.empty, Q extends TSchema = typeof s.empty>(definition: RouteDefinition<B, Q>, handler: Handler<Static<B>, Static<Q>>) {
+    const keys = [...definition.path.matchAll(/:([A-Za-z]+)/g)].map(match => match[1]!);
+    const paramSchema = s.obj(Object.fromEntries(keys.map(key => [key, key === "version" ? s.code : s.id])));
+    const headers = T.Object({
+      ...(definition.mutate ? { "idempotency-key": T.String({ pattern: idKey.source }) } : {}),
+      ...(definition.match ? { "if-match": T.String({ pattern: matchKey.source }) } : {}),
+    }, { additionalProperties: true });
+    const body = definition.body;
+    const status = definition.status ?? 200;
+    app.route({
+      method: definition.method, url: definition.path,
+      schema: { summary: definition.summary, security: definition.public ? [] : [{ StaffToken: [] }],
+        params: paramSchema, querystring: definition.query ?? s.empty, headers,
+        ...(body ? { body } : {}),
+
+        response: { ...errorResponses, [status]: definition.pdf
+          ? { description: "A4 advisory PDF", content: { "application/pdf": { schema: definition.response } } } : definition.response },
+      },
+      onRequest: async request => {
+        const params = request.params as Record<string, string>;
+        if (definition.public) {
+          if (!definition.path.includes("/public/")) limit("public:" + request.ip, maxRequests);
+          return;
+        }
+        const contentType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+        if (definition.upload && !config.raw) throw new LiRAError(415, "RAW_UPLOAD_DISABLED");
+        limit("peer:" + request.ip, maxRequests * 4);
+        const authHeader = request.headers.authorization;
+        if (!authHeader || !/^Bearer [A-Za-z0-9_.-]{30,4096}$/.test(authHeader)) throw new LiRAError(401, "UNAUTHENTICATED");
+        const uid = await deps.auth.verify(authHeader.slice(7));
+        actor.set(request, uid);
+        limit("staff:" + uid, maxRequests);
+        if (definition.mutate && !idKey.test(headerValue(request.headers["idempotency-key"]) ?? "")) throw new LiRAError(400, "IDEMPOTENCY_KEY_REQUIRED");
+        if (definition.match) {
+          const value = headerValue(request.headers["if-match"]);
+          if (!value) throw new LiRAError(428, "PRECONDITION_REQUIRED");
+          if (!matchKey.test(value)) throw new LiRAError(400, "INVALID_PRECONDITION");
+        }
+        if (definition.upload) {
+          if (!Value.Check(paramSchema, params)) throw new LiRAError(400, "INVALID_REQUEST");
+          if (contentType !== "multipart/form-data") throw new LiRAError(415, "UNSUPPORTED_MEDIA");
+          const length = Number(request.headers["content-length"] ?? 0);
+          if (length > MAX_BYTES + 8192) throw new LiRAError(413, "SOURCE_TOO_LARGE");
+          await cases.checkUpload({ org: params.orgId!, id: params.caseId!, uid });
+          if (uploadSlots.size >= 2) throw new LiRAError(429, "DESK_BUSY");
+          uploadSlots.add(request.id);
+        } else if (["PATCH", "POST"].includes(request.method) && contentType !== "application/json") throw new LiRAError(415, "UNSUPPORTED_MEDIA");
+      },
+      preValidation: async request => {
+        if (body && !Value.Check(body, request.body)) throw new LiRAError(400, "INVALID_REQUEST");
+      },
+      handler: async (request, reply) => {
+        const params = request.params as Record<string, string>;
+        const query = request.query as Static<Q>;
+        const body = request.body as Static<B>;
+        const scope = { org: params.orgId!, id: params.caseId!, uid: actor.get(request)! };
+        const write = { route: definition.path.replace(/:([A-Za-z]+)/g, (_, name) => params[name]!), key: headerValue(request.headers["idempotency-key"]) ?? "",
+          payload: body, ifMatch: headerValue(request.headers["if-match"]) };
+        const outcome = await handler({ body, query, params, scope, request, reply, write });
+        const version = (outcome as { version?: number } | null)?.version;
+        if (version && !definition.public) reply.header("etag", etag(version));
+        if (definition.pdf) reply.header("content-type", "application/pdf").header("content-disposition", 'inline; filename="lira-advisory.pdf"')
+          .header("x-content-sha256", createHash("sha256").update(outcome as Buffer).digest("hex"));
+        return reply.code(status).send(outcome);
+      },
+    });
+  }
+
+  const health = s.obj({ status: s.enumeration(["UP", "READY"]), version: T.Literal("1.0.0") });
+  route({ method: "GET", path: "/v1/health/live", public: true, summary: "Liveness", response: health }, async () => ({ status: "UP", version: "1.0.0" }));
+  route({ method: "GET", path: "/v1/health/ready", public: true, summary: "Authority readiness", response: health }, async () => {
+    readinessProbe ??= deps.store.ready().finally(() => { readinessProbe = undefined; });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([readinessProbe, new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("Authority deadline")), 2000);
+      })]);
+    } catch { throw new LiRAError(503, "AUTHORITY_UNAVAILABLE"); }
+    finally { clearTimeout(timer); }
+    return { status: "READY", version: "1.0.0" };
+  });
+  const getPublic = async (locality: string | undefined, locale: "en" | "kn", goal?: "inherit" | "sell" | "borrow") => {
+    const localities = config.desk ? [config.desk.publicHelp.locality] : ["ka", "ka-demo", "ka-closed"];
+    if (!localities.includes(locality ?? "")) throw hidden();
+    const help = publicHelp(core.help(), locale, core.clock());
+    return goal ? { help, goal, questionCode: questionFor[goal], lineText: nextStep[questionFor[goal]][locale], checkedOn: help.checkedOn } : help;
+  };
+  route({ method: "GET", path: "/v1/public/help/:locality", public: true, summary: "Generic independent walk-in and alternate",
+    query: s.obj({ locale: s.optional(s.locale) }), response: s.helpView }, async ({ query, params }) => getPublic(params.locality, query.locale ?? "en"));
+  route({ method: "GET", path: "/v1/public/guidance/:locality", public: true, summary: "Dated general guidance",
+    query: s.obj({ locale: s.optional(s.locale), goal: s.goal }), response: s.obj({ help: s.helpView, goal: s.goal, questionCode: s.question,
+      lineText: s.str(500), checkedOn: s.date }) }, async ({ query, params }) => getPublic(params.locality, query.locale ?? "en", query.goal));
+  const showSyntheticDeskDemo = config.mode !== "AUTHORIZED_DESK";
+  route({ method: "GET", path: "/v1/public/land-law/:jurisdiction", public: true, summary: "Read selected published land-law references",
+    query: s.obj({ goal: s.enumeration(landLawGoals), q: s.optional(s.str(90)) }), response: s.landLawResponse }, async ({ params, query }) => {
+    const jurisdiction = params.jurisdiction!.toUpperCase();
+    if (jurisdiction !== "IN" && !directoryEntry(jurisdiction, showSyntheticDeskDemo)) throw hidden();
+    return {
+      ...landLawReferences(jurisdiction, query.goal, query.q),
+      corpus: await searchSouthIndiaCorpus(jurisdiction, query.q ?? ""),
+    };
+  });
+  route({ method: "GET", path: "/v1/public/jurisdictions", public: true, summary: "List Indian states and union territories and LiRA service coverage",
+    response: s.publicJurisdictions }, async () => ({
+    ...directoryRelease, jurisdictions: jurisdictionDirectory(showSyntheticDeskDemo),
+  }));
+  route({ method: "GET", path: "/v1/public/jurisdictions/:jurisdiction", public: true, summary: "Find published government and legal-aid sources",
+    response: s.publicJurisdictionDetail }, async ({ params }) => {
+    const jurisdiction = directoryEntry(params.jurisdiction!.toUpperCase(), showSyntheticDeskDemo);
+    if (!jurisdiction) throw hidden();
+    return { ...directoryRelease, jurisdiction };
+  });
+  route({ method: "GET", path: org + "/me", summary: "Current seat", response: s.obj({ uid: s.id, role: s.role, capabilities: s.list(s.code) }) },
+    async ({ scope }) => ops.me(scope));
+  route({ method: "GET", path: org + "/cases", summary: "Assigned cases", query: s.emptyPage, response: s.paged(s.caseSummary) },
+    async ({ scope, query }) => cases.list(scope, query));
+  route({ method: "POST", path: org + "/cases", summary: "Create case", body: s.caseInput, response: s.mutation, mutate: true, status: 201 },
+    async ({ scope, write, body }) => cases.create(scope, write, body));
+  route({ method: "GET", path: kase, summary: "Read assigned case", response: s.caseRead }, async ({ scope }) => cases.get(scope));
+  route({ method: "PATCH", path: kase, summary: "Update material case scope", body: s.casePatch, response: s.mutation, mutate: true, match: true },
+    async ({ scope, write, body }) => cases.patch(scope, write, body));
+  for (const action of ["close", "withdraw"] as const) route({ method: "POST", path: kase + "/" + action, summary: "Record case " + action,
+    body: s.obj({ reason: s.enumeration(["OPERATOR_REQUEST", "RESIDENT_REQUEST", "HOST_POLICY"]), authorized: T.Literal(true) }),
+    response: s.mutation, mutate: true, match: true },
+  async ({ scope, write }) => cases.transition(scope, write, action === "close" ? "CLOSED" : "WITHDRAWN"));
+  route({ method: "POST", path: kase + "/assign", summary: "Assign verified staff", body: s.obj({ staff: T.Array(s.id, { maxItems: 12, uniqueItems: true }) }),
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) => cases.assign(scope, write, body.staff));
+  route({ method: "POST", path: kase + "/sources/fixture", summary: "Attach server-owned synthetic evidence", body: s.obj({ fixtureId: s.id }),
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => cases.addFixture(scope, write, body.fixtureId));
+  route({ method: "POST", path: kase + "/sources/manual", summary: "Attach manually attested metadata", body: s.manualSource,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => cases.addManual(scope, write, body));
+  route({ method: "POST", path: kase + "/sources/import", summary: "Desk-only transient PDF or photo import", upload: true,
+    response: s.mutation, mutate: true, match: true, status: 202 }, async ({ scope, write, request }) => {
+    let metadata: unknown;
+    let contentType: string | undefined;
+    const buffers: Buffer[] = [];
+    let length = 0;
+    for await (const part of request.parts()) {
+      if (part.type === "field" && part.fieldname === "metadata" && typeof part.value === "string" && !part.valueTruncated) {
+        try { metadata = JSON.parse(part.value); } catch { throw new LiRAError(400, "INVALID_SOURCE_METADATA"); }
+      } else if (part.type === "file" && part.fieldname === "file") {
+        contentType = part.mimetype.toLowerCase();
+        for await (const piece of part.file) {
+          const chunk = piece as Buffer;
+          length += chunk.length;
+          if (length > MAX_BYTES) throw new LiRAError(413, "SOURCE_TOO_LARGE");
+          buffers.push(chunk);
+        }
+        if (part.file.truncated) throw new LiRAError(413, "SOURCE_TOO_LARGE");
+      } else throw new LiRAError(400, "INVALID_SOURCE_PART");
+    }
+    if (!contentType || !length || !Value.Check(s.sourceInput, metadata)) throw new LiRAError(400, "INVALID_SOURCE_METADATA");
+    const bytes = Buffer.concat(buffers, length);
+    const format = sniff(bytes, contentType);
+    return workers.upload(scope, write, metadata, bytes, format, createHash("sha256").update(bytes).digest("hex"));
+  });
+  route({ method: "GET", path: kase + "/sources", summary: "List scoped evidence and reviewed field references",
+    query: s.obj({ revision: s.optional(s.positive) }), response: s.sourceInventory },
+  async ({ scope, query }) => cases.sources(scope, query.revision));
+  route({ method: "GET", path: kase + "/sources/:sourceId", summary: "Read scoped evidence metadata", response: s.sourceRead },
+    async ({ scope, params }) => cases.source(scope, params.sourceId!));
+  route({ method: "POST", path: kase + "/facts/review", summary: "Review exact evidence fields", body: s.factReview, response: s.mutation, mutate: true, match: true },
+    async ({ scope, write, body }) => cases.review(scope, write, body.entries));
+  for (const [name, response] of [["findings", s.findingRead], ["checklist", s.checklistRead], ["explanation", s.explanationView]] as const) {
+    route({ method: "GET", path: kase + "/" + name, summary: "Read case " + name, query: s.reviewPage, response },
+      async ({ scope, query }) => cases.projection(scope, name, query));
+  }
+  route({ method: "POST", path: kase + "/recompute", summary: "Recompute deterministic projection", body: s.empty, match: true,
+    response: s.obj({ revision: s.positive, checklist: s.checklistView, findings: s.list(s.finding) }) },
+  async ({ scope, write }) => cases.recompute(scope, write.ifMatch));
+  route({ method: "POST", path: kase + "/comparables", summary: "Stage a comparable sale", body: s.comparableInput, response: s.mutation, mutate: true, match: true, status: 201 },
+    async ({ scope, write, body }) => cases.comparable(scope, write, body));
+  route({ method: "POST", path: kase + "/comparables/:id/review", summary: "Review a proposed comparable", body: s.obj({ include: T.Boolean(), reason: s.code }),
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => cases.comparableReview(scope, write, params.id!, body));
+  route({ method: "POST", path: kase + "/valuation/evaluate", summary: "Evaluate evidence range or abstain",
+    body: s.obj({ comparableIds: s.optional(T.Array(s.id, { maxItems: 40, uniqueItems: true })) }), response: s.mutation, mutate: true, match: true, status: 201 },
+  async ({ scope, write, body }) => cases.valuation(scope, write, body.comparableIds));
+  route({ method: "GET", path: kase + "/valuations/:id", summary: "Read valuation candidate", response: s.valuation },
+    async ({ scope, params }) => cases.valuations(scope, params.id!));
+  route({ method: "POST", path: kase + "/agent-runs", summary: "Start bounded advisory planning", body: s.obj({ fixtureId: s.optional(s.id) }),
+    response: s.mutation, mutate: true, match: true, status: 202 }, async ({ scope, write, body }) => workers.agent(scope, write, body.fixtureId));
+  route({ method: "GET", path: kase + "/agent-runs/:id", summary: "Read bounded advisory trace", response: s.agentRun },
+    async ({ scope, params }) => workers.run(scope, params.id!));
+  route({ method: "GET", path: kase + "/records", summary: "List case proposal decisions and recorded outcomes", query: s.emptyPage, response: s.caseRecords },
+    async ({ scope, query }) => effects.records(scope, query));
+  route({ method: "POST", path: kase + "/proposals", summary: "Pin a consequential proposal", body: s.proposalInput,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => effects.propose(scope, write, body));
+  route({ method: "GET", path: kase + "/proposals/:id", summary: "Inspect exact proposal", response: s.proposalView },
+    async ({ scope, params }) => effects.proposal(scope, params.id!));
+  route({ method: "POST", path: kase + "/proposals/:id/decision", summary: "Independently decide exact proposal", body: s.decisionInput,
+    response: s.mutation, mutate: true }, async ({ scope, write, body, params }) => effects.decision(scope, write, params.id!, body));
+  route({ method: "POST", path: kase + "/approved-actions/:approvalId/enqueue", summary: "Enqueue one sandbox task per approval", body: s.empty,
+    response: s.mutation, mutate: true, status: 202 }, async ({ scope, write, params }) => effects.enqueue(scope, write, params.approvalId!));
+  route({ method: "GET", path: kase + "/actions/:actionId", summary: "Reconcile sandbox state", response: s.sandboxAction },
+    async ({ scope, params }) => effects.action(scope, params.actionId!));
+  route({ method: "GET", path: org + "/sandbox/inbox", summary: "Pull minimized sandbox tasks", query: s.emptyPage, response: s.paged(s.sandboxTask) },
+    async ({ scope, query }) => effects.inbox(scope, query));
+  route({ method: "POST", path: org + "/sandbox/inbox/:actionId/ack", summary: "Commit independent deterministic sandbox receipt",
+    body: s.obj({ receiptKey: s.code }), response: s.mutation, mutate: true }, async ({ scope, write, body, params }) => effects.ack(scope, write, params.actionId!, body.receiptKey));
+  route({ method: "POST", path: kase + "/packets", summary: "Issue approved advisory snapshot", body: s.obj({ approvalId: s.id }),
+    response: s.mutation, mutate: true, status: 201 }, async ({ scope, write, body }) => effects.issue(scope, write, body.approvalId));
+  for (const suffix of ["", "/peek"]) route({ method: "GET", path: kase + "/packets/:packetId" + suffix, summary: "View authorized advisory packet", response: s.packet },
+    async ({ scope, params }) => effects.packet(scope, params.packetId!));
+  route({ method: "GET", path: kase + "/packets/:packetId/pdf", summary: "Render authorized offline A4 PDF", pdf: true, response: T.String({ format: "binary" }) },
+    async ({ scope, params }) => effects.pdf(scope, params.packetId!));
+  route({ method: "POST", path: kase + "/events/official", summary: "Stage a supplied official source event", body: s.officialInput,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => cases.official(scope, write, body));
+  route({ method: "POST", path: kase + "/events/:id/verify", summary: "Independently verify supplied official event", body: s.obj({ confirmed: T.Boolean() }),
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => cases.verify(scope, write, params.id!, body.confirmed));
+  route({ method: "POST", path: kase + "/reminders", summary: "Schedule internal reminder", body: s.reminderInput,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => cases.reminder(scope, write, body));
+  for (const name of ["timeline", "alerts"]) route({ method: "GET", path: kase + "/" + name, summary: "Read case " + name, query: s.emptyPage, response: s.timeline },
+    async ({ scope, query }) => cases.history(scope, query, name === "alerts"));
+  route({ method: "GET", path: org + "/jobs/:jobId", summary: "Read source job state", response: s.job },
+    async ({ scope, params }) => workers.job(scope.org, scope.uid, params.jobId!));
+  route({ method: "GET", path: org + "/packs", summary: "List current policy versions", query: s.emptyPage,
+    response: s.paged(s.obj({ id: s.id, version: s.code })) }, async ({ scope, query }) => ops.packs(scope, query));
+  route({ method: "POST", path: org + "/packs", summary: "Stage a typed pack", body: s.lattice, response: s.mutation, mutate: true, status: 201 },
+    async ({ scope, write, body }) => ops.stagePack(scope, write, body));
+  route({ method: "GET", path: org + "/packs/:packId/versions/:version", summary: "Inspect staged policy",
+    response: s.obj({ draft: s.obj({ ...s.lattice.properties, publisher: s.id, checkedOn: s.date, state: T.Literal("STAGED"), synthetic: T.Boolean() }), digest: s.sha }) },
+  async ({ scope, params }) => ops.packDraft(scope, params.packId!, params.version!));
+  route({ method: "POST", path: org + "/packs/:packId/versions/:version/publish", summary: "Independently publish policy version", body: s.obj({ digest: s.sha }),
+    response: s.mutation, mutate: true }, async ({ scope, write, body, params }) => ops.publish(scope, write, params.packId!, params.version!, body.digest));
+  route({ method: "PATCH", path: org + "/members/:uid", summary: "Update or revoke staff membership", body: s.obj({ active: T.Boolean(), role: s.optional(s.role) }),
+    response: s.mutation, mutate: true }, async ({ scope, write, body, params }) => ops.updateMember(scope, write, params.uid!, body));
+  route({ method: "GET", path: org + "/audit", summary: "Read controlled audit metadata", query: s.obj({ ...s.resultsPage, caseId: s.optional(s.id) }),
+    response: s.paged(s.obj({ id: s.id, kind: s.code, actor: s.id, occurredAt: s.timestamp, caseId: s.optional(s.id), target: s.optional(s.code) })) },
+  async ({ scope, query }) => ops.audit(scope, query));
+  route({ method: "POST", path: kase + "/retention/hold", summary: "Set reviewed legal hold", body: s.obj({ hold: T.Boolean() }), response: s.mutation, mutate: true, match: true },
+    async ({ scope, write, body }) => ops.hold(scope, write, body.hold));
+  const runMode = s.enumeration(["DRY_RUN", "EXECUTE"]);
+  route({ method: "POST", path: org + "/retention/runs", summary: "Plan or perform scoped working-data retention", mutate: true,
+    body: s.obj({ caseId: s.id, mode: runMode, planId: s.optional(s.id) }), response: s.mutation }, async ({ scope, write, body }) => ops.retention(scope, write, body));
+  route({ method: "POST", path: org + "/retention/audit", summary: "Plan or perform minimized audit retention", mutate: true,
+    body: s.obj({ mode: runMode, planId: s.optional(s.id) }), response: s.mutation }, async ({ scope, write, body }) => ops.pruneAudit(scope, write, body.mode, body.planId));
+  route({ method: "POST", path: kase + "/retention/backup", summary: "Export encrypted closed-case metadata", mutate: true, body: s.empty,
+    response: s.obj({ ...s.mutation.properties, capsule: s.str(3000), expiresAt: s.timestamp }) }, async ({ scope, write }) => ops.backup(scope, write, scope.id));
+  route({ method: "POST", path: kase + "/retention/restore", summary: "Restore approved metadata to existing closed case", mutate: true, match: true,
+    body: s.obj({ capsule: T.String({ minLength: 40, maxLength: 3000, pattern: "^[A-Za-z0-9_-]+$" }) }), response: s.mutation },
+  async ({ scope, write, body }) => ops.restore(scope, write, scope.id, body.capsule));
+  await app.ready();
+  return app;
+}
+

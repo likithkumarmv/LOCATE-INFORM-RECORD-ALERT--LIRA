@@ -1,0 +1,54 @@
+{
+  "name": "lira-backend",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "engines": {
+    "node": "24.19.0"
+  },
+  "packageManager": "npm@11.17.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "start": "node --env-file-if-exists=.env dist/apps/api/main.js",
+    "dev": "tsx --env-file-if-exists=.env apps/api/main.ts",
+    "test": "tsx --test tests/unit.test.ts tests/api.test.ts",
+    "test:official-sources": "tsx scripts/benchmark-official-sources.ts",
+    "test:locate-inform": "tsx scripts/benchmark-locate-inform.ts",
+    "test:record": "tsx scripts/benchmark-record.ts",
+    "test:alert": "tsx scripts/benchmark-alert.ts",
+    "test:rules": "node scripts/emulators.mjs rules",
+    "test:integration": "node scripts/emulators.mjs integration",
+    "test:e2e": "node scripts/emulators.mjs e2e",
+    "openapi:generate": "tsx scripts/openapi.ts",
+    "demo:seed": "node scripts/emulators.mjs seed",
+    "demo:all": "node scripts/emulators.mjs demo",
+    "demo:replay": "node scripts/emulators.mjs replay",
+    "desk": "tsx --env-file-if-exists=.env apps/desk-cli/main.ts",
+    "mock-office": "tsx --env-file-if-exists=.env apps/mock-office/main.ts",
+    "lab": "python experiments/quantum/lab.py",
+    "lab:test": "python -m unittest discover -s experiments/quantum -p test_lab.py"
+  },
+  "dependencies": {
+    "@fastify/multipart": "10.1.9",
+    "@fastify/swagger": "9.9.6",
+    "@sinclair/typebox": "0.34.41",
+    "fastify": "5.12.8",
+    "firebase-admin": "14.6.0",
+    "playwright-core": "1.65.2",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "eslint": "9.39.1",
+    "firebase-tools": "15.38.1",
+    "tsx": "4.21.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.48.1"
+  }
+}
