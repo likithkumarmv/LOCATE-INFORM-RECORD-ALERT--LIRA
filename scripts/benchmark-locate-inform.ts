@@ -226,9 +226,9 @@ try {
       });
       const path = await stage(id, row);
       const before = await get<Static<typeof checklistRead>>(path + "/checklist");
-      const response = await post(path + "/valuation/evaluate", {}, id);
+      const response = await post(path + "/price-range/evaluate", {}, id);
       assert.equal(response.statusCode, 201, response.body);
-      const stored = await get<Static<typeof valuation>>(path + "/valuations/" + response.json().id);
+      const stored = await get<Static<typeof valuation>>(path + "/price-ranges/" + response.json().id);
       const after = await get<Static<typeof checklistRead>>(path + "/checklist");
       assert.deepEqual(after.borrowingValuation?.result, stored);
       return { outcome: stored.status === "RANGE" ? stored.confidence : stored.reason,

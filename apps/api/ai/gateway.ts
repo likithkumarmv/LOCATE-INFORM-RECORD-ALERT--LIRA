@@ -1,0 +1,87 @@
+import { realData } from "../config.js";
+import { createHash, createHmac, randomUUID } from "node:crypto";
+import { Value } from "@sinclair/typebox/value";
+import { block, LiRAError } from "../../../packages/contracts/errors.js";
+import { redactForAi } from "../../../packages/domain/aiRedact.js";
+import { Core, orgPath } from "../core.js";
+import type { AgentRequest, AgentTransport } from "./fixtures.js";
+import { agentKeys, bannedOutput, inputs, outputs, type AgentKey, type AgentOutput } from "../../../packages/contracts/aiSchemas.js";
+
+const endpoint = "https://agent-prod.studio.lyzr.ai/v3/inference/chat/";
+const maxResponseBytes = 32 * 1024;
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export interface AiResult<K extends AgentKey = AgentKey> {
+  agentKey: K; valid: boolean; output: AgentOutput<K> | null; inputSha: string; outputSha: string; latencyMs: number;
+}
+
+/** Live Lyzr transport. Not constructed anywhere until the AI real-data gate passes (spec 7.4). */
+export class LyzrAgentTransport implements AgentTransport {
+  readonly kind = "LYZR" as const;
+  constructor(private readonly apiKey: string, private readonly request: typeof fetch = fetch) {}
+  async chat(request: AgentRequest, signal: AbortSignal) {
+    const response = await this.request(endpoint, { method: "POST", redirect: "error", signal,
+      headers: { "content-type": "application/json", accept: "application/json", "x-api-key": this.apiKey },
+      body: JSON.stringify({ user_id: request.userId, agent_id: request.agentId, session_id: request.sessionId, message: request.message }) });
+    if (!response.ok) { await response.body?.cancel(); throw new LiRAError(response.status === 429 ? 429 : 503, "AI_PROVIDER_UNAVAILABLE"); }
+    const raw = Buffer.from(await response.arrayBuffer());
+    if (raw.byteLength > maxResponseBytes) throw new LiRAError(503, "AI_RESPONSE_TOO_LARGE");
+    const body = JSON.parse(raw.toString("utf8")) as { response?: unknown };
+    if (typeof body.response !== "string") throw new LiRAError(503, "AI_RESPONSE_INVALID");
+    return body.response;
+  }
+}
+
+/**
+ * Spec 8.1. One door for every AI call: allowlist, gate, schema-check the input, redact, budget, call, validate the
+ * answer. It returns a suggestion and never applies one; a human accepts or rejects each in the service layer.
+ */
+export class AiGateway {
+  constructor(readonly core: Core, private readonly transport: AgentTransport, private readonly agentIds: Partial<Record<AgentKey, string>> = {}) {}
+
+  private gate() {
+    const { mode, ai } = this.core.config;
+    // V16: off unless the approval file carries a processor agreement and confirmed data residency; a live transport always needs it.
+    if ((realData(mode) || this.transport.kind === "LYZR") && !ai.realDataApproved) throw block("AI_NOT_APPROVED");
+  }
+
+  private async reserve(org: string, caseId: string) {
+    const { ai } = this.core.config;
+    const day = this.core.clock().slice(0, 10);
+    await this.core.store.transaction(async tx => {
+      const perCase = await tx.get<{ count: number }>(orgPath(org) + "/aiBudgets/case-" + caseId);
+      const perDay = await tx.get<{ count: number }>(orgPath(org) + "/aiBudgets/day-" + day);
+      if ((perCase?.count ?? 0) >= ai.perCase || (perDay?.count ?? 0) >= ai.perDay) throw new LiRAError(429, "AI_BUDGET_EXCEEDED");
+      tx.put(orgPath(org) + "/aiBudgets/case-" + caseId, { id: "case-" + caseId, count: (perCase?.count ?? 0) + 1 });
+      tx.put(orgPath(org) + "/aiBudgets/day-" + day, { id: "day-" + day, count: (perDay?.count ?? 0) + 1 });
+    });
+  }
+
+  async call<K extends AgentKey>(agentKey: K, scope: { org: string; caseId: string }, payload: unknown): Promise<AiResult<K>> {
+    if (!(agentKeys as readonly string[]).includes(agentKey)) throw new LiRAError(422, "AGENT_NOT_ALLOWED");
+    this.gate();
+    const schema = inputs[agentKey];
+    if (schema.type !== undefined && !Value.Check(schema, payload)) throw new LiRAError(422, "INVALID_AI_INPUT");
+    const message = JSON.stringify(redactForAi(payload));
+    await this.reserve(scope.org, scope.caseId);
+    const started = Date.now();
+    const userId = "lira-" + this.core.config.mode + "-" + createHmac("sha256", this.core.config.cursorSecret).update(scope.caseId).digest("hex").slice(0, 16);
+    let raw: string;
+    try {
+      raw = await this.transport.chat({ agentKey, agentId: this.agentIds[agentKey] ?? "fixture-" + agentKey, userId, sessionId: randomUUID(), message }, AbortSignal.timeout(20_000));
+    } catch (error) {
+      if (error instanceof LiRAError) throw error;
+      throw new LiRAError(503, "AI_PROVIDER_UNAVAILABLE");
+    }
+    let output: unknown = null;
+    try { output = JSON.parse(raw); } catch { /* invalid JSON is recorded as an invalid answer */ }
+    const valid = output !== null && Value.Check(outputs[agentKey], output) && !bannedOutput.test(raw);
+    const result: AiResult<K> = { agentKey, valid, output: valid ? output as AgentOutput<K> : null, inputSha: sha(message), outputSha: sha(raw), latencyMs: Date.now() - started };
+    // Audit: shas and a valid flag only, never content (spec 7.4).
+    await this.core.store.transaction(async tx => {
+      const id = this.core.ids();
+      tx.create(orgPath(scope.org) + "/aiCalls/" + id, { id, agentKey, inputSha: result.inputSha, outputSha: result.outputSha, valid, latencyMs: result.latencyMs, at: this.core.clock(), mode: this.core.config.mode });
+    });
+    return result;
+  }
+}

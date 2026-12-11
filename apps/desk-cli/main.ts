@@ -3,7 +3,7 @@ import type { Static } from "@sinclair/typebox";
 import { LocalExtractor, MAX_BYTES, sniff } from "../../packages/evidence/importer.js";
 import type { timeline } from "../../packages/contracts/schema.js";
 import { demoOrg } from "../../fixtures/seed.js";
-import { loadConfig } from "../api/config.js";
+import { loadConfig, realData } from "../api/config.js";
 import { publicHelp } from "../../packages/domain/explain.js";
 import { demoHelp } from "../../packs/karnataka.js";
 import { ApiError, Client } from "./client.js";
@@ -20,7 +20,7 @@ try {
     const directory = await client.request("/v1/public/jurisdictions" + suffix);
     console.log(JSON.stringify(directory, null, 2));
   } else if (command === "offline-help") {
-    const help = process.env.LIRA_MODE === "AUTHORIZED_DESK" ? loadConfig().desk!.publicHelp : demoHelp;
+    const help = realData(process.env.LIRA_MODE as never) ? loadConfig().desk!.publicHelp : demoHelp;
     console.log(JSON.stringify(publicHelp(help, args[0] === "kn" ? "kn" : "en", new Date().toISOString()), null, 2));
   } else if (command === "inspect" && args[0] && args[1]) {
     if ((await stat(args[0])).size > MAX_BYTES) throw new Error("SOURCE_TOO_LARGE");

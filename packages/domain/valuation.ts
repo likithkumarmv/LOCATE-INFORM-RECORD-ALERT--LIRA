@@ -21,6 +21,7 @@ function quantile(sorted: Fraction[], p: number) {
 
 export function evaluate(
   material: Material, pack: Pack | undefined, revision: number, id: string, now: string, allowNumbers: boolean, synthetic: boolean,
+  heirGate?: "HEIR_UNREACHED" | "DISPUTE_OPEN", guidanceValuePaise?: string,
 ): Valuation {
   const base: ValuationBase = {
     id, checkedAt: now, methodVersion: "fixture-comp-v1", packVersion: pack?.version ?? null,
@@ -32,6 +33,8 @@ export function evaluate(
 
   if (!synthetic) return abstain("LIVE_NUMERIC_GATE", "REQUEST_QUALIFIED_APPRAISAL");
   if (!allowNumbers) return abstain("NUMERIC_PAUSED", "REQUEST_QUALIFIED_APPRAISAL");
+  // V14: no price range while any heir is unreached or a dispute is open.
+  if (heirGate) return abstain(heirGate, heirGate === "HEIR_UNREACHED" ? "REACH_EVERY_HEIR_FIRST" : "RESOLVE_DISPUTE_FIRST");
   if (!packCurrent(pack, now) || pack.version !== material.packVersion) return abstain("PACK_UNAVAILABLE", "VERIFY_CURRENT_REQUIREMENTS");
   const conflicts = findings(material).filter(row => ["PARCEL", "EXTENT", "VILLAGE", "BOUNDARY"].includes(row.fieldCode));
   if (conflicts.length) return abstain("SUBJECT_CONFLICT", "VERIFY_PARCEL_WITH_REVENUE_OFFICE", conflicts.flatMap(row => row.sources.map(source => source.pointer.sourceId)));
@@ -69,12 +72,30 @@ export function evaluate(
   }
   const percentile = rates.length >= 10;
   const dates = eligible.map(entry => entry.row.completedOn).sort();
+  const minPaise = (percentile ? quantile(rates, 1) : min).multiply(area).floor().toString();
+  const maxPaise = (percentile ? quantile(rates, 9) : max).multiply(area).ceil().toString();
   return {
     ...base, status: "RANGE", currency: "INR", unit: "PAISE", sourceRefs, count: rates.length,
-    minPaise: (percentile ? quantile(rates, 1) : min).multiply(area).floor().toString(),
-    maxPaise: (percentile ? quantile(rates, 9) : max).multiply(area).ceil().toString(),
+    minPaise, maxPaise,
     confidence: percentile ? "MODERATE" : "LOW", method: percentile ? "P10_P90" : "MIN_MAX",
     sampledFrom: dates[0]!, sampledTo: dates.at(-1)!,
+    label: "INDICATIVE_REGISTERED_PRICE_RANGE", cvBasisPoints: cvBasisPoints(rates),
+    ...(guidanceValuePaise ? { guidanceValuePaise, likelyBelowMarket: nearGuidance(minPaise, maxPaise, guidanceValuePaise) } : { likelyBelowMarket: false }),
   };
 }
 
+
+/** Coefficient of variation of the sale rates, in basis points (spread shown next to the range). */
+function cvBasisPoints(rates: Fraction[]) {
+  const values = rates.map(rate => Number(rate.n) / Number(rate.d));
+  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+  const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+  return Math.round(Math.sqrt(variance) / mean * 10_000);
+}
+
+/** Deeds are often registered at the guidance value, so a range within ±10% of it likely sits below market. */
+function nearGuidance(minPaise: string, maxPaise: string, guidancePaise: string) {
+  const mid = (BigInt(minPaise) + BigInt(maxPaise)) / 2n, guidance = BigInt(guidancePaise);
+  const gap = mid > guidance ? mid - guidance : guidance - mid;
+  return gap * 10n <= guidance;
+}

@@ -2,6 +2,7 @@ import type { CaseRecord, Help, Locale, Material, Pack, Valuation } from "../con
 import type { PrintDocument } from "../reporting/print.js";
 import { fieldLabels, genericAlternate, goalTitle, nextStep, sourceLabels, words } from "../../packs/karnataka.js";
 import { caseGuidance } from "./guidance.js";
+import { assertPriceWording } from "./invariants.js";
 import { checklist, day, findings } from "./policy.js";
 
 export function publicHelp(help: Help, locale: Locale, now: string) {
@@ -71,8 +72,12 @@ export function packetProjection(record: CaseRecord, pack: Pack | undefined, hel
     (locale === "kn" ? "ಮಾರಾಟ ದಾಖಲೆಗಳ ಸಂಖ್ಯೆ ಮತ್ತು ದಿನಾಂಕಗಳು" : "Completed sales and sample dates") +
       " " + valuation.count + " (" + valuation.sampledFrom + " – " + valuation.sampledTo + ")",
     (locale === "kn" ? "ಸಾಕ್ಷ್ಯದ ವಿಶ್ವಾಸ" : "Evidence confidence") + " " +
-      (locale === "kn" ? valuation.confidence === "LOW" ? "ಕಡಿಮೆ" : "ಮಧ್ಯಮ" : valuation.confidence) + " · " + valuation.method,
+      (locale === "kn" ? valuation.confidence === "LOW" ? "ಕಡಿಮೆ" : "ಮಧ್ಯಮ" : valuation.confidence) + " · " + valuation.method +
+      (valuation.cvBasisPoints === undefined ? "" : " · CV " + (valuation.cvBasisPoints / 100).toFixed(1) + "%"),
+    ...(valuation.likelyBelowMarket ? [locale === "kn" ? "ಸರ್ಕಾರಿ ಮಾರ್ಗಸೂಚಿ ದರಕ್ಕೆ ಹತ್ತಿರ: ನೋಂದಾಯಿತ ಬೆಲೆಗಳು ಮಾರುಕಟ್ಟೆಗಿಂತ ಕಡಿಮೆ ಇರಬಹುದು."
+      : "Close to the government guidance value: registered prices may sit below what land sells for."] : []),
     dictionary.guidance] : [dictionary.noValue, dictionary.guidance];
+  assertPriceWording([dictionary.value, ...value].join(" "));
   const helpLines = [explanation.help.primary, explanation.help.alternate].map(row => [row.name, row.walkIn, row.hours].join(" — "));
   const report: PrintDocument = { locale, title: dictionary.advisory, subheading: [goalTitle[material.input.goal][locale],
     synthetic ? dictionary.synthetic : "", now].filter(Boolean).join(" · "),

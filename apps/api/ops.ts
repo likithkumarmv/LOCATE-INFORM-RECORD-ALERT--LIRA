@@ -1,3 +1,4 @@
+import { realData } from "./config.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { block, conflict, deny, hidden } from "../../packages/contracts/errors.js";
 import { goals, locales, type CaseInput, type CaseRecord, type Member, type Pack, type Role } from "../../packages/contracts/model.js";
@@ -58,7 +59,7 @@ export class Ops {
       const candidates = path + "/staging/" + input.version;
       if (await ctx.tx.get(candidates) || await ctx.tx.get(path + "/versions/" + input.version)) throw conflict("PACK_VERSION_EXISTS");
       const pack: StagedPack = { ...input, publisher: identity.uid, checkedOn: day(ctx.now), state: "STAGED",
-        synthetic: this.core.config.mode !== "AUTHORIZED_DESK" };
+        synthetic: !realData(this.core.config.mode) };
       ctx.tx.create(candidates, pack);
       this.core.audit(ctx, "PACK_STAGED", input.version);
       return { id: input.version, status: "STAGED", digest: digest(pack) };

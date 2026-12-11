@@ -2,17 +2,10 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } f
 import { LiRAError } from "../../../packages/contracts/errors.js";
 import type { ContactKeys } from "../../../packages/domain/ports.js";
 
-/**
- * EMULATOR/CI stand-in for Cloud KMS + Secret Manager: both keys are derived from one local secret.
- * shortcut: no key rotation or KMS wrapping; the hosted KMS adapter replaces this in M10.
- */
-export class LocalContactKeys implements ContactKeys {
-  readonly kind = "FAKE" as const;
-  private readonly dek: Buffer;
-  private readonly pepper: Buffer;
-  constructor(secret: string) {
-    this.dek = Buffer.from(hkdfSync("sha256", secret, "lira-contact-vault", "dek-v1", 32));
-    this.pepper = Buffer.from(hkdfSync("sha256", secret, "lira-contact-vault", "pepper-v1", 32));
+/** AES-256-GCM sealing under a data key, and a peppered HMAC for lookups (spec 10). Where the two keys come from decides `kind`. */
+export class AesContactKeys implements ContactKeys {
+  constructor(readonly kind: "FAKE" | "KMS", private readonly dek: Buffer, private readonly pepper: Buffer) {
+    if (dek.length !== 32 || pepper.length < 16) throw new Error("Invalid contact vault keys");
   }
   async seal(plain: string) {
     const iv = randomBytes(12);
@@ -30,5 +23,12 @@ export class LocalContactKeys implements ContactKeys {
   }
   async lookup(normalized: string) {
     return createHmac("sha256", this.pepper).update(normalized).digest("hex");
+  }
+}
+
+/** EMULATOR/CI stand-in for Cloud KMS + Secret Manager: both keys are derived from one local secret. */
+export class LocalContactKeys extends AesContactKeys {
+  constructor(secret: string) {
+    super("FAKE", Buffer.from(hkdfSync("sha256", secret, "lira-contact-vault", "dek-v1", 32)), Buffer.from(hkdfSync("sha256", secret, "lira-contact-vault", "pepper-v1", 32)));
   }
 }

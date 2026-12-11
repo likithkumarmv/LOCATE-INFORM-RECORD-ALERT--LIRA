@@ -13,6 +13,11 @@ import { checkPointer, findings, reviewFact, checklist, questionFor } from "../p
 import { evaluate } from "../packages/domain/valuation.js";
 import { ChromiumPrinter } from "../packages/reporting/print.js";
 import { demoHelp, fixturePack } from "../packs/karnataka.js";
+import { words } from "../packs/karnataka.js";
+import { borrowFirstStep } from "../packages/domain/borrow.js";
+import { assertPriceWording, bannedPriceWords, priceGate } from "../packages/domain/invariants.js";
+import { landTypeOf } from "../packages/domain/landType.js";
+import { sellChecks } from "../packages/domain/sellChecks.js";
 
 const now = "2026-12-09T10:00:00.000Z";
 const pack = fixturePack("2026-12-01", "2027-12-01");
@@ -95,6 +100,42 @@ test("T15/B07 golden V01–V04, exact percentiles and distinct abstentions", () 
   assert.deepEqual([decile.method, decile.minPaise, decile.maxPaise], ["P10_P90", "151350000", "162150000"]);
   const gated = evaluate(input, pack, 1, "id", now, true, false);
   assert(gated.status === "ABSTAINED" && gated.reason === "LIVE_NUMERIC_GATE");
+});
+
+test("T71/T72/T73 price range: abstains on unreached heir or dispute, CV, guidance comparison, banned words", () => {
+  const input = valueMaterial([980000, 1000000, 1040000, 1080000, 1120000]);
+  const range = evaluate(input, pack, 1, "id", now, true, true, undefined, "150000000");
+  assert(range.status === "RANGE");
+  assert.equal(range.label, "INDICATIVE_REGISTERED_PRICE_RANGE");
+  assert.equal(range.cvBasisPoints, 491, "sd 51,225 on a mean of 1,044,000");
+  assert.equal(range.likelyBelowMarket, true, "range midpoint within ±10% of the guidance value");
+  const far = evaluate(input, pack, 1, "id", now, true, true, undefined, "100000000");
+  assert(far.status === "RANGE" && far.likelyBelowMarket === false);
+  for (const gate of ["HEIR_UNREACHED", "DISPUTE_OPEN"] as const) {
+    const held = evaluate(input, pack, 1, "id", now, true, true, gate);
+    assert(held.status === "ABSTAINED" && held.reason === gate && !("minPaise" in held));
+  }
+  const person = (id: string, contactStatus: string, heardAt?: string) => ({ id, contactStatus, heardAt }) as Parameters<typeof priceGate>[0][number];
+  assert.equal(priceGate([person("a", "HEARD_CONFIRMED", "t"), person("b", "IN_PROGRESS")], new Set(["a", "b"])), "HEIR_UNREACHED");
+  assert.equal(priceGate([person("a", "HEARD_DISPUTED", "t"), person("b", "IN_PROGRESS")], new Set(["a", "b"])), "DISPUTE_OPEN");
+  assert.equal(priceGate([person("a", "HEARD_CONFIRMED", "t")], new Set(["a"])), undefined);
+  for (const locale of ["en", "kn"] as const) assert.doesNotMatch([words[locale].value, words[locale].noValue, words[locale].guidance].join(" "), bannedPriceWords);
+  assert.throws(() => assertPriceWording("Market value estimate"), /V13/);
+});
+
+test("T69/T70 borrow asks the loan amount first; sell checks never say ready with a red flag", () => {
+  assert.equal(borrowFirstStep({ goal: "borrow" }).step, "ASK_LOAN_AMOUNT");
+  assert.deepEqual(borrowFirstStep({ goal: "borrow", loanAmountPaise: "20000000", loanPurpose: "AGRICULTURE" }), { step: "COLLATERAL_FREE_FARM_LOAN", skipPacket: true });
+  assert.deepEqual(borrowFirstStep({ goal: "borrow", loanAmountPaise: "20000001", loanPurpose: "AGRICULTURE" }), { step: "LAND_PACKET", skipPacket: false });
+  assert.equal(borrowFirstStep({ goal: "borrow", loanAmountPaise: "100", loanPurpose: "OTHER" }).step, "LAND_PACKET");
+  assert.equal(landTypeOf("Darkhast grant land, Sy No 42"), "GRANT");
+  assert.equal(landTypeOf("ಪಿಟಿಸಿಎಲ್ ಜಮೀನು"), "PTCL");
+  assert.equal(landTypeOf("Sy No 42"), "UNKNOWN");
+  const clear = { landType: "PRIVATE" as const, ceilingExcess: "NO" as const, s80Restricted: "NO" as const, preferentialRight: "NO" as const, minorHasShare: "NO" as const, rccmsCasePending: "NO" as const };
+  assert.equal(sellChecks(clear).label, "NO_RED_FLAG_FOUND");
+  assert.deepEqual(sellChecks({ ...clear, landType: "GRANT", minorHasShare: "YES" }).red, ["LAND_TYPE", "MINOR_SHARE"]);
+  assert.equal(sellChecks({ ...clear, rccmsCasePending: "UNKNOWN" }).label, "NOT_READY_CHECK_PENDING");
+  assert.doesNotMatch(JSON.stringify(sellChecks(clear)), /READY_TO_SELL/);
 });
 
 test("T01/T05/T12 30 fixtures, no-phone scenarios and questions-only stale pack", () => {

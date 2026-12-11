@@ -131,8 +131,9 @@ export class Outreach {
       scheduledAt: now, outcome: "QUEUED", costPaise: attemptCostPaise[channel], ...extra };
     loaded.tx.create(this.attemptPath(loaded.org, loaded.caseId, row.id), row);
     loaded.attempts.push(row);
-    loaded.person = { ...loaded.person, contactStatus: loaded.person.contactStatus === "NOT_STARTED" ? "IN_PROGRESS" : loaded.person.contactStatus,
-      ladder: { ...loaded.person.ladder!, spentPaise: loaded.person.ladder!.spentPaise + row.costPaise } };
+    const ladder = loaded.person.ladder;
+    loaded.person = { ...loaded.person, contactStatus: loaded.person.contactStatus === "NOT_STARTED" && ladder ? "IN_PROGRESS" : loaded.person.contactStatus,
+      ...(ladder ? { ladder: { ...ladder, spentPaise: ladder.spentPaise + row.costPaise } } : {}) };
     return row;
   }
   private savePerson(loaded: Loaded) {
@@ -329,6 +330,30 @@ export class Outreach {
     });
     for (const task of queued) await this.tasks.enqueue(task);
     return { ok: true };
+  }
+
+  /**
+   * A05: one message to every heir at the same moment. Protected heirs are told by central staff (never by SMS),
+   * and a heir whose pre-consent SMS is used up gets a letter instead (V9). Returns the sends to run after commit.
+   */
+  async notifyAll(tx: Transaction, org: string, caseId: string, templateId: string, vars: Record<string, string>, now: string, only?: Set<string>) {
+    const sends: (() => Promise<void>)[] = [];
+    const channels: Record<string, "SMS_INFO" | "LETTER" | "OPERATOR_CALL"> = {};
+    for (const person of await tx.list<Person>(casePath(org, caseId) + "/persons", { limit: 41 })) {
+      if (person.dnc || person.alive.state === "DEATH_VERIFIED" || (only && !only.has(person.id))) continue;
+      const loaded = await this.load(tx, org, caseId, person.id);
+      const point = this.usable(loaded);
+      if (person.protected) channels[person.id] = this.attempt(loaded, "OPERATOR_CALL", now).channel as "OPERATOR_CALL";
+      else if (point && contactGuard(loaded.attempts, "SMS_INFO", Boolean(person.consentId), this.core.config.ladder)) {
+        const row = this.attempt(loaded, "SMS_INFO", now, { contactPointId: point.id });
+        const token = this.token(loaded, row.id);
+        const to = await this.keys.open(point.cipher);
+        sends.push(async () => { await this.telephony.sendSms({ templateId, vars, to, attemptToken: token }); });
+        channels[person.id] = "SMS_INFO";
+      } else channels[person.id] = this.attempt(loaded, "LETTER", now).channel as "LETTER";
+      this.savePerson(loaded);
+    }
+    return { sends, channels };
   }
 
   /** In-person visit record: geo-hash and photo hash only, never the photo (spec 6.1). */

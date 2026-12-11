@@ -1,11 +1,14 @@
+import { maskAadhaar } from "../../packages/evidence/redact.js";
+import { realData } from "./config.js";
 import { fixtureSource } from "../../fixtures/corpus.js";
 import { block, conflict, deny, hidden, LiRAError } from "../../packages/contracts/errors.js";
-import type { Candidate, CaseEvent, CaseInput, CaseRecord, Comparable, ComparableInput, Fact, Locale, Material,
+import type { Candidate, CaseEvent, Person, CaseInput, CaseRecord, Comparable, ComparableInput, Fact, Locale, Material,
   OfficialInput, Pack, ReviewInput, SandboxTask, Source, SourceInput, Valuation } from "../../packages/contracts/model.js";
 import { explain, publicHelp } from "../../packages/domain/explain.js";
 import { caseGuidance, valuationAdvice } from "../../packages/domain/guidance.js";
 import { checkPointer, checklist, dateIsReal, day, findings, reviewFact, sourceCurrent } from "../../packages/domain/policy.js";
 import { evaluate, rangeCurrent } from "../../packages/domain/valuation.js";
+import { priceGate } from "../../packages/domain/invariants.js";
 import type { Reader } from "../../packages/firebase/store.js";
 import { nextStep } from "../../packs/karnataka.js";
 import { casePath, caseRoles, Core, orgPath, pathFor, receipt, type Context, type Identity, type PageInput, type Scope, type WriteInput } from "./core.js";
@@ -110,7 +113,7 @@ export class Cases {
   }
 
   async addFixture(scope: Scope, request: WriteInput, fixtureId: string) {
-    if (this.core.config.mode === "AUTHORIZED_DESK") throw block("FIXTURES_DISABLED");
+    if (realData(this.core.config.mode)) throw block("FIXTURES_DISABLED");
     return this.core.write(scope, request, { ...operator, roles: ["OPERATOR"], case: scope.id }, async ctx => {
       const id = this.core.ids();
       const seed = fixtureSource(fixtureId, day(ctx.now), id);
@@ -133,7 +136,8 @@ export class Cases {
     if (!dateAllowed(input.issuedOn, ctx.now)) throw block("INVALID_SOURCE_DATE");
     if (row.material.sources.length >= 32) throw block("CASE_SOURCE_LIMIT");
     if (assurance === "FIXTURE_ONLY" && row.material.sources.some(source => source.reference === input.reference && source.version === input.version)) throw conflict("SOURCE_VERSION_EXISTS");
-    const source: Source = { ...input, id, pages, observedAt: ctx.now, checkedAt: ctx.now, assurance,
+    const masked = { ...input, issuer: maskAadhaar(input.issuer), reference: maskAadhaar(input.reference), dateText: maskAadhaar(input.dateText) }; // V11
+    const source: Source = { ...masked, id, pages, observedAt: ctx.now, checkedAt: ctx.now, assurance,
       custody: sha256 ? "DESK_TRANSIENT" : "STRUCTURED_ONLY", ...(sha256 ? { sha256 } : {}) };
     const pack = await this.core.pack(ctx.tx, ctx.org, row.material.input.locality, ctx.now);
     const next = this.core.revise(ctx, row, { ...row.material, sources: [...row.material.sources, source], valuationId: null }, pack);
@@ -176,7 +180,8 @@ export class Cases {
       const map = new Map(row.material.facts.map(fact => [byPointer(fact), fact]));
       const batch = new Set<string>();
       const fresh: Fact[] = [];
-      for (const entry of entries) {
+      for (const raw of entries) {
+        const entry = { ...raw, original: maskAadhaar(raw.original) }; // V11
         const source = row.material.sources.find(source => source.id === entry.pointer.sourceId);
         if (!source) throw hidden();
         if (!checkPointer(entry, source)) throw block("INVALID_EVIDENCE_POINTER");
@@ -236,7 +241,7 @@ export class Cases {
     const result = await reader.get<Valuation>(casePath(scope.org, scope.id) + "/valuations/" + material.valuationId);
     if (!result || result.reviewedRevision !== revision) return { status: "RECHECK_REQUIRED", result: null };
     if (result.status === "RANGE") {
-      if (!this.core.config.numeric || this.core.config.mode === "AUTHORIZED_DESK") {
+      if (!this.core.config.numeric || realData(this.core.config.mode)) {
         return { status: "NUMERIC_RELEASE_PAUSED", result: null };
       }
       if (!rangeCurrent(result, material, pack, revision, now)) {
@@ -285,16 +290,19 @@ export class Cases {
     return { ...receipt(next), id: item.id, status: item.state };
   }
 
-  async valuation(scope: Scope, request: WriteInput, ids?: string[]) {
+  async valuation(scope: Scope, request: WriteInput, ids?: string[], guidanceValuePaise?: string) {
     return this.core.write(scope, request, { ...mutable, case: scope.id }, async ctx => {
       const row = ctx.record!;
       const pack = await this.core.pack(ctx.tx, ctx.org, row.material.input.locality, ctx.now);
       const comparables = ids ? row.material.comparables.filter(item => ids.includes(item.id)) : row.material.comparables;
       if (ids && ids.length !== comparables.length) throw hidden();
       const id = this.core.ids();
+      const people = await ctx.tx.list<Person>(pathFor(ctx) + "/persons", { limit: 41 });
+      const rules = await ctx.tx.get<{ contactList: { personId: string }[] }>(pathFor(ctx) + "/heirs/rules");
+      const gate = priceGate(people, new Set(rules?.contactList.map(item => item.personId) ?? people.map(person => person.id)));
       // The approved result will be pinned to the material revision that introduces it.
       const result = evaluate({ ...row.material, comparables }, pack, row.revision + 1, id, ctx.now,
-        this.core.config.numeric, this.core.config.mode !== "AUTHORIZED_DESK");
+        this.core.config.numeric, !realData(this.core.config.mode), gate, guidanceValuePaise);
       const next = this.core.revise(ctx, row, { ...row.material, valuationId: id }, pack);
       ctx.tx.create(pathFor(ctx) + "/valuations/" + id, result);
       this.core.audit(ctx, "VALUATION_EVALUATED", id);
@@ -306,7 +314,7 @@ export class Cases {
     return this.core.read(scope, async (_row, reader) => {
       const valuation = await reader.get<Valuation>(casePath(scope.org, scope.id) + "/valuations/" + id);
       if (!valuation) throw hidden();
-      if (valuation.status === "RANGE" && (!this.core.config.numeric || this.core.config.mode === "AUTHORIZED_DESK")) throw block("NUMERIC_RELEASE_PAUSED");
+      if (valuation.status === "RANGE" && (!this.core.config.numeric || realData(this.core.config.mode))) throw block("NUMERIC_RELEASE_PAUSED");
       return withoutStorage(valuation);
     });
   }

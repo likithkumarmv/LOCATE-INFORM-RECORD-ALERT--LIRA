@@ -129,7 +129,9 @@ const valuationReasons: Record<ValuationReason, Record<Locale, string>> = {
   SUBJECT_CONFLICT: { en: "The property records disagree.", kn: "ಜಮೀನಿನ ದಾಖಲೆಗಳಲ್ಲಿ ವ್ಯತ್ಯಾಸವಿದೆ." },
   SUBJECT_UNRESOLVED: { en: "The case needs a reviewed parcel number and area.", kn: "ಪ್ರಕರಣಕ್ಕೆ ಪರಿಶೀಲಿಸಿದ ಸರ್ವೇ ಸಂಖ್ಯೆ ಮತ್ತು ವಿಸ್ತೀರ್ಣ ಬೇಕು." },
   PACK_UNAVAILABLE: { en: "Current local requirements could not be confirmed.", kn: "ಈಗಿನ ಸ್ಥಳೀಯ ಅವಶ್ಯಕತೆಗಳನ್ನು ಖಚಿತಪಡಿಸಲು ಆಗಲಿಲ್ಲ." },
-  NUMERIC_PAUSED: { en: "Numeric valuation is paused.", kn: "ಸಂಖ್ಯಾತ್ಮಕ ಮೌಲ್ಯ ಅಂದಾಜನ್ನು ತಾತ್ಕಾಲಿಕವಾಗಿ ನಿಲ್ಲಿಸಲಾಗಿದೆ." },
+  HEIR_UNREACHED: { en: "No price range is given until every heir has been reached.", kn: "ಎಲ್ಲಾ ವಾರಸುದಾರರನ್ನು ಸಂಪರ್ಕಿಸುವವರೆಗೆ ಬೆಲೆ ಶ್ರೇಣಿ ನೀಡುವುದಿಲ್ಲ." },
+  DISPUTE_OPEN: { en: "No price range is given while a dispute is open.", kn: "ವಿವಾದ ಬಾಕಿ ಇರುವಾಗ ಬೆಲೆ ಶ್ರೇಣಿ ನೀಡುವುದಿಲ್ಲ." },
+  NUMERIC_PAUSED: { en: "Numeric price ranges are paused.", kn: "ಸಂಖ್ಯಾತ್ಮಕ ಮೌಲ್ಯ ಅಂದಾಜನ್ನು ತಾತ್ಕಾಲಿಕವಾಗಿ ನಿಲ್ಲಿಸಲಾಗಿದೆ." },
   LIVE_NUMERIC_GATE: { en: "This case requires a qualified appraisal for a numeric value.", kn: "ಈ ಪ್ರಕರಣದಲ್ಲಿ ಮೌಲ್ಯವನ್ನು ತಿಳಿಯಲು ಅರ್ಹ ಮೌಲ್ಯಮಾಪಕರ ಪರಿಶೀಲನೆ ಬೇಕು." },
 };
 

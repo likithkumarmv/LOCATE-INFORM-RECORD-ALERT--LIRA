@@ -117,7 +117,7 @@ async function stage(id: string, goal: Goal = "sell") {
       purpose: "ADVICE_AND_SANDBOX", consentVersion: "simulation-v1", ...(goal === "borrow" ? { lenderCode: "DEMO-COOP" } : {}) },
       sources, facts, comparables, packVersion: pack.version, valuationId: null }, createdAt: now, updatedAt: now, legalHold: false };
   await store.transaction(async tx => tx.put(path, record));
-  if (goal === "borrow") ok(await send("reviewer", url + "/valuation/evaluate", "POST", {}, 1), 201);
+  if (goal === "borrow") ok(await send("reviewer", url + "/price-range/evaluate", "POST", {}, 1), 201);
   return { path, url, goal };
 }
 type Case = Awaited<ReturnType<typeof stage>>;

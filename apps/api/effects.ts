@@ -4,6 +4,7 @@ import { approvalReasons, rejectionReasons, type Approval, type CaseRecord, type
 import { packetProjection } from "../../packages/domain/explain.js";
 import { checklist, questionFor } from "../../packages/domain/policy.js";
 import { rangeCurrent } from "../../packages/domain/valuation.js";
+import { borrowFirstStep } from "../../packages/domain/borrow.js";
 import type { Reader } from "../../packages/firebase/store.js";
 import type { Printer } from "../../packages/reporting/print.js";
 import { words } from "../../packs/karnataka.js";
@@ -87,6 +88,8 @@ export class Effects {
       const id = this.core.ids();
       let projection: Projection | undefined;
       if (input.kind === "ISSUE_PACKET") {
+        // T69: a small farm loan is collateral-free; no land packet is made for it.
+        if (borrowFirstStep(row.material.input).skipPacket) throw block("NO_LAND_PACKET_NEEDED");
         const help = this.core.help();
         const valuation = row.material.valuationId ? await ctx.tx.get<Valuation>(pathFor(ctx) + "/valuations/" + row.material.valuationId) : undefined;
         const currentValue = valuation && valuation.reviewedRevision === row.revision &&

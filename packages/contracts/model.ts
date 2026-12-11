@@ -74,12 +74,17 @@ export interface ComparableInput {
   extent: string; saleKind: "COMPLETED" | "LISTING"; related: boolean;
 }
 export interface Comparable extends ComparableInput { id: string; state: "PENDING" | "INCLUDED" | "EXCLUDED"; reason: string; reviewedBy?: string }
-export type ValuationReason = "LIVE_NUMERIC_GATE" | "NUMERIC_PAUSED" | "SUBJECT_CONFLICT" | "SUBJECT_UNRESOLVED" | "THIN_SAMPLE" | "INVALID_EVIDENCE" | "DISPERSION" | "PACK_UNAVAILABLE";
+export type ValuationReason = "LIVE_NUMERIC_GATE" | "NUMERIC_PAUSED" | "SUBJECT_CONFLICT" | "SUBJECT_UNRESOLVED" | "THIN_SAMPLE" | "INVALID_EVIDENCE" | "DISPERSION" | "PACK_UNAVAILABLE"
+  | "HEIR_UNREACHED" | "DISPUTE_OPEN";
 export interface ValuationBase { id: string; checkedAt: string; methodVersion: "fixture-comp-v1"; packVersion: string | null; reviewedRevision: number; sourceRefs: string[]; basis: "INDICATIVE_COMPLETED_SALES"; environment: "SYNTHETIC" | "AUTHORIZED_DESK" }
 export type Valuation = ValuationBase & (
   { status: "ABSTAINED"; reason: ValuationReason; nextActionCode: string } |
-  { status: "RANGE"; currency: "INR"; unit: "PAISE"; minPaise: string; maxPaise: string; count: number; confidence: "LOW" | "MODERATE"; method: "MIN_MAX" | "P10_P90"; sampledFrom: string; sampledTo: string }
+  { status: "RANGE"; currency: "INR"; unit: "PAISE"; minPaise: string; maxPaise: string; count: number; confidence: "LOW" | "MODERATE"; method: "MIN_MAX" | "P10_P90"; sampledFrom: string; sampledTo: string;
+    /** Optional only for ranges stored before v2; every new range sets them (P01-P12, V13). */
+    label?: "INDICATIVE_REGISTERED_PRICE_RANGE"; cvBasisPoints?: number; guidanceValuePaise?: string; likelyBelowMarket?: boolean }
 );
+/** v2 name (spec 4.1); storage keeps the v1 collection and field names. */
+export type PriceRange = Valuation;
 export interface ProposalInput { kind: ActionKind; audience: Audience; questionCode: Question; expiresMinutes?: number }
 export interface Proposal {
   id: string; caseId: string; revision: number; packVersion: string; proposer: string;
@@ -138,6 +143,7 @@ export interface Person {
   channelPlan: ChannelPlan;
   contactStatus: ContactStatus;
   identityTier: IdentityTier;
+  erasedAt?: string;               // DPDP erasure (R13): stored numbers removed; the salted log leaf stays
   heardAt?: string;                // only a completed readback sets this (V2)
   consentId?: string;
   dnc: boolean;

@@ -6,23 +6,29 @@ import { LocalContactKeys } from "../apps/api/adapters/keys.js";
 import { MemoryTaskQueue } from "../apps/api/adapters/tasks.js";
 import { FakeTelephony } from "../apps/api/adapters/telephony/fake.js";
 import { MockPhone, type Persona } from "../apps/mock-phone/index.js";
-import { orgPath } from "../apps/api/core.js";
+import { Core, orgPath } from "../apps/api/core.js";
+import { AiGateway } from "../apps/api/ai/gateway.js";
+import { FixtureAgentTransport, type AgentRequest, type AgentTransport } from "../apps/api/ai/fixtures.js";
+import { agentKeys } from "../packages/contracts/aiSchemas.js";
 import { headMessage } from "../apps/api/translog.js";
 import { verifyInclusion } from "../packages/domain/translog.js";
 import { verify } from "node:crypto";
 import { LiRAError } from "../packages/contracts/errors.js";
 import { MemoryStore, type Transaction } from "../packages/firebase/store.js";
 import { fixturePack } from "../packs/karnataka.js";
+import type { PrintDocument, Printer } from "../packages/reporting/print.js";
+import type { PaymentsPort } from "../packages/domain/ports.js";
+import { createHmac } from "node:crypto";
 
 const config = loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099" });
 const endpoint = "/v1/orgs/org-a";
-const seats = { operator: "OPERATOR", central: "CENTRAL_REVIEWER", safety: "SAFETY_LEAD", admin: "ADMIN", witness: "WITNESS" } as const;
+const seats = { operator: "OPERATOR", central: "CENTRAL_REVIEWER", safety: "SAFETY_LEAD", admin: "ADMIN", witness: "WITNESS", reviewer: "REVIEWER", dlsa: "DLSA_PARTNER" } as const;
 const tokenOf = (uid: string) => "synthetic-" + uid + "-token-aaaaaaaaaaaaaaaaaaaa";
 let key = 0;
 const headers = (version?: number, uid: keyof typeof seats = "operator") => ({ authorization: "Bearer " + tokenOf(uid),
   "idempotency-key": "v2-test-key-" + String(++key).padStart(4, "0"), ...(version ? { "if-match": '"v' + version + '"' } : {}) });
 
-async function setup(override = config, store = new MemoryStore()) {
+async function setup(override = config, store = new MemoryStore(), extra: { printer?: Printer; payments?: PaymentsPort } = {}) {
   const time = { now: "2026-12-09T10:00:00.000Z" };
   const telephony = new FakeTelephony(override.webhookToken);
   const tasks = new MemoryTaskQueue();
@@ -32,7 +38,7 @@ async function setup(override = config, store = new MemoryStore()) {
     tx.put(orgPath("org-a") + "/packs/ka-demo/versions/ka-fictional-v1", fixturePack("2026-12-01", "2027-01-01"));
   });
   let n = 0;
-  const app = await buildApp({ store, rate: 2000, config: override, telephony, tasks, clock: () => time.now, ids: () => "id" + String(++n).padStart(6, "0"),
+  const app = await buildApp({ store, rate: 2000, config: override, telephony, tasks, ...extra, clock: () => time.now, ids: () => "id" + String(++n).padStart(6, "0"),
     auth: { async verify(value) {
       const uid = Object.keys(seats).find(seat => tokenOf(seat) === value);
       if (!uid) throw new LiRAError(401, "UNAUTHENTICATED");
@@ -410,5 +416,347 @@ test("M4 T45/T57-T60 statements, receipts, read-back, signed heads, proofs and w
     assert.equal((await witness("ngo", "0".repeat(64))).json().status, "WITNESS_MISMATCH");
     const incidents = await ctx.store.list<{ kind: string; witness: string }>(orgPath("org-a") + "/incidents", { limit: 10 });
     assert.deepEqual(incidents.map(row => [row.kind, row.witness]), [["LOG_WITNESS_MISMATCH", "ngo"]]);
+  } finally { await app.close(); }
+});
+
+test("M5 T46/T49/T53/T61/T62/T76 readiness, two-person not-reached, freeze, submit to VA, referrals, evidence pack", async () => {
+  const printed: PrintDocument[] = [];
+  const ctx = await setup(config, new MemoryStore(), { printer: { async pdf(document) { printed.push(document); return Buffer.from("%PDF-1.7 test"); } } });
+  const { app, telephony, time, drain, path } = ctx;
+  const post = (url: string, version: number, seat: keyof typeof seats, payload: object = {}) =>
+    app.inject({ method: "POST", url: path + url, headers: headers(version, seat), payload });
+  const caseVersion = async () => (await app.inject({ url: path, headers: headers() })).json().version as number;
+  try {
+    const phone = new MockPhone(app, telephony, config.webhookToken, { "+919845000001": "CONFIRMS", "+919845000002": "CONFIRMS", "+919845000003": "NO_ANSWER" });
+    const { ids } = await family(ctx, [member("H1", "CHILD", "M", { isApplicant: true }), member("H2", "CHILD", "F"), member("H3", "CHILD", "M")],
+      { H1: "9845000001", H2: "9845000002", H3: "9845000003" });
+    await drain(plusMinutes(time.now, 3 * 1440), phone);
+    assert.equal((await app.inject({ method: "POST", url: path + "/assign", headers: headers(await caseVersion(), "admin"), payload: { staff: ["operator", "reviewer"] } })).statusCode, 200);
+
+    const ready = async () => (await app.inject({ url: path + "/readiness", headers: headers() })).json();
+    assert.equal((await ready()).state, "INCOMPLETE");
+    assert((await ready()).reasons.some((reason: string) => reason.endsWith(":H3")));
+    assert.doesNotMatch(JSON.stringify(await ready()), /9845|share/);
+
+    // V15/T76: one person cannot mark a heir not reached; the second person's decision keeps the file INCOMPLETE.
+    const proposed = await post("/persons/" + ids.H3 + "/not-reached", await caseVersion(), "operator");
+    assert.equal(proposed.json().status, "NOT_REACHED_PROPOSED", proposed.body);
+    assert.equal((await post("/persons/" + ids.H3 + "/not-reached", await caseVersion(), "operator")).statusCode, 403, "the proposer cannot confirm");
+    assert.equal((await post("/persons/" + ids.H3 + "/not-reached", await caseVersion(), "central")).json().status, "NOT_REACHED_APPLIED");
+    assert((await ready()).reasons.includes("HEIR_NOT_REACHED_NOT_INFORMED:H3"));
+
+    // A12/T61: a freeze is logged and blocks submission until lifted.
+    const frozen = await post("/freeze", await caseVersion(), "dlsa", { reasonCode: "HEIR_COMPLAINT" });
+    assert.equal(frozen.json().status, "FROZEN", frozen.body);
+    assert.equal((await app.inject({ url: path, headers: headers() })).json().stage, "FROZEN");
+    const blocked = await post("/submit-to-va", await caseVersion(), "operator");
+    assert.equal(blocked.json().error.code, "CASE_FROZEN", blocked.body);
+    assert.equal((await post("/unfreeze", await caseVersion(), "safety")).json().status, "UNFROZEN");
+
+    // V20/T62: mediation is blocked while a listed heir is unreached; a referral needs consent.
+    assert.equal((await post("/referrals", await caseVersion(), "operator", { personId: ids.H2, to: "DLSA", kind: "MEDIATION" })).json().status, "REFERRAL_BLOCKED_UNREACHED_HEIR");
+    assert.equal((await post("/referrals", await caseVersion(), "operator", { personId: ids.H2, to: "DLSA", kind: "LEGAL_AID" })).json().status, "REFERRAL_OFFERED");
+    assert.equal((await post("/referrals", await caseVersion(), "operator", { personId: ids.H3, to: "DLSA", kind: "LEGAL_AID" })).json().error.code, "CONSENT_REQUIRED");
+
+    // A05/T53: operator proposes, an independent reviewer confirms; every heir hears at the same moment, INCOMPLETE label kept.
+    assert.equal((await post("/submit-to-va", await caseVersion(), "operator")).json().status, "SUBMIT_TO_VA_PROPOSED");
+    const smsBefore = telephony.sms.length;
+    const submitted = await post("/submit-to-va", await caseVersion(), "reviewer");
+    assert.equal(submitted.json().status, "SUBMIT_TO_VA_APPLIED", submitted.body);
+    assert.equal((await app.inject({ url: path, headers: headers() })).json().stage, "SUBMITTED_TO_VA");
+    const told = telephony.sms.slice(smsBefore);
+    assert(told.every(row => row.templateId === "FILE_SUBMITTED_KN" && row.vars.label === "INCOMPLETE"));
+    assert.deepEqual(told.map(row => row.to).sort(), ["+919845000001", "+919845000002"]);
+    assert((await outreachRows(ctx)).H3!.attempts!.some(row => row.channel === "LETTER"), "H3's pre-consent SMS is used up: a letter instead (V9)");
+
+    // R11 + V19: evidence pack with proofs; the VA packet says INCOMPLETE.
+    assert.equal((await app.inject({ method: "POST", url: endpoint + "/log/heads", headers: headers(undefined, "admin"), payload: {} })).statusCode, 200);
+    const pack = (await app.inject({ url: path + "/evidence-pack", headers: headers(undefined, "central") })).json();
+    assert.equal(pack.items.length, 2);
+    assert.match(pack.footer, /Not a title certificate/);
+    const pdf = await app.inject({ url: path + "/va-packet/pdf", headers: headers() });
+    assert.equal(pdf.statusCode, 200, pdf.body);
+    assert.match(printed[0]!.subheading, /^INCOMPLETE/);
+    assert.doesNotMatch(JSON.stringify(printed[0]), /9845/);
+  } finally { await app.close(); }
+});
+
+test("M6 T66/T67/T68 watchers, same-moment official date, protected suppression, outcome diff, public index", async () => {
+  const ctx = await setup();
+  const { app, telephony, time, drain, path, store } = ctx;
+  const post = (url: string, version: number, seat: keyof typeof seats, payload: object = {}) =>
+    app.inject({ method: "POST", url: path + url, headers: headers(version, seat), payload });
+  const caseVersion = async () => (await app.inject({ url: path, headers: headers() })).json().version as number;
+  try {
+    const phone = new MockPhone(app, telephony, config.webhookToken, { "+919845000001": "CONFIRMS", "+919845000002": "CONFIRMS", "+919845000003": "CONFIRMS" });
+    const { ids } = await family(ctx, [member("H1", "CHILD", "M", { isApplicant: true }), member("H2", "CHILD", "F"), member("H3", "CHILD", "M")],
+      { H1: "9845000001", H2: "9845000002", H3: "9845000003" });
+    await drain(plusMinutes(time.now, 60), phone);
+    assert.equal((await post("/persons/" + ids.H2 + "/protect", await caseVersion(), "safety")).statusCode, 200);
+    assert.equal((await app.inject({ method: "POST", url: path + "/assign", headers: headers(await caseVersion(), "admin"), payload: { staff: ["operator", "reviewer"] } })).statusCode, 200);
+    assert.equal((await post("/official-alerts", await caseVersion(), "reviewer", { kind: "OFFICIAL_NOTICE_DATE", officialDateText: "x" })).json().error.code, "NO_WATCHERS");
+    assert.equal((await post("/watches", await caseVersion(), "operator")).json().count, 3);
+    assert.equal((await post("/watches", await caseVersion(), "operator")).json().count, 0, "watching twice adds nothing");
+
+    // T66/V12: the printed date is quoted exactly; no deadline is computed. Every watcher at the same moment; protected H2 gets no SMS.
+    const printed = "15-01-2027 (ದಿನಾಂಕ)";
+    const before = telephony.sms.length;
+    const notice = await post("/official-alerts", await caseVersion(), "reviewer", { kind: "OFFICIAL_NOTICE_DATE", officialDateText: printed, noticeName: "Late K. Ramaiah" });
+    assert.equal(notice.statusCode, 201, notice.body);
+    const told = telephony.sms.slice(before);
+    assert.deepEqual(told.map(row => row.to).sort(), ["+919845000001", "+919845000003"]);
+    assert(told.every(row => row.templateId === "NOTICE_DATE_KN" && JSON.stringify(row.vars) === JSON.stringify({ officialDate: printed })));
+    const outbox = (await app.inject({ url: path + "/alert-outbox", headers: headers() })).json().items as { personId: string; state: string; channel: string; createdAt: string }[];
+    assert.equal(new Set(outbox.map(row => row.createdAt)).size, 1, "same moment for everyone");
+    assert.deepEqual(outbox.find(row => row.personId === ids.H2), { ...outbox.find(row => row.personId === ids.H2), channel: "CALL", state: "SUPPRESSED_PROTECTED" });
+
+    // I09: the public index shows the printed name, village and date, and nothing about heirs.
+    const index = (await app.inject({ url: "/v1/public/index?village=ka-demo&q=ramaiah" })).json();
+    assert.deepEqual(index.items, [{ deceasedName: "Late K. Ramaiah", village: "ka-demo", noticeDate: printed }]);
+
+    // T67/A13: an outcome that leaves out H3 is logged and every heir hears that it differs from the file.
+    const outcome = await post("/official-alerts", await caseVersion(), "reviewer", { kind: "BHOOMI_OUTCOME", officialDateText: "20-02-2027", outcomeTokens: ["H1", "H2"], unlistedInOutcome: 1 });
+    assert.equal(outcome.json().status, "OUTCOME_DIFFERS", outcome.body);
+    assert(telephony.sms.slice(-2).every(row => row.templateId === "OUTCOME_DIFFERS_KN"));
+    const leaves = await store.list<{ kind: string }>(orgPath("org-a") + "/logLeaves", { limit: 100 });
+    assert.equal(leaves.filter(row => row.kind === "OUTCOME_DIFF").length, 1);
+    // T68: a matching outcome is a plain outcome alert.
+    assert.equal((await post("/official-alerts", await caseVersion(), "reviewer", { kind: "BHOOMI_OUTCOME", officialDateText: "21-02-2027", outcomeTokens: ["H1", "H2", "H3"] })).json().status, "ALERTS_QUEUED");
+    assert.equal((await post("/official-alerts", await caseVersion(), "operator", { kind: "CHARGE_DETECTED", officialDateText: "x" })).statusCode, 403, "only a reviewer enters official events");
+  } finally { await app.close(); }
+});
+
+test("M7 old valuation routes answer 410; borrow first step and sell checks over HTTP", async () => {
+  const { app, path, version } = await setup();
+  try {
+    assert.equal((await app.inject({ method: "POST", url: path + "/valuation/evaluate", headers: headers(version), payload: {} })).statusCode, 410);
+    assert.equal((await app.inject({ url: path + "/valuations/abc", headers: headers() })).statusCode, 410);
+    assert.deepEqual((await app.inject({ url: path + "/borrow/first-step", headers: headers() })).json(), { step: "NOT_BORROW", skipPacket: false });
+    const farm = await app.inject({ method: "POST", url: endpoint + "/cases", headers: headers(),
+      payload: { goal: "borrow", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "test-v1", loanAmountPaise: "15000000", loanPurpose: "AGRICULTURE" } });
+    assert.equal(farm.statusCode, 201, farm.body);
+    const farmPath = endpoint + "/cases/" + farm.json().id;
+    assert.equal((await app.inject({ url: farmPath + "/borrow/first-step", headers: headers() })).json().step, "COLLATERAL_FREE_FARM_LOAN");
+    const packet = await app.inject({ method: "POST", url: farmPath + "/proposals", headers: headers(farm.json().version),
+      payload: { kind: "ISSUE_PACKET", audience: "APPLICANT_PRINT", questionCode: "ASK_LENDER_REQUIREMENTS" } });
+    assert.equal(packet.json().error?.code, "NO_LAND_PACKET_NEEDED", packet.body);
+  } finally { await app.close(); }
+});
+
+test("M8 T81 gateway: five agents give schema-valid JSON on fixtures, gates fail closed, no personal data leaves", async () => {
+  const sent: AgentRequest[] = [];
+  const spy: AgentTransport = { kind: "FIXTURE", async chat(request) { sent.push(request); return new FixtureAgentTransport().chat(request); } };
+  const core = new Core({ ...config, ai: { ...config.ai, perCase: 6 } }, new MemoryStore());
+  const gateway = new AiGateway(core, spy);
+  const scope = { org: "org-a", caseId: "c1" };
+  const payloads = {
+    doc_reader_assist: { sourceKind: "RTC", pageIndex: 0, expectedFields: ["PARCEL"], ocrLines: [{ lineNo: 1, text: "Sy No 42/2A, phone 9845000001" }, { lineNo: 2, text: "  " }] },
+    objector: { persons: [{ token: "H1", alive: "REPORTED_DECEASED", protected: false }], flags: [{ kind: "POSSIBLE_MISSING_HEIR", persons: ["H1"] }] },
+    referral_drafter: { purpose: "OBJECTION_DRAFT", heirWords: "My brother was left out", personToken: "H2" },
+    staff_explainer: { state: "INCOMPLETE", reasons: ["HEIR_IN_PROGRESS:H2", "OPEN_QUESTION:WILL"] },
+    script_checker: { templateId: "t1", lang: "en", text: "DPDP notice. Do you agree to the transfer? STOP to stop.", intendedUse: "HEADSUP" },
+  } as const;
+  for (const agent of agentKeys) {
+    const result = await gateway.call(agent, scope, payloads[agent]);
+    assert.equal(result.valid, true, agent);
+    assert.equal(result.inputSha.length, 64);
+  }
+  const call = (agent: string) => sent.find(row => row.agentKey === agent)!;
+  assert.doesNotMatch(call("doc_reader_assist").message, /9845000001/, "phone numbers are blanked before sending");
+  assert.match(call("doc_reader_assist").userId, /^lira-EMULATOR-[a-f0-9]{16}$/);
+  assert.notEqual(call("objector").sessionId, call("staff_explainer").sessionId);
+  const logged = await core.store.list<Record<string, unknown>>(orgPath("org-a") + "/aiCalls", { limit: 20 });
+  assert.equal(logged.length, 5);
+  assert(logged.every(row => !JSON.stringify(row).includes("brother")), "the call log keeps hashes, never content");
+  // Budget: fail closed with 429.
+  await gateway.call("staff_explainer", scope, payloads.staff_explainer);
+  await assert.rejects(gateway.call("staff_explainer", scope, payloads.staff_explainer), (error: LiRAError) => error.status === 429);
+  // Bad input, unknown agent, protected person.
+  await assert.rejects(new AiGateway(core, spy).call("script_checker", { org: "org-a", caseId: "c2" }, { templateId: "t" }), (error: LiRAError) => error.code === "INVALID_AI_INPUT");
+  await assert.rejects(new AiGateway(core, spy).call("lira_admin" as never, scope, {}), (error: LiRAError) => error.code === "AGENT_NOT_ALLOWED");
+  await assert.rejects(new AiGateway(core, spy).call("objector", { org: "org-a", caseId: "c3" }, { persons: [{ token: "H2", protected: true }] }), (error: LiRAError) => error.code === "PROTECTED_PERSON_IN_AI_INPUT");
+  // An answer outside the schema, or with a banned phrase, is recorded as invalid and never returned.
+  const odd = (answer: unknown): AgentTransport => ({ kind: "FIXTURE", async chat() { return typeof answer === "string" ? answer : JSON.stringify(answer); } });
+  for (const answer of [{ findings: [{ code: "YOU_WILL_GET_HALF", persons: [], explanation: "x", kbRefs: [] }] }, "not json",
+    { findings: [{ code: "OTHER", persons: ["H1"], explanation: "Your share is one half", kbRefs: [] }] }]) {
+    const result = await new AiGateway(core, odd(answer)).call("objector", { org: "org-a", caseId: "c4" }, payloads.objector);
+    assert.deepEqual([result.valid, result.output], [false, null]);
+  }
+  // Gates: desk mode and any live transport need the approval flag; with it a fixture call works.
+  const desk = new Core({ ...config, mode: "AUTHORIZED_DESK" }, new MemoryStore());
+  await assert.rejects(new AiGateway(desk, new FixtureAgentTransport()).call("staff_explainer", scope, payloads.staff_explainer), (error: LiRAError) => error.code === "AI_NOT_APPROVED");
+  await assert.rejects(new AiGateway(core, { kind: "LYZR", chat: async () => "{}" }).call("staff_explainer", scope, payloads.staff_explainer), (error: LiRAError) => error.code === "AI_NOT_APPROVED");
+  const approved = new Core({ ...config, mode: "AUTHORIZED_DESK", ai: { ...config.ai, realDataApproved: true } }, new MemoryStore());
+  assert.equal((await new AiGateway(approved, new FixtureAgentTransport()).call("staff_explainer", scope, payloads.staff_explainer)).valid, true);
+  assert.throws(() => loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", LIRA_AI_REAL_DATA_APPROVED: "true" }), /Authorized desk AI approval/);
+});
+
+test("M8 objector suggestion, human decision, flags, and two-person script publishing over HTTP", async () => {
+  const ctx = await setup();
+  const { app, path, version } = ctx;
+  const post = (url: string, v: number | undefined, seat: keyof typeof seats, payload: object = {}) => app.inject({ method: "POST", url, headers: headers(v, seat), payload });
+  const caseVersion = async () => (await app.inject({ url: path, headers: headers() })).json().version as number;
+  try {
+    await family(ctx, [member("H1", "CHILD", "M", { isApplicant: true }), member("H2", "CHILD", "M", { alive: "REPORTED_DECEASED" }), member("H3", "CHILD", "F")], { H1: "9845000001" });
+    assert.equal((await post(path + "/assign", await caseVersion(), "admin", { staff: ["operator", "reviewer"] })).statusCode, 200);
+    assert.equal((await post(path + "/ai-suggestions", await caseVersion(), "operator", { agent: "objector" })).statusCode, 403, "objector is for reviewers");
+    const made = await post(path + "/ai-suggestions", await caseVersion(), "reviewer", { agent: "objector" });
+    assert.equal(made.statusCode, 201, made.body);
+    assert.equal(made.json().status, "SUGGESTED");
+    const listed = (await app.inject({ url: path + "/ai-suggestions", headers: headers() })).json().items as { id: string; output: { findings: { code: string; persons: string[] }[] } }[];
+    assert.deepEqual(listed[0]!.output.findings.map(row => [row.code, row.persons]), [["PREDECEASED_BRANCH_UNASKED", ["H2"]]]);
+    const flagsBefore = (await app.inject({ url: path + "/rules", headers: headers() })).json().flags.length;
+    const accepted = await post(path + "/ai-suggestions/" + listed[0]!.id + "/decision", await caseVersion(), "central", { accept: true });
+    assert.equal(accepted.json().status, "ACCEPTED", accepted.body);
+    const flags = (await app.inject({ url: path + "/rules", headers: headers() })).json().flags as { kind: string; raisedBy: string }[];
+    assert.equal(flags.length, flagsBefore + 1);
+    assert.deepEqual(flags.find(row => row.raisedBy === "OBJECTOR_AGENT")?.kind, "POSSIBLE_MISSING_HEIR");
+    assert.equal((await post(path + "/ai-suggestions/" + listed[0]!.id + "/decision", await caseVersion(), "central", { accept: false })).statusCode, 409, "decided once");
+    assert.equal((await post(path + "/ai-suggestions", await caseVersion(), "operator", { agent: "staff_explainer" })).json().status, "SUGGESTED");
+
+    // A protected heir keeps the whole family away from the AI.
+    const people = (await app.inject({ url: path + "/persons", headers: headers() })).json().items as { id: string; displayToken: string }[];
+    await post(path + "/persons/" + people.find(row => row.displayToken === "H3")!.id + "/protect", await caseVersion(), "safety");
+    const refused = await post(path + "/ai-suggestions", await caseVersion(), "reviewer", { agent: "objector" });
+    assert.equal(refused.statusCode, 422);
+    assert.equal(refused.json().error.code, "PROTECTED_PERSON_IN_AI_INPUT");
+
+    // V4: stage with lint, a different reviewer publishes.
+    const script = { scriptId: "headsup-kn", lang: "kn", channel: "SMS", intendedUse: "HEADSUP", text: "DPDP notice: LIRA is free. Call {number} about the land notice. STOP to stop." };
+    const bad = await post(endpoint + "/scripts", undefined, "central", { ...script, scriptId: "bad-one", text: "Do you agree to the transfer?" });
+    assert.equal(bad.json().status, "SCRIPT_REJECTED_BY_LINT");
+    assert.equal((await post(endpoint + "/scripts/bad-one/publish", undefined, "safety", { version: 1 })).statusCode, 422, "a rejected template cannot be published");
+    const staged = await post(endpoint + "/scripts", undefined, "central", script);
+    assert.equal(staged.statusCode, 201, staged.body);
+    assert.equal(staged.json().status, "SCRIPT_STAGED");
+    assert.equal((await post(endpoint + "/scripts/headsup-kn/publish", undefined, "central", { version: 1 })).json().error.code, "SECOND_PERSON_REQUIRED");
+    assert.equal((await post(endpoint + "/scripts/headsup-kn/publish", undefined, "safety", { version: 1 })).json().status, "SCRIPT_PUBLISHED");
+    const published = (await app.inject({ url: endpoint + "/scripts", headers: headers() })).json().items;
+    assert.deepEqual(published.map((row: { scriptId: string; version: number }) => [row.scriptId, row.version]), [["headsup-kn", 1]]);
+    void version;
+  } finally { await app.close(); }
+});
+
+test("M9 T75/T76 fixed fee never depends on heirs, payment never touches outreach, webhook signature, neutral-fund ledger", async () => {
+  const links: string[] = [];
+  const razorpay: PaymentsPort = { provider: "RAZORPAY", async createLink(input) { links.push(input.amountPaise); return { providerRef: "plink_" + links.length, url: "https://pay.example/x", paid: false }; } };
+  const ctx = await setup(config, new MemoryStore(), { payments: razorpay });
+  const { app, telephony, time, drain, path } = ctx;
+  const post = (url: string, version: number | undefined, seat: keyof typeof seats, payload: object = {}) => app.inject({ method: "POST", url, headers: headers(version, seat), payload });
+  const caseVersion = async (base = path) => (await app.inject({ url: base, headers: headers() })).json().version as number;
+  try {
+    const phone = new MockPhone(app, telephony, config.webhookToken, { "+919845000001": "CONFIRMS", "+919845000002": "NO_ANSWER" });
+    const { ids } = await family(ctx, [member("H1", "CHILD", "M", { isApplicant: true }), member("H2", "CHILD", "F"), member("H3", "CHILD", "F", { elderly: true, ownPhone: false })],
+      { H1: "9845000001", H2: "9845000002" });
+    await drain(plusMinutes(time.now, 2 * 1440), phone);
+    const before = JSON.stringify(await outreachRows(ctx));
+
+    // V17: one fixed fee; it is the same for a one-heir file and a three-heir file; paying changes nothing about outreach.
+    const created = await post(path + "/payments", await caseVersion(), "operator");
+    assert.equal(created.statusCode, 201, created.body);
+    assert.equal(created.json().status, "PAYMENT_CREATED");
+    assert.equal((await post(path + "/payments", await caseVersion(), "operator")).statusCode, 409, "one fee per file");
+    const small = await newCase(app);
+    await app.inject({ method: "POST", url: small.path + "/family/intake", headers: headers(small.version), payload: { deceasedSex: "M", people: [member("H1", "CHILD", "M", { isApplicant: true })] } });
+    assert.equal((await post(small.path + "/payments", await caseVersion(small.path), "operator")).json().status, "PAYMENT_CREATED");
+    assert.deepEqual(links, [config.payments.feePaise, config.payments.feePaise]);
+    assert.equal(JSON.stringify(await outreachRows(ctx)), before, "paying changed nothing in outreach");
+
+    // Webhook: signed raw body moves CREATED to PAID; a bad signature, a replay and an unknown link change nothing wrong.
+    const event = JSON.stringify({ event: "payment_link.paid", payload: { payment_link: { entity: { id: "plink_1" } } } });
+    const sign = (body: string) => createHmac("sha256", config.payments.webhookSecret).update(body).digest("hex");
+    const send = (body: string, signature: string) => app.inject({ method: "POST", url: "/v1/payments/razorpay/webhook", headers: { "content-type": "application/json", "x-razorpay-signature": signature }, payload: body });
+    assert.equal((await send(event, "00".repeat(32))).statusCode, 401);
+    assert.equal((await send(event, sign(event))).statusCode, 200);
+    assert.equal((await send(event, sign(event))).statusCode, 200, "replay");
+    const state = async () => (await app.inject({ url: path + "/payments", headers: headers() })).json().items[0];
+    assert.equal((await state()).state, "PAID");
+    const unknown = JSON.stringify({ event: "payment_link.paid", payload: { payment_link: { entity: { id: "plink_nope" } } } });
+    assert.equal((await send(unknown, sign(unknown))).statusCode, 422);
+
+    // Waivers: a woman opening the file, and BPL.
+    const woman = await newCase(app);
+    await app.inject({ method: "POST", url: woman.path + "/family/intake", headers: headers(woman.version), payload: { deceasedSex: "M", people: [member("H1", "CHILD", "F", { isApplicant: true })] } });
+    assert.equal((await post(woman.path + "/payments", await caseVersion(woman.path), "operator")).json().status, "PAYMENT_WAIVED");
+    const bpl = await newCase(app);
+    await app.inject({ method: "POST", url: bpl.path + "/family/intake", headers: headers(bpl.version), payload: { deceasedSex: "M", people: [member("H1", "CHILD", "M", { isApplicant: true })] } });
+    assert.equal((await post(bpl.path + "/payments", await caseVersion(bpl.path), "operator", { bpl: true })).json().status, "PAYMENT_WAIVED");
+    assert.equal((await app.inject({ url: bpl.path + "/payments", headers: headers() })).json().items[0].waiverReason, "BPL");
+
+    // B05: a verified visit and letters accrue to the neutral fund, once, never to the applicant.
+    const rows = await outreachRows(ctx);
+    const visit = rows.H3!.attempts!.find(row => row.channel === "IN_PERSON")!;
+    const visited = await post(path + "/attempts/" + visit.id + "/visit", await caseVersion(), "operator", { found: true, geoHash: "tdr1w1", photoSha256: "a".repeat(64), heirCodeOk: true });
+    assert.equal(visited.statusCode, 200, visited.body);
+    assert.equal((await post(path + "/ledger/accrue", await caseVersion(), "operator")).statusCode, 403);
+    const accrued = await post(path + "/ledger/accrue", await caseVersion(), "central");
+    assert(accrued.json().count >= 1, accrued.body);
+    assert.equal((await post(path + "/ledger/accrue", await caseVersion(), "central")).json().count, 0, "accrual is idempotent");
+    const ledger = (await app.inject({ url: path + "/ledger", headers: headers(undefined, "central") })).json();
+    assert(ledger.items.every((row: { payer: string }) => row.payer === "NEUTRAL_FUND"));
+    assert.equal(ledger.items.filter((row: { kind: string }) => row.kind === "VERIFIED_VISIT").length, 1);
+    assert.equal(ledger.totals.find((row: { operator: string }) => row.operator === "operator")?.amountPaise, "15000");
+    void ids;
+  } finally { await app.close(); }
+});
+
+test("M11 T61/R13/S13 Aadhaar masked before storage, DSR access and erasure, grievances and aggregate metrics", async () => {
+  const { app, store, path, version } = await setup();
+  try {
+    // V11: a number typed into a stored source field is masked before it is saved.
+    const uid = (await import("../packages/evidence/redact.js"));
+    const first = "23456789012";
+    const full = first + [..."0123456789"].find(check => uid.verhoeff(first + check))!;
+    const source = await app.inject({ method: "POST", url: path + "/sources/manual", headers: headers(version), payload: { kind: "RTC", issuer: "Taluk office", reference: "RTC " + full,
+      issuedOn: "2026-11-01", dateText: "1 Nov 2026", version: "v1", pages: 1, attested: true } });
+    assert.equal(source.statusCode, 201, source.body);
+    const listed = (await app.inject({ url: path + "/sources", headers: headers() })).body;
+    assert(!listed.includes(full) && listed.includes("XXXXXXXX" + full.slice(8)));
+
+    // A listed heir with a stored number.
+    const people = [member("H1", "CHILD", "M", { isApplicant: true }), member("H2", "CHILD", "F")];
+    const intake = await app.inject({ method: "POST", url: path + "/family/intake", headers: headers(source.json().version), payload: { deceasedSex: "M", people } });
+    assert.equal(intake.statusCode, 201, intake.body);
+    const caseId = path.split("/").pop()!;
+    const current = intake.json().version as number;
+    const ids = Object.fromEntries(((await app.inject({ url: path + "/persons", headers: headers() })).json().items as { id: string; displayToken: string }[]).map(row => [row.displayToken, row.id])) as Record<string, string>;
+    const added = await app.inject({ method: "POST", url: path + "/persons/" + ids.H2 + "/contacts", headers: headers(current), payload: { kind: "MOBILE", value: "9845022222", source: "APPLICANT" } });
+    assert.equal(added.statusCode, 201, added.body);
+    const org = endpoint;
+
+    // Operators cannot open a data-rights request; central staff can.
+    const body = (kind: string, extra: Record<string, unknown> = {}) => ({ kind, caseId, personId: ids.H2, ...extra });
+    assert.equal((await app.inject({ method: "POST", url: org + "/dsr", headers: headers(undefined, "operator"), payload: body("ACCESS") })).statusCode, 403);
+    const access = await app.inject({ method: "POST", url: org + "/dsr", headers: headers(undefined, "central"), payload: body("ACCESS") });
+    assert.equal(access.statusCode, 201, access.body);
+    assert.equal(access.json().status, "DSR_COMPLETED");
+    const view = (await app.inject({ url: org + "/dsr/" + access.json().id, headers: headers(undefined, "central") })).json();
+    assert.deepEqual([view.state, view.held.token, view.held.contactPointKinds, view.held.erased], ["COMPLETED", "H2", ["MOBILE"], false]);
+    assert(Date.parse(view.dueBy) - Date.parse(view.receivedAt) === 90 * 86_400_000, "90-day clock");
+    assert(!JSON.stringify(view).includes("9845022222"), "access shows what is held, not the number");
+    // Correction waits for a reviewer, and can be closed once.
+    const fix = await app.inject({ method: "POST", url: org + "/dsr", headers: headers(undefined, "central"), payload: body("CORRECTION", { note: "Sex recorded wrongly. UID " + full }) });
+    assert.equal(fix.json().status, "DSR_RECEIVED");
+    assert.equal((await app.inject({ method: "POST", url: org + "/dsr/" + fix.json().id + "/close", headers: headers(undefined, "central"), payload: { resolution: "CORRECTED" } })).statusCode, 200);
+    assert.equal((await app.inject({ method: "POST", url: org + "/dsr/" + fix.json().id + "/close", headers: headers(undefined, "central"), payload: { resolution: "CORRECTED" } })).statusCode, 422);
+    assert(!JSON.stringify(await store.list(orgPath("org-a") + "/dsr", { limit: 10 })).includes(full), "the note is masked too");
+    // Erasure: numbers go, the person stays listed as erased.
+    const erase = await app.inject({ method: "POST", url: org + "/dsr", headers: headers(undefined, "central"), payload: body("ERASURE") });
+    assert.equal(erase.json().status, "DSR_COMPLETED");
+    assert.deepEqual(await store.list(orgPath("org-a") + "/contactVault", { filters: [["personId", "==", ids.H2!]], limit: 5 }), []);
+    const after = (await app.inject({ url: org + "/dsr/" + access.json().id, headers: headers(undefined, "central") })).json();
+    assert.deepEqual([after.held.contactPointKinds, after.held.erased], [[], true]);
+    assert.equal((await app.inject({ method: "POST", url: org + "/dsr", headers: headers(undefined, "central"), payload: { ...body("ACCESS"), personId: "missing-person" } })).statusCode, 404);
+
+    // Grievances, then metrics with no personal data.
+    assert.equal((await app.inject({ method: "POST", url: org + "/grievances", headers: headers(undefined, "operator"), payload: { channel: "DESK", category: "NO_CONTACT", note: "no call " + full } })).statusCode, 201);
+    assert.equal((await app.inject({ method: "POST", url: org + "/grievances", headers: headers(undefined, "central"), payload: { channel: "LINE", category: "FEE" } })).statusCode, 201);
+    assert.equal((await app.inject({ method: "POST", url: org + "/grievances", headers: headers(undefined, "witness"), payload: { channel: "LINE", category: "FEE" } })).statusCode, 403);
+    assert(!JSON.stringify(await store.list(orgPath("org-a") + "/grievances", { limit: 10 })).includes(full));
+    assert.equal((await app.inject({ url: org + "/ops/metrics", headers: headers(undefined, "operator") })).statusCode, 403);
+    const metrics = (await app.inject({ url: org + "/ops/metrics", headers: headers(undefined, "central") })).json();
+    assert.deepEqual([metrics.heirsListed, metrics.grievancesOpen, metrics.complaintsByCategory], [1, 2, { NO_CONTACT: 1, FEE: 1 }]);
+    assert.equal(metrics.reachBySex.F.people, 1);
+    assert(!JSON.stringify(metrics).match(/H2|98450|org-a|id0000/), "aggregates only");
   } finally { await app.close(); }
 });

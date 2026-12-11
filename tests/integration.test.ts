@@ -185,7 +185,7 @@ test("Firebase integration with real Auth and Firestore emulators", async t => {
           tx.put(path, { ...row, material: { ...row.material,
             sources: row.material.sources.map(source => source.kind === "RTC" ? { ...source, issuedOn: nearExpiry, dateText: nearExpiry } : source) } });
         });
-        const evaluation = pass(await call("reviewer", url + "/valuation/evaluate", "POST", {}, await version(url)), 201);
+        const evaluation = pass(await call("reviewer", url + "/price-range/evaluate", "POST", {}, await version(url)), 201);
         assert.equal(evaluation.status, "RANGE");
         const draft = async () => pass(await call("operator", url + "/proposals", "POST", {
           kind: "ISSUE_PACKET", audience: "APPLICANT_PRINT", questionCode: "ASK_LENDER_REQUIREMENTS",

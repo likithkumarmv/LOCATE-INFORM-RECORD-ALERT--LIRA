@@ -24,7 +24,8 @@ const assurance = enumeration(["DOCUMENT_PRESENTED", "MANUAL_ATTESTATION", "AUTH
 const actionState = enumeration(["QUEUED", "ACKED_SANDBOX", "UNKNOWN_RESULT", "FAILED", "EXPIRED", "NEEDS_REVIEW"]);
 
 export const empty = obj({});
-export const caseInput = obj({ goal, locale, locality: id, purpose, consentVersion: code, lenderCode: optional(code) });
+export const caseInput = obj({ goal, locale, locality: id, purpose, consentVersion: code, lenderCode: optional(code),
+  loanAmountPaise: optional(T.String({ pattern: "^[1-9][0-9]{0,15}$" })), loanPurpose: optional(enumeration(["AGRICULTURE", "OTHER"])) });
 export const casePatch = T.Object({ ...T.Partial(caseInput).properties, refreshPack: optional(T.Boolean()) }, { minProperties: 1, additionalProperties: false });
 export const sourceInput = obj({ kind: sourceKind, issuer: str(120), reference: str(100), issuedOn: date, dateText: str(120), version: code });
 export const manualSource = obj({ ...sourceInput.properties, pages: T.Integer({ minimum: 1, maximum: 15 }), attested: T.Literal(true) });
@@ -109,7 +110,9 @@ const valuationBase = { id, checkedAt: timestamp, methodVersion: code, packVersi
 export const valuation = T.Union([
   obj({ ...valuationBase, status: T.Literal("ABSTAINED"), reason: code, nextActionCode: code }),
   obj({ ...valuationBase, status: T.Literal("RANGE"), currency: T.Literal("INR"), unit: T.Literal("PAISE"), minPaise: str(50), maxPaise: str(50),
-    count: positive, confidence: enumeration(["LOW", "MODERATE"]), method: enumeration(["MIN_MAX", "P10_P90"]), sampledFrom: date, sampledTo: date }),
+    count: positive, confidence: enumeration(["LOW", "MODERATE"]), method: enumeration(["MIN_MAX", "P10_P90"]), sampledFrom: date, sampledTo: date,
+    label: optional(T.Literal("INDICATIVE_REGISTERED_PRICE_RANGE")), cvBasisPoints: optional(T.Integer({ minimum: 0 })), guidanceValuePaise: optional(str(50)),
+    likelyBelowMarket: optional(T.Boolean()) }),
 ]);
 const guidanceReading = obj({ original: str(160), pointer, state: enumeration(outcomes), checkedAt: timestamp });
 const guidance = obj({

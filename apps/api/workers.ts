@@ -1,3 +1,5 @@
+import { maskAadhaar } from "../../packages/evidence/redact.js";
+import { realData } from "./config.js";
 import { fixtureIds, fixtureSource } from "../../fixtures/corpus.js";
 import { block, deny, hidden, LiRAError } from "../../packages/contracts/errors.js";
 import type { Candidate, Goal, SourceInput } from "../../packages/contracts/model.js";
@@ -79,7 +81,7 @@ export class Workers {
           return result;
         });
         for (const [key, value] of this.previews) if (value.expires <= Date.now()) this.previews.delete(key);
-        if (result.id === sourceId && this.previews.size < 32) this.previews.set(path, { candidates: extraction.candidates, expires: Date.now() + 600_000 });
+        if (result.id === sourceId && this.previews.size < 32) this.previews.set(path, { candidates: extraction.candidates.map(candidate => ({ ...candidate, original: maskAadhaar(candidate.original) })), expires: Date.now() + 600_000 });
       } catch (error) {
         const code = error instanceof LiRAError ? error.code : "SOURCE_WORKER_UNAVAILABLE";
         await this.core.store.transaction(async tx => {
@@ -108,7 +110,7 @@ export class Workers {
   }
 
   async agent(scope: Scope, request: WriteInput, fixtureId?: string) {
-    if (fixtureId && (!fixtureIds.includes(fixtureId) || this.core.config.mode === "AUTHORIZED_DESK")) throw block("FIXTURE_MODEL_SCOPE_REQUIRED");
+    if (fixtureId && (!fixtureIds.includes(fixtureId) || realData(this.core.config.mode))) throw block("FIXTURE_MODEL_SCOPE_REQUIRED");
     if (this.closing || this.work.size >= 12) throw new LiRAError(429, "WORKER_BUSY");
     const result = await this.core.write(scope, request, { roles: caseRoles, case: scope.id, open: true, match: true }, async ctx => {
       const row = ctx.record!;

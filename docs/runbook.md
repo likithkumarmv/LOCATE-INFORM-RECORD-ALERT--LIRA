@@ -76,3 +76,15 @@ A run that gets a valid Lyzr answer shows `providerEngine: LYZR` and `provider: 
 
 Run `npm run lab` for ten CPU references. For Aer, install its pinned requirements in a separate Python virtual environment and call `python experiments/quantum/lab.py --provider aer --out artifacts/lab/aer.json`. QpiAI and IBM use separate pinned SDK requirements. The QpiAI path checks the named backend's credit rate. IBM requires the named Open Plan CRN and positive quota evidence. Both default to disabled and return a typed skip when access or metering cannot be established. The experiment has no case effects. [QpiAI SDK](https://docs.qcloud.qpiai.tech/) · [IBM Quantum plans](https://quantum.cloud.ibm.com/docs/en/ibm-quantum-platform/plans-overview)
 
+
+## Hosted deploy (v2, M10)
+
+Nothing here has run against a real project yet. The first staging deploy is the test.
+
+1. **Project.** New Blaze project, Firestore in `asia-south1` (cannot change later), Cloud Run, Cloud Tasks, KMS and Secret Manager in the same region. Turn on Data Access audit logs for Firestore, KMS and Secret Manager.
+2. **Keys.** KMS key `log-signing` (asymmetric EC P-256 SHA-256) and `contact-dek` (symmetric). Run `wrapNewDek` once (`apps/api/adapters/gcp.ts`) and store the output as secret `LIRA_CONTACT_DEK_WRAPPED`. Store the pepper as `LIRA_SECRET_LOOKUP_PEPPER`.
+3. **Install clients.** `npm install @google-cloud/kms @google-cloud/tasks` (loaded by name; startup says so if missing).
+4. **Queue and scheduler.** Cloud Tasks queue `lira-outreach`. Cloud Scheduler `POST {service}/v1/internal/jobs/tree-head` at 23:55 IST, body `{"org":"<org>"}`, header `x-lira-webhook-token`.
+5. **Approval file.** Reviewed JSON with the fields in spec 9.2; `LIRA_APPROVED_DESK_CONFIG` points at it.
+6. **Start.** `LIRA_MODE=FIELD_DISCOVERY` or `AUTHORIZED_DESK`. Startup refuses stand-in keys, signer or queue, any non-`asia-south1` resource, and any live provider whose paperwork or secrets are missing.
+7. **Live telephony and voice adapters are not built.** They need the provider sandbox and DLT templates; selecting them fails startup on purpose.

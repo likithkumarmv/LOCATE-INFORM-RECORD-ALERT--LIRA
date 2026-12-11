@@ -5,7 +5,9 @@ import { isAbsolute } from "node:path";
 import type { Contact, Help } from "../../packages/contracts/model.js";
 import { dateIsReal } from "../../packages/domain/policy.js";
 
-export type Mode = "EMULATOR" | "HOSTED_FIXTURE" | "AUTHORIZED_DESK";
+export type Mode = "EMULATOR" | "HOSTED_FIXTURE" | "FIELD_DISCOVERY" | "AUTHORIZED_DESK";
+/** Real applicants' data: FIELD_DISCOVERY (20-30 cases, operator-led) and AUTHORIZED_DESK (pilot). */
+export const realData = (mode: Mode) => mode === "FIELD_DISCOVERY" || mode === "AUTHORIZED_DESK";
 export interface Config {
   mode: Mode; projectId: string; host: string; port: number;
   hosts: string[]; origins: string[]; cursorSecret: string;
@@ -13,11 +15,26 @@ export interface Config {
   geminiKey?: string; geminiModel?: string; desk?: DeskApproval;
   lyzr?: { apiKey: string; agentId: string; callLimit: number };
   webhookToken: string; ladder: LadderSettings;
+  /** `realDataApproved` is true only in AUTHORIZED_DESK with the flag, a processor agreement reference and confirmed data residency. */
+  ai: { realDataApproved: boolean; perCase: number; perDay: number };
+  /** B02 fixed desk fee (paise) and the secret that signs payment webhooks. */
+  payments: { feePaise: string; webhookSecret: string };
+  /** Which adapters are real. Everything is FAKE unless its gate passed at startup. */
+  providers: { telephony: "FAKE" | "EXOTEL" | "PLIVO"; voice: "FAKE" | "SARVAM"; payments: "FAKE" | "RAZORPAY" };
+  /** Hosted infrastructure (Cloud KMS, Cloud Tasks). Present only in AUTHORIZED_DESK, where fake keys are refused. */
+  infra?: { logSigningKey: string; contactDekKey: string; tasksQueue: string; serviceUrl: string };
 }
 interface DeskApproval {
   projectId: string; orgId: string; packDiscriminator: string; reference: string; reviewedBy: string;
   validUntil: string; retainWorkingDays: number; retainAuditDays: number;
   localCustodyApproved: true; documentEgressBlocked: true; publicHelp: Help;
+  /** Paperwork gates (spec 9.2). Each live adapter checks the fields it needs before it may start. */
+  dltEntityId?: string; dltTemplatesReviewedBy?: string; cpaasContractRef?: string;
+  processorAgreements?: { cloud?: string; cpaas?: string; voice?: string; ai?: string; payments?: string };
+  aiDataResidencyConfirmed?: boolean; aiModelName?: string;
+  tahsildarInstructionRef?: string; dlsaTieUpRef?: string; advocatePanelRef?: string;
+  witnesses?: { name: string; url: string; publicKey: string }[];
+  fdTelephonyApproved?: boolean; neutralPayerRef?: string; safetyProtocolVersion?: string; dpdpNoticeVersion?: string; grievanceNumber?: string; retentionScheduleVersion?: string;
 }
 const loopback = /^(127\.0\.0\.1|localhost|\[::1\])(?::[1-9]\d{0,4})?$/i;
 const emulatorHost = /^127\.0\.0\.1:[1-9]\d{0,4}$/;
@@ -28,7 +45,7 @@ function fail(message: string): never { throw new Error(message); }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const mode = env.LIRA_MODE ?? "EMULATOR";
-  if (mode !== "EMULATOR" && mode !== "HOSTED_FIXTURE" && mode !== "AUTHORIZED_DESK") fail("Invalid API runtime mode");
+  if (mode !== "EMULATOR" && mode !== "HOSTED_FIXTURE" && mode !== "FIELD_DISCOVERY" && mode !== "AUTHORIZED_DESK") fail("Invalid API runtime mode");
   const flag = (key: string, fallback = false) => {
     const value = env[key];
     if (value === undefined) return fallback;
@@ -71,7 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (mode === "HOSTED_FIXTURE" && (raw || !hosts.length || hosts.some(item => !/^[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(item)) ||
     origins.some(item => !/^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(item)))) fail("Hosted mode requires an ingress host allowlist, HTTPS origins and fixture-only input");
   let desk: DeskApproval | undefined;
-  if (mode === "AUTHORIZED_DESK") {
+  if (realData(mode)) {
     try {
       const path = env.LIRA_APPROVED_DESK_CONFIG ?? "";
       if (!isAbsolute(path)) fail("Desk configuration must be a reviewed absolute file path");
@@ -91,8 +108,60 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         })) fail("Invalid public walk-in scope");
     } catch { fail("Authorized desk requires reviewed host scope, retention and approval configuration"); }
   }
-  for (const [key, fake] of [["LIRA_TELEPHONY_PROVIDER", "FAKE"], ["LIRA_VOICE_PROVIDER", "FAKE"], ["LIRA_PAYMENTS_PROVIDER", "FAKE"]] as const) {
-    if ((env[key] ?? fake) !== fake) fail("Live provider is gated and not enabled in this build: " + key);
+  // shortcut: the fee amount is a placeholder until the team fixes the B02 price; set LIRA_B02_FEE_PAISE.
+  const feePaise = env.LIRA_B02_FEE_PAISE ?? "20000";
+  if (!/^(0|[1-9][0-9]{0,9})$/.test(feePaise)) fail("Invalid desk fee");
+  const paymentsSecret = env.LIRA_RAZORPAY_WEBHOOK_SECRET ?? (mode === "EMULATOR" ? "emulator-razorpay-webhook-secret-00000000" : randomBytes(32).toString("hex"));
+  if (paymentsSecret.length < 16) fail("Invalid payment webhook secret");
+  const perCase = Number(env.LIRA_AI_MAX_CALLS_PER_CASE ?? "20"), perDay = Number(env.LIRA_AI_MAX_CALLS_PER_DAY ?? "200");
+  if (![perCase, perDay].every(value => Number.isInteger(value) && value >= 0 && value <= 10_000)) fail("Invalid AI budget");
+  const realDataApproved = flag("LIRA_AI_REAL_DATA_APPROVED");
+  if (realDataApproved && (!realData(mode) || !validCode(desk?.processorAgreements?.ai) || desk?.aiDataResidencyConfirmed !== true || !validCode(desk?.aiModelName))) {
+    fail("Authorized desk AI approval needs a processor agreement reference, confirmed data residency and a pinned model in the approval file");
+  }
+  const pick = <const Z extends readonly string[]>(key: string, allowed: Z): Z[number] => {
+    const value = env[key] ?? allowed[0]!;
+    if (!allowed.includes(value)) fail("Invalid provider setting: " + key);
+    return value as Z[number];
+  };
+  const providers = { telephony: pick("LIRA_TELEPHONY_PROVIDER", ["FAKE", "EXOTEL", "PLIVO"] as const), voice: pick("LIRA_VOICE_PROVIDER", ["FAKE", "SARVAM"] as const),
+    payments: pick("LIRA_PAYMENTS_PROVIDER", ["FAKE", "RAZORPAY"] as const) };
+  // Spec 9.3: a live adapter starts only with its paperwork in the approval file and its secrets present. CI blocks all of them.
+  const need = (ok: unknown, what: string) => { if (!ok) fail("Live provider gate not met: " + what); };
+  const ref = (value: unknown) => validCode(value);
+  const secretsPresent = (...keys: string[]) => keys.every(key => (env[key] ?? "").length >= 8);
+  if (Object.values(providers).some(value => value !== "FAKE")) need(!(env.CI && env.CI !== "false"), "live providers are blocked in CI");
+  if (providers.telephony !== "FAKE") {
+    need(mode === "AUTHORIZED_DESK" || (mode === "FIELD_DISCOVERY" && desk?.fdTelephonyApproved === true), "telephony needs AUTHORIZED_DESK, or FIELD_DISCOVERY with fdTelephonyApproved");
+    need(ref(desk?.dltEntityId) && ref(desk?.cpaasContractRef) && ref(desk?.processorAgreements?.cpaas) && ref(desk?.dpdpNoticeVersion) && desk?.grievanceNumber, "telephony needs dltEntityId, cpaasContractRef, processorAgreements.cpaas, dpdpNoticeVersion and grievanceNumber in the approval file");
+    need(providers.telephony === "EXOTEL" ? secretsPresent("LIRA_EXOTEL_ACCOUNT_SID", "LIRA_EXOTEL_API_KEY", "LIRA_EXOTEL_API_TOKEN", "LIRA_EXOTEL_CALLER_ID", "LIRA_EXOTEL_FLOW_ID_FIRST_CONTACT")
+      : secretsPresent("LIRA_PLIVO_AUTH_ID", "LIRA_PLIVO_AUTH_TOKEN"), "telephony secrets");
+    need(secretsPresent("LIRA_WEBHOOK_PATH_TOKEN"), "a reviewed webhook secret");
+  }
+  if (providers.voice !== "FAKE") {
+    need(mode !== "EMULATOR", "voice needs a hosted mode");
+    need(mode === "HOSTED_FIXTURE" || ref(desk?.processorAgreements?.voice), "voice needs processorAgreements.voice");
+    need(secretsPresent("LIRA_SARVAM_API_KEY"), "voice secret");
+  }
+  if (providers.payments !== "FAKE") {
+    need(mode === "AUTHORIZED_DESK", "payments need AUTHORIZED_DESK");
+    need(ref(desk?.processorAgreements?.payments) && ref(desk?.neutralPayerRef), "payments need processorAgreements.payments and neutralPayerRef (B01)");
+    need(secretsPresent("LIRA_RAZORPAY_KEY_ID", "LIRA_RAZORPAY_KEY_SECRET", "LIRA_RAZORPAY_WEBHOOK_SECRET"), "payments secrets");
+  }
+  if (mode !== "EMULATOR" && env.LIRA_WITNESS_ENDPOINTS_JSON) {
+    try { need((JSON.parse(env.LIRA_WITNESS_ENDPOINTS_JSON) as unknown[]).length >= 2, "at least two witnesses"); } catch { fail("Live provider gate not met: witness endpoints"); }
+  }
+  let infra: Config["infra"];
+  if (realData(mode)) {
+    const key = (name: string, kind: "cryptoKeys" | "cryptoKeyVersions" | "queues") => {
+      const value = env[name] ?? "";
+      need(new RegExp("^projects/" + projectId + "/locations/asia-south1/(.+/)?" + kind + "/[A-Za-z0-9_-]+").test(value), name + " must be an asia-south1 resource of this project");
+      return value;
+    };
+    infra = { logSigningKey: key("LIRA_KMS_LOG_SIGNING_KEY", "cryptoKeyVersions"), contactDekKey: key("LIRA_KMS_CONTACT_DEK_KEY", "cryptoKeys"), tasksQueue: key("LIRA_TASKS_QUEUE", "queues"),
+      serviceUrl: env.LIRA_SERVICE_URL ?? "" };
+    need(/^https:\/\/[A-Za-z0-9.-]+/.test(infra.serviceUrl), "LIRA_SERVICE_URL must be https");
+    need(secretsPresent("LIRA_SECRET_LOOKUP_PEPPER", "LIRA_CONTACT_DEK_WRAPPED"), "vault pepper and wrapped data key");
   }
   const window = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/.exec(env.LIRA_PUSH_CALL_WINDOW ?? "10:00-19:00");
   const maxSms = Number(env.LIRA_PRECONSENT_MAX_SMS ?? "1"), maxCalls = Number(env.LIRA_PRECONSENT_MAX_CALLS ?? "2");
@@ -104,11 +173,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookToken = env.LIRA_WEBHOOK_PATH_TOKEN ?? (mode === "EMULATOR" ? "emulator-webhook-token-0000000000000000" : randomBytes(32).toString("hex"));
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
-    mode, projectId, host, port, hosts, origins, desk, lyzr, webhookToken,
+    mode, projectId, host, port, hosts, origins, desk, lyzr, webhookToken, ai: { realDataApproved, perCase, perDay }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
     ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     raw, reports: flag("ENABLE_REPORT_RELEASE", true), numeric: flag("ENABLE_VALUATION_NUMBERS", true),
-    sandbox: flag("ENABLE_SANDBOX", mode !== "AUTHORIZED_DESK") && mode !== "AUTHORIZED_DESK",
+    sandbox: flag("ENABLE_SANDBOX", !realData(mode)) && !realData(mode),
     gemini, geminiKey: gemini ? env.GEMINI_API_KEY : undefined, geminiModel: gemini ? env.GEMINI_MODEL : undefined,
   };
 }

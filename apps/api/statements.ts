@@ -20,7 +20,7 @@ const personPath = (org: string, caseId: string, personId: string) => casePath(o
 export class Statements {
   constructor(readonly core: Core, private readonly keys: ContactKeys, private readonly log: TransLog, private readonly telephony: TelephonyPort) {}
 
-  private caseHash(org: string, caseId: string) { return this.keys.lookup("case:" + org + ":" + caseId); }
+  caseHash(org: string, caseId: string) { return this.keys.lookup("case:" + org + ":" + caseId); }
 
   /** Records one statement version and its log leaf inside the caller's transaction. */
   async record(tx: Transaction, input: { org: string; caseId: string; person: Person; channel: Statement["channel"]; contactRef: string; answers: StatementAnswer[]; identityTier: IdentityTier; now: string }) {

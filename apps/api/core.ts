@@ -4,12 +4,12 @@ import type { CaseRecord, Help, Member, Pack, Role, Stage } from "../../packages
 import { packCurrent, stageFor } from "../../packages/domain/policy.js";
 import type { Filter, Reader, Store, Transaction } from "../../packages/firebase/store.js";
 import { demoHelp } from "../../packs/karnataka.js";
-import type { Config } from "./config.js";
+import { realData, type Config } from "./config.js";
 import { Cursor, digest, withoutStorage } from "./integrity.js";
 
 export const caseRoles: Role[] = ["OPERATOR", "REVIEWER"];
 /** Central staff work across cases without assignment; each route still lists the roles it admits. */
-export const centralRoles: Role[] = ["CENTRAL_REVIEWER", "SAFETY_LEAD"];
+export const centralRoles: Role[] = ["CENTRAL_REVIEWER", "SAFETY_LEAD", "DLSA_PARTNER"];
 export const orgPath = (org: string) => "orgs/" + org;
 export const casePath = (org: string, id: string) => orgPath(org) + "/cases/" + id;
 export const packPath = (org: string, locality: string) => orgPath(org) + "/packs/" + locality;
@@ -68,7 +68,7 @@ export class Core {
     if (!pivot) return undefined;
     const pack = await reader.get<Pack>(path + "/versions/" + pivot.version);
     if (!packCurrent(pack, now) || pack.locality !== locality || pack.version !== pivot.version) return undefined;
-    if (this.config.mode === "AUTHORIZED_DESK") {
+    if (realData(this.config.mode)) {
       if (pack.synthetic || !pack.version.startsWith(this.config.desk!.packDiscriminator)) return undefined;
     } else if (!pack.synthetic) return undefined;
     return withoutStorage(pack);

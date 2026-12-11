@@ -1,4 +1,4 @@
-import { block, hidden } from "../../packages/contracts/errors.js";
+import { block, hidden, LiRAError } from "../../packages/contracts/errors.js";
 import type { LeafKind, LogLeaf, TreeHead, WitnessReceipt } from "../../packages/contracts/model.js";
 import type { LogSigner } from "../../packages/domain/ports.js";
 import { inclusionProof, leafHash, rootHash } from "../../packages/domain/translog.js";
@@ -30,16 +30,29 @@ export class TransLog {
     return rows.map(row => row.leafHash);
   }
 
-  /** Daily job (Cloud Scheduler 23:55 IST): sign the current head. */
+  private async seal(tx: Transaction, org: string, now: string) {
+    const leaves = await this.leaves(tx, org);
+    if (!leaves.length) throw block("LOG_EMPTY");
+    const head = { size: leaves.length, rootHash: rootHash(leaves), at: now };
+    const signed: TreeHead = { ...head, kmsKeyVersion: this.signer.keyVersion, signature: await this.signer.sign(headMessage(org, head)) };
+    tx.put(orgPath(org) + "/logHeads/" + pad(head.size), { id: pad(head.size), ...signed });
+    return head.size;
+  }
+
+  /** Staff path: an ADMIN signs the current head. */
   async signHead(identity: Identity, request: WriteInput) {
     return this.core.write(identity, request, { roles: ["ADMIN"] }, async ctx => {
-      const leaves = await this.leaves(ctx.tx, ctx.org);
-      if (!leaves.length) throw block("LOG_EMPTY");
-      const head = { size: leaves.length, rootHash: rootHash(leaves), at: ctx.now };
-      const signed: TreeHead = { ...head, kmsKeyVersion: this.signer.keyVersion, signature: await this.signer.sign(headMessage(ctx.org, head)) };
-      ctx.tx.put(orgPath(ctx.org) + "/logHeads/" + pad(head.size), { id: pad(head.size), ...signed });
-      this.core.audit(ctx, "TREE_HEAD_SIGNED", String(head.size));
-      return { id: pad(head.size), status: "TREE_HEAD_SIGNED", count: head.size };
+      const size = await this.seal(ctx.tx, ctx.org, ctx.now);
+      this.core.audit(ctx, "TREE_HEAD_SIGNED", String(size));
+      return { id: pad(size), status: "TREE_HEAD_SIGNED", count: size };
+    });
+  }
+
+  /** Daily job (Cloud Scheduler 23:55 IST, authenticated by the webhook secret). An empty log is not an error for the scheduler. */
+  async signHeadJob(org: string) {
+    return this.core.store.transaction(async tx => {
+      try { return { ok: true, size: await this.seal(tx, org, this.core.clock()) }; }
+      catch (error) { if (error instanceof LiRAError && error.code === "LOG_EMPTY") return { ok: true, size: 0 }; throw error; }
     });
   }
 

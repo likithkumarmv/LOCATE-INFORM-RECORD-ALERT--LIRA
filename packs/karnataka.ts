@@ -57,7 +57,7 @@ export const words = {
     noPhone: "Ask for a paper copy and take it with you. A phone is optional.",
     unknown: "Ask the desk to check this item against the source before relying on it.",
     dash: "Fee and official process details can be checked at the office.",
-    uncertainty: "Open questions", sources: "Sources and dates", value: "Indicative evidence range",
+    uncertainty: "Open questions", sources: "Sources and dates", value: "Indicative registered-price range",
     noValue: "Ask a qualified appraiser about property value.", guidance: "Ask separately for dated government guidance and, if required, a qualified appraisal.",
   },
   kn: {

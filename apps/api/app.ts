@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
 import fastify, { LogController, type FastifyReply, type FastifyRequest, type HTTPMethods } from "fastify";
 import multipart from "@fastify/multipart";
@@ -14,6 +15,17 @@ import { FakeTelephony } from "./adapters/telephony/fake.js";
 import { Outreach } from "./outreach.js";
 import { LocalLogSigner } from "./adapters/signer.js";
 import { Statements } from "./statements.js";
+import { Files } from "./files.js";
+import { Alerts } from "./alerts.js";
+import { Ai } from "./ai.js";
+import { AiGateway } from "./ai/gateway.js";
+import { FixtureAgentTransport, type AgentTransport } from "./ai/fixtures.js";
+import { Scripts } from "./scripts.js";
+import { Privacy } from "./privacy.js";
+import { Payments } from "./payments.js";
+import { Ledger } from "./ledger.js";
+import { FakePayments } from "./adapters/payments.js";
+import type { LogSigner, PaymentsPort } from "../../packages/domain/ports.js";
 import { TransLog } from "./translog.js";
 import { LocalContactKeys } from "./adapters/keys.js";
 import { Contacts } from "./contacts.js";
@@ -27,15 +39,17 @@ import { searchSouthIndiaCorpus } from "../../packs/south-india-corpus.js";
 import { Cases } from "./cases.js";
 import { Heirs } from "./heirs.js";
 import * as h from "../../packages/contracts/heirSchema.js";
-import { loopbackHost, loopbackPeer, type Config } from "./config.js";
-import { Core, etag, type Scope, type WriteInput } from "./core.js";
+import { loopbackHost, loopbackPeer, realData, type Config } from "./config.js";
+import { casePath, Core, etag, pathFor, type Scope, type WriteInput } from "./core.js";
+import { borrowFirstStep } from "../../packages/domain/borrow.js";
+import { sellChecks } from "../../packages/domain/sellChecks.js";
 import { Effects } from "./effects.js";
 import { Ops } from "./ops.js";
 import { Workers } from "./workers.js";
 
 const org = "/v1/orgs/:orgId";
 const kase = org + "/cases/:caseId";
-const statuses = [400, 401, 403, 404, 409, 412, 413, 415, 422, 428, 429, 500, 503];
+const statuses = [400, 401, 403, 404, 409, 410, 412, 413, 415, 422, 428, 429, 500, 503];
 const apiError = { ...s.errorSchema, $id: "LiRAErrorResponse" };
 const errorResponses = Object.fromEntries(statuses.map(status => [status, { $ref: apiError.$id + "#" }]));
 const headerValue = (line: string | string[] | undefined) => typeof line === "string" ? line : undefined;
@@ -43,7 +57,7 @@ const idKey = /^[A-Za-z0-9][A-Za-z0-9_.-]{7,95}$/;
 const matchKey = /^"v[1-9][0-9]{0,8}"$/;
 
 interface Dependencies {
-  config: Config; store: Store; auth: TokenAuth; extractor?: Extractor; printer?: Printer; model?: SyntheticModel;
+  config: Config; store: Store; auth: TokenAuth; agents?: AgentTransport; payments?: PaymentsPort; signer?: LogSigner; extractor?: Extractor; printer?: Printer; model?: SyntheticModel;
   keys?: ContactKeys; telephony?: TelephonyPort; tasks?: TaskQueue; clock?: () => string; ids?: () => string; log?: boolean; backupSecret?: string; rate?: number;
 }
 type Handler<B, Q> = (ctx: { body: B; query: Q; params: Record<string, string>; scope: Scope; request: FastifyRequest; reply: FastifyReply; write: WriteInput }) => Promise<unknown>;
@@ -87,9 +101,17 @@ export async function buildApp(deps: Dependencies) {
   const contacts = new Contacts(core, keys);
   const telephony = deps.telephony ?? new FakeTelephony(config.webhookToken);
   // shortcut: local P-256 signer until the Cloud KMS adapter lands (M10).
-  const translog = new TransLog(core, new LocalLogSigner());
+  const translog = new TransLog(core, deps.signer ?? new LocalLogSigner());
   const statements = new Statements(core, keys, translog, telephony);
   const outreach = new Outreach(core, keys, telephony, deps.tasks ?? new MemoryTaskQueue(), statements);
+  const alerts = new Alerts(core, outreach, translog, statements);
+  const files = new Files(core, translog, statements, outreach, deps.printer ?? new ChromiumPrinter());
+  const gateway = new AiGateway(core, deps.agents ?? new FixtureAgentTransport());
+  const ai = new Ai(core, gateway, files);
+  const scripts = new Scripts(core, gateway);
+  const privacy = new Privacy(core);
+  const payments = new Payments(core, deps.payments ?? new FakePayments());
+  const ledger = new Ledger(core);
   const ops = new Ops(core, deps.backupSecret);
   const workers = new Workers(core, cases, deps.extractor ?? new LocalExtractor(), deps.model);
   app.addHook("onClose", async () => { await workers.close(); });
@@ -112,6 +134,15 @@ export async function buildApp(deps: Dependencies) {
     if (++slot.used > maximum) throw new LiRAError(429, "RATE_LIMIT");
   };
 
+  // Razorpay signs the exact bytes it sends, so this one route keeps its raw body next to the parsed one.
+  app.addHook("preParsing", async (request, _reply, payload) => {
+    if (request.url !== "/v1/payments/razorpay/webhook") return payload;
+    const chunks: Buffer[] = [];
+    for await (const chunk of payload) chunks.push(Buffer.from(chunk as Uint8Array));
+    const raw = Buffer.concat(chunks);
+    (request as unknown as { rawBody: Buffer }).rawBody = raw;
+    return Readable.from(raw);
+  });
   app.addHook("onRequest", async (request, reply) => {
     reply.header("x-request-id", request.id).header("cache-control", "no-store").header("x-content-type-options", "nosniff");
     const host = request.headers.host ?? "";
@@ -250,7 +281,7 @@ export async function buildApp(deps: Dependencies) {
   route({ method: "GET", path: "/v1/public/guidance/:locality", public: true, summary: "Dated general guidance",
     query: s.obj({ locale: s.optional(s.locale), goal: s.goal }), response: s.obj({ help: s.helpView, goal: s.goal, questionCode: s.question,
       lineText: s.str(500), checkedOn: s.date }) }, async ({ query, params }) => getPublic(params.locality, query.locale ?? "en", query.goal));
-  const showSyntheticDeskDemo = config.mode !== "AUTHORIZED_DESK";
+  const showSyntheticDeskDemo = !realData(config.mode);
   route({ method: "GET", path: "/v1/public/land-law/:jurisdiction", public: true, summary: "Read selected published land-law references",
     query: s.obj({ goal: s.enumeration(landLawGoals), q: s.optional(s.str(90)) }), response: s.landLawResponse }, async ({ params, query }) => {
     const jurisdiction = params.jurisdiction!.toUpperCase();
@@ -332,11 +363,16 @@ export async function buildApp(deps: Dependencies) {
     async ({ scope, write, body }) => cases.comparable(scope, write, body));
   route({ method: "POST", path: kase + "/comparables/:id/review", summary: "Review a proposed comparable", body: s.obj({ include: T.Boolean(), reason: s.code }),
     response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => cases.comparableReview(scope, write, params.id!, body));
-  route({ method: "POST", path: kase + "/valuation/evaluate", summary: "Evaluate evidence range or abstain",
-    body: s.obj({ comparableIds: s.optional(T.Array(s.id, { maxItems: 40, uniqueItems: true })) }), response: s.mutation, mutate: true, match: true, status: 201 },
-  async ({ scope, write, body }) => cases.valuation(scope, write, body.comparableIds));
-  route({ method: "GET", path: kase + "/valuations/:id", summary: "Read valuation candidate", response: s.valuation },
+  route({ method: "POST", path: kase + "/price-range/evaluate", summary: "Indicative registered-price range, or abstain",
+    body: s.obj({ comparableIds: s.optional(T.Array(s.id, { maxItems: 40, uniqueItems: true })), guidanceValuePaise: s.optional(T.String({ pattern: "^[1-9][0-9]{0,15}$" })) }),
+    response: s.mutation, mutate: true, match: true, status: 201 },
+  async ({ scope, write, body }) => cases.valuation(scope, write, body.comparableIds, body.guidanceValuePaise));
+  route({ method: "GET", path: kase + "/price-ranges/:id", summary: "Read an indicative registered-price range", response: s.valuation },
     async ({ scope, params }) => cases.valuations(scope, params.id!));
+  // Renamed in v2 (spec 6.5); the old paths answer 410 for one release.
+  for (const [method, path] of [["POST", "/valuation/evaluate"], ["GET", "/valuations/:id"]] as const) {
+    app.route({ method, url: kase + path, schema: { hide: true }, handler: async () => { throw new LiRAError(410, "GONE"); } });
+  }
   route({ method: "POST", path: kase + "/agent-runs", summary: "Start bounded advisory planning", body: s.obj({ fixtureId: s.optional(s.id) }),
     response: s.mutation, mutate: true, match: true, status: 202 }, async ({ scope, write, body }) => workers.agent(scope, write, body.fixtureId));
   route({ method: "GET", path: kase + "/agent-runs/:id", summary: "Read bounded advisory trace", response: s.agentRun },
@@ -442,6 +478,91 @@ export async function buildApp(deps: Dependencies) {
     async ({ scope, params, query }) => translog.proof(scope.org, Number(params.leaf), query.size));
   route({ method: "POST", path: org + "/log/witness", summary: "Witness reports an observed head", body: h.witnessInput, response: s.mutation, mutate: true },
     async ({ scope, write, body }) => translog.witness(scope, write, body));
+  // v2 M5: readiness gate, two-person decisions, freeze, referrals, submit to VA, evidence pack.
+  route({ method: "GET", path: kase + "/readiness", summary: "COMPLETE or INCOMPLETE, with reasons", response: h.readinessView },
+    async ({ scope }) => files.readiness(scope));
+  route({ method: "POST", path: kase + "/persons/:personId/not-reached", summary: "Propose or confirm (second person) that a heir was not reached",
+    body: s.empty, response: s.mutation, mutate: true, match: true }, async ({ scope, write, params }) => files.notReached(scope, write, params.personId!));
+  route({ method: "POST", path: kase + "/persons/:personId/identity", summary: "Propose or confirm (second person) an identity tier",
+    body: h.identityInput, response: s.mutation, mutate: true, match: true }, async ({ scope, write, params, body }) => files.acceptIdentity(scope, write, params.personId!, body.tier));
+  route({ method: "POST", path: kase + "/flags/:flagId/close", summary: "Propose or confirm (second person) closing a flag",
+    body: h.closeFlagInput, response: s.mutation, mutate: true, match: true }, async ({ scope, write, params, body }) => files.closeFlag(scope, write, params.flagId!, body.reason));
+  route({ method: "POST", path: kase + "/submit-to-va", summary: "Operator proposes, a reviewer confirms; every heir is told at once",
+    body: s.empty, response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => files.submitToVa(scope, write));
+  route({ method: "POST", path: kase + "/freeze", summary: "Stop the file (reviewer, DLSA or safety lead)", body: h.freezeInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) => files.freeze(scope, write, body.reasonCode));
+  route({ method: "POST", path: kase + "/unfreeze", summary: "Lift a freeze", body: s.empty, response: s.mutation, mutate: true, match: true },
+    async ({ scope, write }) => files.unfreeze(scope, write));
+  route({ method: "POST", path: kase + "/referrals", summary: "Offer a referral with the heir's consent", body: h.referralInput,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => files.referral(scope, write, body));
+  route({ method: "GET", path: kase + "/evidence-pack", summary: "Statements with inclusion proofs for an inquiry", response: h.evidencePack },
+    async ({ scope }) => files.evidencePack(scope));
+  route({ method: "GET", path: kase + "/va-packet/pdf", summary: "VA packet PDF: COMPLETE or INCOMPLETE", pdf: true, response: T.String({ format: "binary" }) },
+    async ({ scope }) => files.vaPacket(scope));
+  // v2 M11: DPDP rights, grievances and aggregate metrics (R13, S13).
+  route({ method: "POST", path: org + "/dsr", summary: "Open a data-rights request; erasure and access complete at once", body: h.dsrInput, response: s.mutation, mutate: true, status: 201 },
+    async ({ scope, write, body }) => privacy.open(scope, write, body));
+  route({ method: "POST", path: org + "/dsr/:requestId/close", summary: "Close a correction request with a resolution code", body: h.dsrClose, response: s.mutation, mutate: true },
+    async ({ scope, write, body, params }) => privacy.close(scope, write, params.requestId!, body.resolution));
+  route({ method: "GET", path: org + "/dsr/:requestId", summary: "Data-rights request and what is held (no numbers)", response: h.dsrView },
+    async ({ scope, params }) => privacy.view(scope, params.requestId!));
+  route({ method: "POST", path: org + "/grievances", summary: "Grievance intake from the line or the desk", body: h.grievanceInput, response: s.mutation, mutate: true, status: 201 },
+    async ({ scope, write, body }) => privacy.grievance(scope, write, body));
+  route({ method: "GET", path: org + "/ops/metrics", summary: "Reach and complaint rates with no personal data", response: h.metricsView },
+    async ({ scope }) => privacy.metrics(scope));
+  // v2 M10: Cloud Scheduler job (daily 23:55 IST) that signs the tree head; authenticated by the same secret as the task queue.
+  route({ method: "POST", path: "/v1/internal/jobs/tree-head", public: true, summary: "Scheduler: sign the current tree head", body: h.jobInput, response: h.jobResult },
+    async ({ request, body }) => { if (!telephony.verifyWebhook(request.headers)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED"); return translog.signHeadJob(body.org); });
+  // v2 M9: B02 fixed fee (no link to outreach, V17) and the neutral-fund ledger for operators (B05).
+  route({ method: "POST", path: kase + "/payments", summary: "Create the fixed desk fee link, or record a waiver", body: h.paymentInput, response: s.mutation, mutate: true, match: true, status: 201 },
+    async ({ scope, write, body }) => payments.create(scope, write, body));
+  route({ method: "GET", path: kase + "/payments", summary: "Payment state for the file", response: h.paymentView }, async ({ scope }) => payments.view(scope));
+  route({ method: "POST", path: "/v1/payments/razorpay/webhook", public: true, summary: "Razorpay payment events", body: h.razorpayEvent, response: h.ok },
+    async ({ request, body }) => payments.webhook((request as unknown as { rawBody?: Buffer }).rawBody, headerValue(request.headers["x-razorpay-signature"]), body));
+  route({ method: "POST", path: kase + "/ledger/accrue", summary: "Accrue neutral-fund entries for verified outreach work", body: s.empty, response: s.mutation, mutate: true, match: true },
+    async ({ scope, write }) => ledger.accrue(scope, write));
+  route({ method: "GET", path: kase + "/ledger", summary: "Operator ledger for the file", response: h.ledgerView }, async ({ scope }) => ledger.view(scope));
+  // v2 M8: AI suggestions through the gateway; a person decides each one. Reviewed scripts need two people.
+  route({ method: "POST", path: kase + "/ai-suggestions", summary: "Ask an advisory agent for a suggestion (never applied automatically)", body: h.aiRequest,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) =>
+    ai.suggest(scope, write, body.agent, "input" in body ? body.input : undefined));
+  route({ method: "GET", path: kase + "/ai-suggestions", summary: "Suggestions and their status", response: h.aiList }, async ({ scope }) => ai.list(scope));
+  route({ method: "POST", path: kase + "/ai-suggestions/:suggestionId/decision", summary: "A person accepts or rejects a suggestion", body: h.decisionInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => ai.decide(scope, write, params.suggestionId!, body.accept));
+  route({ method: "POST", path: org + "/scripts", summary: "Stage a call or SMS template; the lint runs at once", body: h.scriptInput, response: s.mutation, mutate: true, status: 201 },
+    async ({ scope, write, body }) => scripts.stage(scope, write, body));
+  route({ method: "POST", path: org + "/scripts/:scriptId/publish", summary: "A second reviewer publishes a staged template", body: h.scriptPublishInput, response: s.mutation, mutate: true },
+    async ({ scope, write, body, params }) => scripts.publish(scope, write, params.scriptId!, body.version));
+  route({ method: "GET", path: org + "/scripts", summary: "Published templates", response: h.scriptList }, async ({ scope }) => scripts.list(scope.org));
+  // v2 M7: borrow asks the loan amount first; sell checks never say "ready to sell" with a red flag open.
+  route({ method: "GET", path: kase + "/borrow/first-step", summary: "Loan amount first; small farm loans skip the land packet", response: h.borrowStep },
+    async ({ scope }) => core.read(scope, async row => borrowFirstStep(row.material.input)));
+  route({ method: "POST", path: kase + "/sell-checks", summary: "Record pack-driven sell checks (land type, ceiling, s.80, preferential right, minors, RCCMS)",
+    body: h.sellInput, response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) =>
+    core.write(scope, write, { roles: ["REVIEWER"], match: true, open: true, case: scope.id }, async ctx => {
+      const result = { ...sellChecks(body), checkedAt: ctx.now, by: ctx.member.uid };
+      ctx.tx.put(pathFor(ctx) + "/sellChecks/latest", { id: "latest", ...result, input: body });
+      const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
+      ctx.tx.put(pathFor(ctx), next);
+      core.audit(ctx, "SELL_CHECKS_RECORDED", result.label);
+      return { id: "latest", status: result.label, version: next.version };
+    }));
+  route({ method: "GET", path: kase + "/sell-checks", summary: "Latest sell checks", response: h.sellResult }, async ({ scope }) =>
+    core.read(scope, async (_row, reader) => {
+      const row = await reader.get<ReturnType<typeof sellChecks> & { checkedAt: string }>(casePath(scope.org, scope.id) + "/sellChecks/latest");
+      if (!row) throw hidden();
+      return { label: row.label, red: row.red, unknown: row.unknown, items: row.items, checkedAt: row.checkedAt };
+    }));
+  // v2 M6: every heir watches; reviewed official events reach all heirs at once with the printed date only.
+  route({ method: "POST", path: kase + "/watches", summary: "Make every listed heir a watcher", body: s.empty, response: s.mutation, mutate: true, match: true },
+    async ({ scope, write }) => alerts.watchAll(scope, write));
+  route({ method: "POST", path: kase + "/official-alerts", summary: "Reviewer enters an official date, outcome or charge; all watchers are told",
+    body: h.officialAlertInput, response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => alerts.official(scope, write, body));
+  route({ method: "GET", path: kase + "/alert-outbox", summary: "Alert deliveries per heir", response: h.outbox }, async ({ scope }) => alerts.outbox(scope));
+  route({ method: "GET", path: "/v1/public/index", public: true, summary: "Public case index: name on notice, village, notice date",
+    query: s.obj({ village: s.id, q: s.optional(s.str(60)) }), response: h.publicIndex }, async ({ query }) => alerts.publicIndex(query.village, query.q));
+  route({ method: "GET", path: "/v1/public/verify-head/:size", public: true, summary: "Signed tree head of a given size",
+    query: s.obj({ org: s.id }), response: h.treeHead }, async ({ params, query }) => translog.head(query.org, Number(params.size)));
   route({ method: "GET", path: org + "/audit", summary: "Read controlled audit metadata", query: s.obj({ ...s.resultsPage, caseId: s.optional(s.id) }),
     response: s.paged(s.obj({ id: s.id, kind: s.code, actor: s.id, occurredAt: s.timestamp, caseId: s.optional(s.id), target: s.optional(s.code) })) },
   async ({ scope, query }) => ops.audit(scope, query));

@@ -119,13 +119,13 @@ export async function runStory(output: string) {
   const beforeValue = await operator.request<Static<typeof checklistRead>>(borrow + "/checklist");
   assert.equal(beforeValue.readiness, "READY_FOR_LENDER_ENQUIRY");
   assert.equal(beforeValue.borrowingValuation?.status, "NOT_EVALUATED");
-  const v = await post(reviewer, borrow + "/valuation/evaluate", {}, (await caseVersion(operator, borrow)).version);
-  const value = await operator.request<Valuation>(borrow + "/valuations/" + v.id);
+  const v = await post(reviewer, borrow + "/price-range/evaluate", {}, (await caseVersion(operator, borrow)).version);
+  const value = await operator.request<Valuation>(borrow + "/price-ranges/" + v.id);
   assert(value.status === "RANGE");
   assert.equal(value.minPaise, "147000000");
   assert.equal(value.maxPaise, "168000000");
   const thin = pathForCase("synthetic-15");
-  await post(reviewer, thin + "/valuation/evaluate", {}, (await caseVersion(operator, thin)).version);
+  await post(reviewer, thin + "/price-range/evaluate", {}, (await caseVersion(operator, thin)).version);
   const conflict = pathForCase("synthetic-05");
   const [inheritGuide, saleGuide, saleKannada, borrowing, thinBorrowing, stale, noPack] = await Promise.all([
     operator.request<Static<typeof explanationView>>(pathForCase("synthetic-01") + "/explanation?locale=en"),
