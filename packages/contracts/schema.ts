@@ -1,5 +1,5 @@
 import { Type as T, type Static, type TSchema } from "@sinclair/typebox";
-import { actionKinds, audiences, decisionReasons, fields, goals, locales, outcomes, purposes, questions, roles, sourceKinds } from "./model.js";
+import { actionKinds, audiences, decisionReasons, fields, goals, locales, outcomes, purposes, questions, roles, sourceKinds, stages } from "./model.js";
 
 export const obj = <P extends Record<string, TSchema>>(props: P) => T.Object(props, { additionalProperties: false });
 export const str = (max = 160) => T.String({ minLength: 1, maxLength: max, pattern: "\\S" });
@@ -19,7 +19,7 @@ export const purpose = enumeration(purposes), audience = enumeration(audiences),
 export const fieldCode = enumeration(fields), sourceKind = enumeration(sourceKinds);
 const readiness = enumeration(["QUESTIONS_ONLY", "REVIEW_REQUIRED", "SOURCE_UNAVAILABLE", "READY_FOR_LENDER_ENQUIRY",
   "READY_FOR_TITLE_AND_SURVEY_ENQUIRY", "READY_FOR_REVENUE_ENQUIRY", "AWAITING_LENDER"]);
-export const stage = enumeration(["DRAFT", "EVIDENCE_REVIEW", "CHECKLIST_READY", "APPROVAL_PENDING", "ISSUED_ADVISORY", "NEEDS_SOURCE", "SPECIALIST_ROUTE", "CLOSED", "WITHDRAWN"]);
+export const stage = enumeration(stages);
 const assurance = enumeration(["DOCUMENT_PRESENTED", "MANUAL_ATTESTATION", "AUTHORIZED_VERIFIED_SOURCE", "FIXTURE_ONLY"]);
 const actionState = enumeration(["QUEUED", "ACKED_SANDBOX", "UNKNOWN_RESULT", "FAILED", "EXPIRED", "NEEDS_REVIEW"]);
 

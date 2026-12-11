@@ -8,7 +8,15 @@ import * as s from "../../packages/contracts/schema.js";
 import { hidden, LiRAError } from "../../packages/contracts/errors.js";
 import { publicHelp } from "../../packages/domain/explain.js";
 import { questionFor } from "../../packages/domain/policy.js";
-import type { SyntheticModel } from "../../packages/domain/ports.js";
+import type { ContactKeys, SyntheticModel, TaskQueue, TelephonyPort } from "../../packages/domain/ports.js";
+import { MemoryTaskQueue } from "./adapters/tasks.js";
+import { FakeTelephony } from "./adapters/telephony/fake.js";
+import { Outreach } from "./outreach.js";
+import { LocalLogSigner } from "./adapters/signer.js";
+import { Statements } from "./statements.js";
+import { TransLog } from "./translog.js";
+import { LocalContactKeys } from "./adapters/keys.js";
+import { Contacts } from "./contacts.js";
 import { LocalExtractor, MAX_BYTES, sniff, type Extractor } from "../../packages/evidence/importer.js";
 import { ChromiumPrinter, type Printer } from "../../packages/reporting/print.js";
 import type { Store, TokenAuth } from "../../packages/firebase/store.js";
@@ -17,6 +25,8 @@ import { directoryEntry, directoryRelease, jurisdictionDirectory } from "../../p
 import { landLawGoals, landLawReferences } from "../../packs/india-land-law.js";
 import { searchSouthIndiaCorpus } from "../../packs/south-india-corpus.js";
 import { Cases } from "./cases.js";
+import { Heirs } from "./heirs.js";
+import * as h from "../../packages/contracts/heirSchema.js";
 import { loopbackHost, loopbackPeer, type Config } from "./config.js";
 import { Core, etag, type Scope, type WriteInput } from "./core.js";
 import { Effects } from "./effects.js";
@@ -34,7 +44,7 @@ const matchKey = /^"v[1-9][0-9]{0,8}"$/;
 
 interface Dependencies {
   config: Config; store: Store; auth: TokenAuth; extractor?: Extractor; printer?: Printer; model?: SyntheticModel;
-  clock?: () => string; ids?: () => string; log?: boolean; backupSecret?: string; rate?: number;
+  keys?: ContactKeys; telephony?: TelephonyPort; tasks?: TaskQueue; clock?: () => string; ids?: () => string; log?: boolean; backupSecret?: string; rate?: number;
 }
 type Handler<B, Q> = (ctx: { body: B; query: Q; params: Record<string, string>; scope: Scope; request: FastifyRequest; reply: FastifyReply; write: WriteInput }) => Promise<unknown>;
 interface RouteDefinition<B extends TSchema, Q extends TSchema> {
@@ -71,6 +81,15 @@ export async function buildApp(deps: Dependencies) {
   const core = new Core(config, deps.store, deps.clock, deps.ids);
   const effects = new Effects(core, deps.printer ?? new ChromiumPrinter());
   const cases = new Cases(core, effects);
+  const heirs = new Heirs(core);
+  // shortcut: hosted modes still use the locally derived vault key until the Cloud KMS adapter lands (M10).
+  const keys = deps.keys ?? new LocalContactKeys(config.cursorSecret);
+  const contacts = new Contacts(core, keys);
+  const telephony = deps.telephony ?? new FakeTelephony(config.webhookToken);
+  // shortcut: local P-256 signer until the Cloud KMS adapter lands (M10).
+  const translog = new TransLog(core, new LocalLogSigner());
+  const statements = new Statements(core, keys, translog, telephony);
+  const outreach = new Outreach(core, keys, telephony, deps.tasks ?? new MemoryTaskQueue(), statements);
   const ops = new Ops(core, deps.backupSecret);
   const workers = new Workers(core, cases, deps.extractor ?? new LocalExtractor(), deps.model);
   app.addHook("onClose", async () => { await workers.close(); });
@@ -365,6 +384,64 @@ export async function buildApp(deps: Dependencies) {
     response: s.mutation, mutate: true }, async ({ scope, write, body, params }) => ops.publish(scope, write, params.packId!, params.version!, body.digest));
   route({ method: "PATCH", path: org + "/members/:uid", summary: "Update or revoke staff membership", body: s.obj({ active: T.Boolean(), role: s.optional(s.role) }),
     response: s.mutation, mutate: true }, async ({ scope, write, body, params }) => ops.updateMember(scope, write, params.uid!, body));
+  // v2 M1: family graph and the over-inclusive contact list (never shares).
+  route({ method: "POST", path: kase + "/family/intake", summary: "Record the reported family graph as display tokens", body: h.familyIntake,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => heirs.intake(scope, write, body));
+  route({ method: "POST", path: kase + "/family/answers", summary: "Record answers to open succession questions", body: h.familyAnswers,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) => heirs.answers(scope, write, body));
+  route({ method: "POST", path: kase + "/rules/run", summary: "Recompute who must be contacted, open questions and routing", body: s.empty,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => heirs.run(scope, write));
+  route({ method: "GET", path: kase + "/rules", summary: "Read the last contact list, open questions, routing and flags", response: h.rulesResult },
+    async ({ scope }) => heirs.rules(scope));
+  route({ method: "GET", path: kase + "/persons", summary: "List people who may be heirs", response: h.personList }, async ({ scope }) => heirs.list(scope));
+  route({ method: "GET", path: kase + "/persons/:personId", summary: "Read one person", response: h.personView },
+    async ({ scope, params }) => heirs.person(scope, params.personId!));
+  route({ method: "POST", path: kase + "/persons/:personId/sibling-list", summary: "Record a heir's unprimed sibling list", body: h.siblingListInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => heirs.siblingList(scope, write, params.personId!, body.labels));
+  route({ method: "POST", path: kase + "/persons/:personId/death-claim", summary: "Record a death claim without removing the person", body: h.deathClaimInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => heirs.deathClaim(scope, write, params.personId!, body));
+  // v2 M2: contact vault, provenance, opt-out and protected mode.
+  route({ method: "POST", path: kase + "/persons/:personId/contacts", summary: "Add a contact point with its provenance", body: h.contactInput,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body, params }) => contacts.add(scope, write, params.personId!, body));
+  route({ method: "GET", path: kase + "/persons/:personId/contacts", summary: "List masked contact points", response: h.contactList },
+    async ({ scope, params }) => contacts.list(scope, params.personId!));
+  route({ method: "POST", path: kase + "/persons/:personId/protect", summary: "Turn on protected mode", body: s.empty,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, params }) => contacts.protect(scope, write, params.personId!));
+  route({ method: "POST", path: kase + "/persons/:personId/opt-out", summary: "Record an opt-out and block the heir's numbers", body: s.empty,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, params }) => contacts.optOut(scope, write, params.personId!));
+  // v2 M3: outreach ladder, in-person visits, provider webhooks (public, token-verified) and internal task delivery.
+  route({ method: "POST", path: kase + "/outreach/start", summary: "Start the outreach ladder for everyone on the contact list", body: s.empty,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => outreach.start(scope, write));
+  route({ method: "GET", path: kase + "/outreach", summary: "Ladder state per person, without numbers", response: h.outreachView },
+    async ({ scope }) => outreach.view(scope));
+  route({ method: "POST", path: kase + "/attempts/:attemptId/visit", summary: "Record an in-person visit", body: h.visitInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => outreach.visit(scope, write, params.attemptId!, body));
+  route({ method: "POST", path: "/v1/telephony/:provider/gather", public: true, summary: "Provider DTMF step", body: h.gatherInput, response: h.gatherReply },
+    async ({ request, body }) => outreach.gather(request.headers, body));
+  route({ method: "POST", path: "/v1/telephony/:provider/status", public: true, summary: "Provider call status", body: h.statusInput, response: h.ok },
+    async ({ request, body }) => outreach.status(request.headers, body));
+  route({ method: "POST", path: "/v1/telephony/:provider/inbound", public: true, summary: "Missed call or opt-out", body: h.inboundInput, response: h.ok },
+    async ({ request, body }) => outreach.inbound(request.headers, body));
+  route({ method: "POST", path: "/v1/sms/:provider/status", public: true, summary: "SMS delivery report", body: h.smsStatusInput, response: h.ok },
+    async ({ request, body }) => outreach.smsStatus(request.headers, body));
+  route({ method: "POST", path: "/v1/internal/tasks", public: true, summary: "Deliver a queued outreach task", body: h.taskInput, response: h.ok },
+    async ({ request, body }) => { await outreach.runTask(request.headers, body); return { ok: true }; });
+  // v2 M4: statements, read-back and the transparency log.
+  route({ method: "POST", path: kase + "/statements/in-person", summary: "Record an in-person readback statement", body: h.inPersonInput,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => statements.inPerson(scope, write, body));
+  route({ method: "POST", path: kase + "/statements/:statementId/spoken-review", summary: "Human review of spoken answers", body: h.spokenReviewInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => statements.spokenReview(scope, write, params.statementId!, body));
+  route({ method: "GET", path: kase + "/persons/:personId/statements", summary: "List statement versions", response: h.statementList },
+    async ({ scope, params }) => statements.list(scope, params.personId!));
+  route({ method: "POST", path: "/v1/telephony/:provider/readback", public: true, summary: "Heir read-back by receipt code", body: h.readbackInput, response: h.readbackReply },
+    async ({ request, body }) => { if (!telephony.verifyWebhook(request.headers)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED"); return statements.readback(body); });
+  route({ method: "POST", path: org + "/log/heads", summary: "Sign the current tree head", body: s.empty, response: s.mutation, mutate: true },
+    async ({ scope, write }) => translog.signHead(scope, write));
+  route({ method: "GET", path: org + "/log/heads/latest", summary: "Latest signed tree head", response: h.treeHead }, async ({ scope }) => translog.latest(scope.org));
+  route({ method: "GET", path: org + "/log/proof/:leaf", summary: "Inclusion proof", query: s.obj({ size: T.Integer({ minimum: 1 }) }), response: h.inclusion },
+    async ({ scope, params, query }) => translog.proof(scope.org, Number(params.leaf), query.size));
+  route({ method: "POST", path: org + "/log/witness", summary: "Witness reports an observed head", body: h.witnessInput, response: s.mutation, mutate: true },
+    async ({ scope, write, body }) => translog.witness(scope, write, body));
   route({ method: "GET", path: org + "/audit", summary: "Read controlled audit metadata", query: s.obj({ ...s.resultsPage, caseId: s.optional(s.id) }),
     response: s.paged(s.obj({ id: s.id, kind: s.code, actor: s.id, occurredAt: s.timestamp, caseId: s.optional(s.id), target: s.optional(s.code) })) },
   async ({ scope, query }) => ops.audit(scope, query));

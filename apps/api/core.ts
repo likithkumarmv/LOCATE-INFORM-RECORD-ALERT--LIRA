@@ -8,6 +8,8 @@ import type { Config } from "./config.js";
 import { Cursor, digest, withoutStorage } from "./integrity.js";
 
 export const caseRoles: Role[] = ["OPERATOR", "REVIEWER"];
+/** Central staff work across cases without assignment; each route still lists the roles it admits. */
+export const centralRoles: Role[] = ["CENTRAL_REVIEWER", "SAFETY_LEAD"];
 export const orgPath = (org: string) => "orgs/" + org;
 export const casePath = (org: string, id: string) => orgPath(org) + "/cases/" + id;
 export const packPath = (org: string, locality: string) => orgPath(org) + "/packs/" + locality;
@@ -46,7 +48,7 @@ export class Core {
 
   async scoped(reader: Reader, scope: Scope, member: Member, assigned = true) {
     const row = await reader.get<CaseRecord>(casePath(scope.org, scope.id));
-    if (!row || (assigned && !row.assigned.includes(member.uid))) throw hidden();
+    if (!row || (assigned && !centralRoles.includes(member.role) && !row.assigned.includes(member.uid))) throw hidden();
     if (row.stage === "WITHDRAWN" && assigned) throw hidden();
     return withoutStorage(row);
   }
@@ -102,9 +104,9 @@ export class Core {
     });
   }
 
-  async read<T>(scope: Scope, run: (row: CaseRecord, reader: Reader, now: string, member: Member) => Promise<T>) {
+  async read<T>(scope: Scope, run: (row: CaseRecord, reader: Reader, now: string, member: Member) => Promise<T>, roles = caseRoles) {
     return this.store.transaction(async tx => {
-      const member = await this.member(tx, scope, caseRoles);
+      const member = await this.member(tx, scope, roles);
       return run(await this.scoped(tx, scope, member), tx, this.clock(), member);
     });
   }

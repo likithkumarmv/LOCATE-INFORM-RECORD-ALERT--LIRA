@@ -1,3 +1,4 @@
+import { defaultLadder, type LadderSettings } from "../../packages/domain/outreach.js";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -11,6 +12,7 @@ export interface Config {
   raw: boolean; reports: boolean; numeric: boolean; sandbox: boolean; gemini: boolean;
   geminiKey?: string; geminiModel?: string; desk?: DeskApproval;
   lyzr?: { apiKey: string; agentId: string; callLimit: number };
+  webhookToken: string; ladder: LadderSettings;
 }
 interface DeskApproval {
   projectId: string; orgId: string; packDiscriminator: string; reference: string; reviewedBy: string;
@@ -89,8 +91,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         })) fail("Invalid public walk-in scope");
     } catch { fail("Authorized desk requires reviewed host scope, retention and approval configuration"); }
   }
+  for (const [key, fake] of [["LIRA_TELEPHONY_PROVIDER", "FAKE"], ["LIRA_VOICE_PROVIDER", "FAKE"], ["LIRA_PAYMENTS_PROVIDER", "FAKE"]] as const) {
+    if ((env[key] ?? fake) !== fake) fail("Live provider is gated and not enabled in this build: " + key);
+  }
+  const window = /^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$/.exec(env.LIRA_PUSH_CALL_WINDOW ?? "10:00-19:00");
+  const maxSms = Number(env.LIRA_PRECONSENT_MAX_SMS ?? "1"), maxCalls = Number(env.LIRA_PRECONSENT_MAX_CALLS ?? "2");
+  // V9 is a ceiling: configuration may tighten the pre-consent cap but never raise it.
+  if (!window || ![maxSms, maxCalls].every(Number.isInteger) || maxSms < 0 || maxSms > 1 || maxCalls < 0 || maxCalls > 2) fail("Invalid outreach ladder settings");
+  const pushWindow: [number, number] = [Number(window[1]) * 60 + Number(window[2]), Number(window[3]) * 60 + Number(window[4])];
+  if (pushWindow[0] >= pushWindow[1]) fail("Invalid outreach ladder settings");
+  // shortcut: hosted modes get an unusable random token until the telephony gate (M10) requires a reviewed secret.
+  const webhookToken = env.LIRA_WEBHOOK_PATH_TOKEN ?? (mode === "EMULATOR" ? "emulator-webhook-token-0000000000000000" : randomBytes(32).toString("hex"));
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
-    mode, projectId, host, port, hosts, origins, desk, lyzr,
+    mode, projectId, host, port, hosts, origins, desk, lyzr, webhookToken,
+    ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     raw, reports: flag("ENABLE_REPORT_RELEASE", true), numeric: flag("ENABLE_VALUATION_NUMBERS", true),
     sandbox: flag("ENABLE_SANDBOX", mode !== "AUTHORIZED_DESK") && mode !== "AUTHORIZED_DESK",

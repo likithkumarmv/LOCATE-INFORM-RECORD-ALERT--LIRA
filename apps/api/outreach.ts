@@ -1,0 +1,349 @@
+import { block, hidden, LiRAError } from "../../packages/contracts/errors.js";
+import type { AnswerValue, CaseRecord, ContactAttempt, ContactPoint, Person, Role, Statement } from "../../packages/contracts/model.js";
+import { normalizeNumber, dncDays } from "../../packages/domain/numberProvenance.js";
+import { attemptCostPaise, callbackAt, contactGuard, nextAction, type LadderAction } from "../../packages/domain/outreach.js";
+import type { ContactKeys, TaskQueue, TelephonyPort } from "../../packages/domain/ports.js";
+import { seesProtected } from "../../packages/domain/protected.js";
+import type { Transaction } from "../../packages/firebase/store.js";
+import { casePath, Core, orgPath, type Scope, type WriteInput } from "./core.js";
+import type { Statements } from "./statements.js";
+
+type Task = Parameters<TaskQueue["enqueue"]>[0];
+type TokenRow = { id: string; org: string; caseId: string; personId: string; attemptId: string };
+type Loaded = { tx: Transaction; org: string; caseId: string; person: Person; attempts: ContactAttempt[]; points: ContactPoint[]; record: CaseRecord };
+
+const scriptVersion = "first-contact-kn-v1";
+const prompts = { OPENING: "OPENING_SAFETY_DPDP", MISSING: "ITEM_ANYONE_MISSING", WRONG: "ITEM_ANYONE_WRONG", READBACK: "READBACK_CONFIRM",
+  CONSENT: "CONSENT_RECORD_RETAIN_ALERT", DONE: "CLOSE_RECEIPT_AND_LEGAL_AID" } as const;
+const itemAnswer: Record<string, AnswerValue> = { "1": "NONE", "2": "MISSING_PERSON", "3": "DISPUTE" };
+const wrongAnswer: Record<string, AnswerValue> = { "1": "NONE", "2": "WRONG", "3": "DISPUTE" };
+const statusOutcome: Record<string, ContactAttempt["outcome"]> = { "no-answer": "NO_ANSWER", busy: "BUSY", failed: "FAILED" };
+const readers: Role[] = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD"];
+const tokenPath = (token: string) => "attemptTokens/" + token;
+
+/** M3: the outreach ladder, the call script state machine and provider webhooks. Payment state is never read here (V17). */
+export class Outreach {
+  constructor(readonly core: Core, private readonly keys: ContactKeys, private readonly telephony: TelephonyPort, private readonly tasks: TaskQueue,
+    private readonly statements: Statements) {}
+
+  private personPath(org: string, caseId: string, personId: string) { return casePath(org, caseId) + "/persons/" + personId; }
+  private attemptPath(org: string, caseId: string, attemptId: string) { return casePath(org, caseId) + "/attempts/" + attemptId; }
+
+  private async load(tx: Transaction, org: string, caseId: string, personId: string): Promise<Loaded> {
+    const person = await tx.get<Person>(this.personPath(org, caseId, personId));
+    const record = await tx.get<CaseRecord>(casePath(org, caseId));
+    if (!person || !record) throw hidden();
+    const attempts = (await tx.list<ContactAttempt>(casePath(org, caseId) + "/attempts", { filters: [["personId", "==", personId]], limit: 200 }))
+      .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+    const points = (await tx.list<ContactPoint>(orgPath(org) + "/contactVault", { filters: [["personId", "==", personId]], limit: 50 }))
+      .filter(point => point.caseId === caseId);
+    return { tx, org, caseId, person, attempts, points, record };
+  }
+  private usable(loaded: Loaded) { return loaded.points.find(point => point.counts && !point.blocked && point.cipher); }
+
+  async start(scope: Scope, request: WriteInput) {
+    // Fake sends would use up real heirs' pre-consent cap (V9) while reaching no one.
+    if (this.telephony.provider === "FAKE" && !["EMULATOR", "HOSTED_FIXTURE"].includes(this.core.config.mode)) throw block("TELEPHONY_NOT_CONFIGURED");
+    const queued: Task[] = [];
+    const receipt = await this.core.write(scope, request, { roles: ["OPERATOR"], match: true, open: true, case: scope.id }, async ctx => {
+      queued.length = 0;
+      const rules = await ctx.tx.get<{ contactList: { personId: string }[] }>(casePath(ctx.org, scope.id) + "/heirs/rules");
+      if (!rules) throw block("RULES_REQUIRED");
+      for (const { personId } of rules.contactList) {
+        const person = await ctx.tx.get<Person>(this.personPath(ctx.org, scope.id, personId));
+        if (!person || person.ladder || person.dnc) continue;
+        ctx.tx.put(this.personPath(ctx.org, scope.id, personId), { ...person, ladder: { startedAt: ctx.now, spentPaise: 0 }, version: person.version + 1 });
+        queued.push({ kind: "LADDER", org: ctx.org, caseId: scope.id, personId, at: ctx.now });
+      }
+      const next = { ...ctx.record!, version: ctx.record!.version + 1, stage: "OUTREACH" as const, updatedAt: ctx.now };
+      ctx.tx.put(casePath(ctx.org, scope.id), next);
+      this.core.audit(ctx, "OUTREACH_STARTED");
+      return { id: scope.id, status: "OUTREACH_STARTED", version: next.version, count: queued.length };
+    });
+    for (const task of queued) await this.tasks.enqueue(task);
+    return receipt;
+  }
+
+  /** Ladder state per person, without numbers; protected heirs show nothing but their token to non-central staff (V8). */
+  async view(scope: Scope) {
+    return this.core.read(scope, async (_row, reader, now, member) => {
+      const people = await reader.list<Person>(casePath(scope.org, scope.id) + "/persons", { order: "displayToken", limit: 41 });
+      const attempts = await reader.list<ContactAttempt>(casePath(scope.org, scope.id) + "/attempts", { limit: 500 });
+      return { checkedAt: now, items: people.filter(person => person.ladder).map(person => person.protected && !seesProtected(member.role)
+        ? { personId: person.id, token: person.displayToken, protected: true }
+        : { personId: person.id, token: person.displayToken, protected: person.protected, contactStatus: person.contactStatus,
+          heard: Boolean(person.heardAt), handedOff: Boolean(person.ladder?.handedOffAt),
+          attempts: attempts.filter(row => row.personId === person.id).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))
+            .map(row => ({ id: row.id, channel: row.channel, outcome: row.outcome, scheduledAt: row.scheduledAt })) }) };
+    }, readers);
+  }
+
+  /** Internal task delivery (Cloud Tasks in hosted modes, the memory queue in EMULATOR). */
+  async runTask(headers: Record<string, string | string[] | undefined>, task: Task) {
+    // shortcut: Cloud Tasks will authenticate with OIDC (M10); EMULATOR shares the webhook secret.
+    this.verify(headers);
+    const later: Task[] = [];
+    const sends: (() => Promise<void>)[] = [];
+    await this.core.store.transaction(async tx => {
+      // Firestore re-runs this body on contention: drop what an aborted run queued, or a heir is called twice (V9).
+      later.length = 0;
+      sends.length = 0;
+      const loaded = await this.load(tx, task.org, task.caseId, task.personId);
+      const now = this.core.clock();
+      if (task.kind === "CALLBACK") {
+        const attempt = loaded.attempts.find(row => row.id === task.attemptId);
+        const point = loaded.points.find(row => row.id === attempt?.contactPointId);
+        if (!attempt || attempt.outcome !== "QUEUED" || attempt.startedAt || !point?.cipher || point.blocked || loaded.person.dnc) return;
+        sends.push(await this.dial(loaded, attempt, point, now));
+        return;
+      }
+      const action = this.next(loaded, now);
+      if (!("at" in action)) {
+        if (action.kind === "HANDOFF_NEUTRAL_FUND") {
+          // T76: the cost cap hands the heir to the neutral fund; it never marks them not reached.
+          tx.put(this.personPath(task.org, task.caseId, task.personId), { ...loaded.person,
+            ladder: { ...loaded.person.ladder!, handedOffAt: now }, version: loaded.person.version + 1 });
+          this.audit(tx, task.org, task.caseId, "OUTREACH_HANDED_TO_NEUTRAL_FUND", task.personId, now);
+        }
+        return;
+      }
+      if (action.at > now) { later.push({ ...task, at: action.at }); return; }
+      sends.push(...await this.execute(loaded, action, now));
+      later.push({ ...task, at: now });
+    });
+    for (const send of sends) await send();
+    // Re-plan after executing; the queue keeps one pending ladder task per person.
+    for (const task of later) {
+      if (task.at <= this.core.clock()) {
+        const next = await this.core.store.transaction(async tx => this.next(await this.load(tx, task.org, task.caseId, task.personId), this.core.clock()));
+        if ("at" in next) await this.tasks.enqueue({ ...task, at: next.at > this.core.clock() ? next.at : this.core.clock() });
+      } else await this.tasks.enqueue(task);
+    }
+  }
+
+  private next(loaded: Loaded, now: string): LadderAction {
+    return nextAction({ person: loaded.person, attempts: loaded.attempts, hasNumber: Boolean(this.usable(loaded)),
+      consented: Boolean(loaded.person.consentId), now, settings: this.core.config.ladder });
+  }
+
+  private attempt(loaded: Loaded, channel: ContactAttempt["channel"], now: string, extra: Partial<ContactAttempt> = {}) {
+    const row: ContactAttempt = { id: this.core.ids(), personId: loaded.person.id, channel, preConsent: !loaded.person.consentId,
+      scheduledAt: now, outcome: "QUEUED", costPaise: attemptCostPaise[channel], ...extra };
+    loaded.tx.create(this.attemptPath(loaded.org, loaded.caseId, row.id), row);
+    loaded.attempts.push(row);
+    loaded.person = { ...loaded.person, contactStatus: loaded.person.contactStatus === "NOT_STARTED" ? "IN_PROGRESS" : loaded.person.contactStatus,
+      ladder: { ...loaded.person.ladder!, spentPaise: loaded.person.ladder!.spentPaise + row.costPaise } };
+    return row;
+  }
+  private savePerson(loaded: Loaded) {
+    loaded.person = { ...loaded.person, version: loaded.person.version + 1 };
+    loaded.tx.put(this.personPath(loaded.org, loaded.caseId, loaded.person.id), loaded.person);
+  }
+  private audit(tx: Transaction, org: string, caseId: string, kind: string, target: string, now: string) {
+    const id = this.core.ids();
+    tx.create(orgPath(org) + "/audit/" + id, { id, kind, actor: "lira-outreach", occurredAt: now, caseId, target });
+  }
+
+  private async execute(loaded: Loaded, action: Extract<LadderAction, { at: string }>, now: string) {
+    const sends: (() => Promise<void>)[] = [];
+    const point = this.usable(loaded);
+    const guard = (channel: ContactAttempt["channel"]) => {
+      if (!contactGuard(loaded.attempts, channel, Boolean(loaded.person.consentId), this.core.config.ladder)) throw new LiRAError(500, "CONTACT_CAP_BREACH");
+    };
+    if (action.kind === "SMS_HEADSUP" && point) {
+      guard("SMS_HEADSUP");
+      const row = this.attempt(loaded, "SMS_HEADSUP", now, { contactPointId: point.id });
+      const token = this.token(loaded, row.id);
+      const to = await this.keys.open(point.cipher);
+      // I07: neutral wording for a phone others may share: village only, no relative names.
+      sends.push(async () => { await this.telephony.sendSms({ templateId: "HEADSUP_KN", vars: { village: loaded.record.material.input.locality }, to, attemptToken: token }); });
+    } else if (action.kind === "PUSH_CALL" && point) {
+      guard("PUSH_CALL");
+      const row = this.attempt(loaded, "PUSH_CALL", now, { contactPointId: point.id, script: { step: "OPENING", answers: {} } });
+      sends.push(await this.dial(loaded, row, point, now));
+    } else if (action.kind === "IN_PERSON" || action.kind === "IN_PERSON_ESCALATION") {
+      this.attempt(loaded, "IN_PERSON", now);
+    } else if (action.kind === "LETTER") {
+      this.attempt(loaded, "LETTER", now);
+    } else if (action.kind === "ALTERNATE_NUMBER_REQUEST") {
+      // I11: other heirs are asked for another number one way only; they never learn the outcome.
+      loaded.person = { ...loaded.person, ladder: { ...loaded.person.ladder!, alternateRequestedAt: now } };
+      loaded.tx.create(casePath(loaded.org, loaded.caseId) + "/alternateRequests/" + this.core.ids(), { personId: loaded.person.id, at: now, state: "OPEN" });
+    }
+    this.savePerson(loaded);
+    return sends;
+  }
+
+  private token(loaded: Loaded, attemptId: string) {
+    const token = this.core.ids() + this.core.ids();
+    loaded.tx.create(tokenPath(token), { id: token, org: loaded.org, caseId: loaded.caseId, personId: loaded.person.id, attemptId } satisfies TokenRow);
+    return token;
+  }
+  private async dial(loaded: Loaded, attempt: ContactAttempt, point: ContactPoint, now: string) {
+    const token = this.token(loaded, attempt.id);
+    const to = await this.keys.open(point.cipher);
+    loaded.tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, startedAt: now, script: attempt.script ?? { step: "OPENING", answers: {} } });
+    return async () => { await this.telephony.startCall({ attemptToken: token, to, scriptVersion }); };
+  }
+
+  private verify(headers: Record<string, string | string[] | undefined>) {
+    if (!this.telephony.verifyWebhook(headers)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+  }
+  private async byToken(tx: Transaction, token: string) {
+    const row = await tx.get<TokenRow>(tokenPath(token));
+    if (!row) throw hidden();
+    const loaded = await this.load(tx, row.org, row.caseId, row.personId);
+    const attempt = loaded.attempts.find(item => item.id === row.attemptId);
+    if (!attempt) throw hidden();
+    return { row, loaded, attempt };
+  }
+
+  /** DTMF script (spec 5.2): safety opening, two facts-only items with readback, then consent. Press 9 records nothing (S04). */
+  async gather(headers: Record<string, string | string[] | undefined>, body: { attemptToken: string; digits?: string; spoken?: boolean }) {
+    this.verify(headers);
+    let receipt: (() => Promise<void>) | undefined;
+    const reply = await this.core.store.transaction(async tx => {
+      receipt = undefined;
+      const { loaded, attempt } = await this.byToken(tx, body.attemptToken);
+      const now = this.core.clock();
+      const script = attempt.script ?? { step: "OPENING" as const, answers: {} };
+      const save = (next: ContactAttempt) => tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), next);
+      const reply = (step: keyof typeof prompts) => ({ prompt: prompts[step], done: step === "DONE" });
+      if (script.step === "DONE" || (body.digits === undefined && !body.spoken)) return reply(script.step);
+      if (body.spoken && (script.step === "MISSING" || script.step === "WRONG")) {
+        // A spoken answer is held for human review (R02); "NONE" is only a placeholder until then.
+        const step = script.step === "MISSING" ? "WRONG" as const : "READBACK" as const;
+        save({ ...attempt, script: { ...script, step, answers: { ...script.answers, [script.step]: "NONE" }, spoken: [...(script.spoken ?? []), script.step] } });
+        return reply(step);
+      }
+      const digits = body.digits ?? "";
+      if (script.step === "OPENING") {
+        if (digits === "9" || digits === "0") {
+          // Later, or a person later: the answers are never recorded; "0" queues a central operator call.
+          if (digits === "0") this.attempt(loaded, "OPERATOR_CALL", now);
+          save({ ...attempt, outcome: digits === "9" ? "PRESSED_9_LATER" : "ANSWERED_ABANDONED", endedAt: now, script: { step: "DONE", answers: {} } });
+          if (digits === "0") this.savePerson(loaded);
+          return { prompt: "LATER_GOODBYE", done: true };
+        }
+        if (digits !== "1") return reply("OPENING");
+        save({ ...attempt, script: { ...script, step: "MISSING" } });
+        return reply("MISSING");
+      }
+      if (script.step === "MISSING" || script.step === "WRONG") {
+        const value = (script.step === "MISSING" ? itemAnswer : wrongAnswer)[digits];
+        if (!value) return reply(script.step);
+        const step = script.step === "MISSING" ? "WRONG" as const : "READBACK" as const;
+        save({ ...attempt, script: { ...script, step, answers: { ...script.answers, [script.step]: value } } });
+        return reply(step);
+      }
+      if (script.step === "READBACK") {
+        if (digits === "2") { save({ ...attempt, script: { step: "MISSING", answers: {} } }); return reply("MISSING"); }
+        if (digits !== "1") return reply("READBACK");
+        // V2: only this completed readback marks the heir heard. The statement and its log leaf are written in the same transaction.
+        const answers = (["MISSING", "WRONG"] as const).filter(item => script.answers[item]).map(item => ({
+          itemCode: item === "MISSING" ? "ANYONE_MISSING" : "ANYONE_WRONG", value: script.answers[item]!,
+          mode: script.spoken?.includes(item) ? "SPOKEN" as const : "DTMF" as const }));
+        const { statement, outcome } = await this.statements.record(tx, { org: loaded.org, caseId: loaded.caseId, person: loaded.person,
+          channel: attempt.channel === "CALLBACK" ? "CALLBACK" : "CALL", contactRef: attempt.id, answers, identityTier: loaded.person.identityTier, now });
+        save({ ...attempt, outcome: "READBACK_COMPLETE", script: { ...script, step: "CONSENT", statementId: statement.id } });
+        loaded.person = { ...loaded.person, heardAt: loaded.person.heardAt ?? now, contactStatus: outcome.contactStatus };
+        this.savePerson(loaded);
+        this.audit(tx, loaded.org, loaded.caseId, "HEIR_READBACK_COMPLETE", loaded.person.id, now);
+        return reply("CONSENT");
+      }
+      if (digits !== "1" && digits !== "2") return reply("CONSENT");
+      save({ ...attempt, endedAt: now, script: { ...script, step: "DONE", consent: digits === "1" } });
+      if (digits === "1") {
+        const consent = await this.statements.consent(tx, { org: loaded.org, caseId: loaded.caseId, person: loaded.person, via: "CALL", now });
+        loaded.person = { ...loaded.person, consentId: consent.id };
+        this.savePerson(loaded);
+        const statement = await tx.get<Statement>(casePath(loaded.org, loaded.caseId) + "/statements/" + script.statementId);
+        const point = loaded.points.find(row => row.id === attempt.contactPointId);
+        if (statement && point?.cipher && !point.blocked) {
+          const token = this.token(loaded, attempt.id);
+          receipt = () => this.statements.sendReceipt(point, statement, token);
+        }
+      }
+      return reply("DONE");
+    });
+    if (receipt) await receipt();
+    return reply;
+  }
+
+  async status(headers: Record<string, string | string[] | undefined>, body: { attemptToken: string; status: string }) {
+    this.verify(headers);
+    const task = await this.core.store.transaction(async tx => {
+      const { row, loaded, attempt } = await this.byToken(tx, body.attemptToken);
+      if (attempt.channel !== "PUSH_CALL" && attempt.channel !== "CALLBACK") return undefined;
+      const now = this.core.clock();
+      // A replayed or late status never rewrites a call that already ended; the ladder is still re-planned.
+      if (!attempt.endedAt) {
+        const outcome = statusOutcome[body.status] ?? (["READBACK_COMPLETE", "PRESSED_9_LATER", "ANSWERED_ABANDONED"].includes(attempt.outcome) ? attempt.outcome : "ANSWERED_ABANDONED");
+        tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, outcome, endedAt: now });
+      }
+      return { kind: "LADDER" as const, org: row.org, caseId: row.caseId, personId: row.personId, at: now };
+    });
+    if (task) await this.tasks.enqueue(task);
+    return { ok: true };
+  }
+
+  async smsStatus(headers: Record<string, string | string[] | undefined>, body: { attemptToken: string; status: "delivered" | "undelivered" }) {
+    this.verify(headers);
+    await this.core.store.transaction(async tx => {
+      const { loaded, attempt } = await this.byToken(tx, body.attemptToken);
+      tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, outcome: body.status === "delivered" ? "DELIVERED" : "UNDELIVERED", endedAt: this.core.clock() });
+    });
+    return { ok: true };
+  }
+
+  /** A heir's missed call asks for a callback (I03); STOP opts out everywhere (I12). Unknown numbers learn nothing. */
+  async inbound(headers: Record<string, string | string[] | undefined>, body: { from: string; org: string; kind: "MISSED_CALL" | "OPT_OUT" }) {
+    this.verify(headers);
+    const normalized = normalizeNumber("MOBILE", body.from);
+    if (!normalized) return { ok: true };
+    const lookup = await this.keys.lookup(normalized);
+    const queued: Task[] = [];
+    await this.core.store.transaction(async tx => {
+      queued.length = 0;
+      const now = this.core.clock();
+      const points = await tx.list<ContactPoint>(orgPath(body.org) + "/contactVault", { filters: [["lookupHmac", "==", lookup]], limit: 50 });
+      if (body.kind === "OPT_OUT") {
+        tx.put(orgPath(body.org) + "/dnc/" + lookup, { id: lookup, until: new Date(Date.parse(now) + dncDays * 86_400_000).toISOString(), at: now });
+        for (const point of points) {
+          tx.put(orgPath(body.org) + "/contactVault/" + point.id, { ...point, cipher: "", hint: "", counts: false, blocked: true, blockReason: "DNC" });
+          const person = await tx.get<Person>(this.personPath(body.org, point.caseId, point.personId));
+          if (person && !person.dnc) tx.put(this.personPath(body.org, point.caseId, point.personId),
+            { ...person, dnc: true, contactStatus: "DECLINED_CONTACT", version: person.version + 1 });
+          this.audit(tx, body.org, point.caseId, "CONTACT_DECLINED_BY_HEIR", point.personId, now);
+        }
+        return;
+      }
+      for (const point of points.filter(row => !row.blocked && row.cipher)) {
+        const loaded = await this.load(tx, body.org, point.caseId, point.personId);
+        if (loaded.person.dnc) continue;
+        const at = callbackAt(now, this.core.config.ladder);
+        const row = this.attempt(loaded, "CALLBACK", at, { contactPointId: point.id, script: { step: "OPENING", answers: {} } });
+        this.savePerson(loaded);
+        queued.push({ kind: "CALLBACK", org: body.org, caseId: point.caseId, personId: point.personId, attemptId: row.id, at });
+      }
+    });
+    for (const task of queued) await this.tasks.enqueue(task);
+    return { ok: true };
+  }
+
+  /** In-person visit record: geo-hash and photo hash only, never the photo (spec 6.1). */
+  async visit(scope: Scope, request: WriteInput, attemptId: string, input: { found: boolean; geoHash: string; photoSha256: string; heirCodeOk: boolean }) {
+    return this.core.write(scope, request, { roles: ["OPERATOR"], match: true, open: true, case: scope.id }, async ctx => {
+      const path = this.attemptPath(ctx.org, scope.id, attemptId);
+      const attempt = await ctx.tx.get<ContactAttempt>(path);
+      if (!attempt || attempt.channel !== "IN_PERSON") throw hidden();
+      if (attempt.outcome !== "QUEUED") throw block("VISIT_ALREADY_RECORDED");
+      ctx.tx.put(path, { ...attempt, outcome: input.found ? "VISIT_DONE" : "VISIT_NOT_FOUND", endedAt: ctx.now,
+        visit: { operatorUid: ctx.member.uid, geoHash: input.geoHash, photoSha256: input.photoSha256, heirCodeOk: input.heirCodeOk } });
+      const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
+      ctx.tx.put(casePath(ctx.org, scope.id), next);
+      this.core.audit(ctx, "VISIT_RECORDED", attempt.personId);
+      return { id: attemptId, status: input.found ? "VISIT_DONE" : "VISIT_NOT_FOUND", version: next.version };
+    });
+  }
+}
