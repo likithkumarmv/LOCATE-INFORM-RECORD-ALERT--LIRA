@@ -16,7 +16,8 @@ function executable() {
     join(path!, "Microsoft", "Edge", "Application", "msedge.exe"),
     join(path!, "Google", "Chrome", "Application", "chrome.exe"),
   ]);
-  return [...win, "/usr/bin/chromium", "/usr/bin/google-chrome"].find(existsSync);
+  // Playwright's own Chromium before system browsers: CI runners ship a google-chrome that fails to print headless.
+  return [...win, chromium.executablePath(), "/usr/bin/chromium", "/usr/bin/google-chrome"].find(existsSync);
 }
 export class ChromiumPrinter implements Printer {
   private active = 0;
@@ -49,7 +50,8 @@ export class ChromiumPrinter implements Printer {
         sections + '</main><footer>' + encode(document.footer) + '</footer></body></html>', { waitUntil: "load" });
       await page.evaluate(() => globalThis.document.fonts.ready.then(() => true));
       return await page.pdf({ format: "A4", preferCSSPageSize: true, tagged: true, outline: true, printBackground: false });
-    } catch {
+    } catch (error) {
+      console.error("LOCAL_PRINT_UNAVAILABLE", error);
       throw new LiRAError(503, "LOCAL_PRINT_UNAVAILABLE");
     } finally {
       try { await browser?.close(); } finally { this.active--; }

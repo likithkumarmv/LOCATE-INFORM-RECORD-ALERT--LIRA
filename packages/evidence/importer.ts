@@ -160,7 +160,8 @@ export class LocalExtractor implements Extractor {
           metadata.width * metadata.height > MAX_PIXELS || (metadata.pages ?? 1) !== 1) throw new LiRAError(422, "PIXEL_LIMIT_OR_IMAGE_FORMAT");
         const normalized = join(cwd, "normalized.png");
         await decoded.rotate().flatten({ background: "#ffffff" }).greyscale()
-          .resize({ width: 2600, height: 2600, fit: "inside", withoutEnlargement: true }).png().toFile(normalized);
+          // Upscale small scans to the same 2600px bound PDF pages get: Tesseract 5.5 drops glyphs on ~190 dpi text.
+          .resize({ width: 2600, height: 2600, fit: "inside" }).png().toFile(normalized);
         candidates.push(...fromText(await ocr(normalized), 0, sourceId, "ocr"));
       }
       return { pages, sha256, status: candidates.length ? "CANDIDATES" : "NEEDS_SOURCE", candidates: candidates.slice(0, 30) };
