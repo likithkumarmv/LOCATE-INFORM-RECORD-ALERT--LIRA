@@ -124,8 +124,19 @@ export class LocalExtractor implements Extractor {
         });
         return stdout;
       };
-      const ocr = (file: string) => run("tesseract", [file, "stdout", "--tessdata-dir",
-        resolve(process.env.TESSDATA_PREFIX ?? "packages/evidence/tessdata"), "-l", "kan+eng", "--psm", "11"]);
+      // Sparse (11) then automatic (3) layout: Tesseract builds disagree on which one keeps the "A" in a Kannada-page
+      // "42/2A", so every distinct reading becomes a candidate and the human reviewer chooses.
+      const ocr = async (file: string, pageIndex: number) => {
+        const rows: Candidate[] = [];
+        for (const psm of ["11", "3"]) {
+          const text = await run("tesseract", [file, "stdout", "--tessdata-dir",
+            resolve(process.env.TESSDATA_PREFIX ?? "packages/evidence/tessdata"), "-l", "kan+eng", "--psm", psm]);
+          for (const row of fromText(text, pageIndex, sourceId, "ocr")) {
+            if (!rows.some(seen => seen.fieldCode === row.fieldCode && seen.original === row.original)) rows.push(row);
+          }
+        }
+        return rows;
+      };
       const upload = join(cwd, "source." + format);
       let pages = 1;
       const candidates: Candidate[] = [];
@@ -151,7 +162,7 @@ export class LocalExtractor implements Extractor {
           await run("pdftoppm", ["-f", String(index + 1), "-l", String(index + 1), "-singlefile", "-scale-to", "2600", "-png", upload, prefix]);
           const imagePath = prefix + ".png";
           if ((await stat(imagePath)).size > MAX_BYTES * 2) throw new LiRAError(422, "PIXEL_LIMIT");
-          candidates.push(...fromText(await ocr(imagePath), index, sourceId, "ocr").filter(row => !found.has(row.fieldCode)));
+          candidates.push(...(await ocr(imagePath, index)).filter(row => !found.has(row.fieldCode)));
         }
       } else {
         const decoded = sharp(bytes, { limitInputPixels: MAX_PIXELS, failOn: "error", sequentialRead: true });
@@ -160,9 +171,8 @@ export class LocalExtractor implements Extractor {
           metadata.width * metadata.height > MAX_PIXELS || (metadata.pages ?? 1) !== 1) throw new LiRAError(422, "PIXEL_LIMIT_OR_IMAGE_FORMAT");
         const normalized = join(cwd, "normalized.png");
         await decoded.rotate().flatten({ background: "#ffffff" }).greyscale()
-          // Upscale small scans to the same 2600px bound PDF pages get: Tesseract 5.5 drops glyphs on ~190 dpi text.
-          .resize({ width: 2600, height: 2600, fit: "inside" }).png().toFile(normalized);
-        candidates.push(...fromText(await ocr(normalized), 0, sourceId, "ocr"));
+          .resize({ width: 2600, height: 2600, fit: "inside", withoutEnlargement: true }).png().toFile(normalized);
+        candidates.push(...await ocr(normalized, 0));
       }
       return { pages, sha256, status: candidates.length ? "CANDIDATES" : "NEEDS_SOURCE", candidates: candidates.slice(0, 30) };
     } catch (error) {
