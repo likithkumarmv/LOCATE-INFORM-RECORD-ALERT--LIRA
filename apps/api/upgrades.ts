@@ -6,6 +6,7 @@ import type { ContactKeys, TelephonyPort } from "../../packages/domain/ports.js"
 import { canonical } from "../../packages/domain/statements.js";
 import { diffDocument, type DocFields, type docTypes } from "../../packages/domain/v2/documents.js";
 import { legalGates } from "../../packages/domain/v2/gates.js";
+import { assurance, checklist, exceptions, limits, priceWarnings, transferCost, treeMismatch, type Filing } from "../../packages/domain/v2/filing.js";
 import { buyout, priceReadiness, reconcile, type HeirConsensus, type PriceInput, type SpatialInput } from "../../packages/domain/v2/land.js";
 import { neutralShare, operatorPay, tiers, upiLink, type Tier } from "../../packages/domain/v2/money.js";
 import { certificate, disclaimer, istNow, parcelKey as parcelHash, sealOf, sha256, type Parcel } from "../../packages/domain/v2/seal.js";
@@ -27,7 +28,7 @@ export interface SpatialBody extends Omit<SpatialInput, "registry"> {
 }
 export interface PriceBody { guidancePerAcreInr: number; guidanceSource: string; localCompRatio: number | null; nComps: number }
 export interface WatchBody extends Parcel { phone: string; preferredLanguage: "kn" | "en" | "ta" | "te" | "mr"; relationshipClaimed: string; consent: true }
-export const packTypes = ["VAO_POUTHI", "BANK_COLLATERAL", "DLSA_APPEAL", "POSTAL"] as const;
+export const packTypes = ["VAO_POUTHI", "BANK_COLLATERAL", "DLSA_APPEAL", "POSTAL", "ADVOCATE_EXCEPTION"] as const;
 export type PackType = typeof packTypes[number];
 
 const defaults: Profile = { landRegistryType: "BHOOMI_RTC", agricultural: true, forgerySuspected: false, notarisedRelinquishment: false, willShareOverOneThird: false, deceasedUnmutated: false };
@@ -73,11 +74,23 @@ export class Upgrades {
         || state.freezes.some(freeze => !freeze.liftedAt) || holds.some(hold => !hold.releasedAt);
       const heirsStatus: HeirConsensus = disputed ? "DISPUTED" : !state.rules || notReached ? "UNREACHED" : profile.deceasedUnmutated ? "DECEASED_UNMUTATED" : "ALL_CONFIRMED";
       const reconciliation = spatial ? reconcile({ ...spatial, registry: profile.landRegistryType }) : null;
+      const [filingRow, visits] = await Promise.all([reader.get<Filing>(this.at(scope.org, scope.id, "v2/filing")),
+        reader.list<{ id: string; personId: string; confirmedBy?: string }>(this.at(scope.org, scope.id, "visitChecks"), { limit: 100 })]);
+      const filing: Filing = filingRow ?? {};
+      const faults = exceptions(filing, spatial ?? {});
+      const visited = new Set(visits.filter(visit => visit.confirmedBy).map(visit => visit.personId));
+      const heirs = state.people.filter(person => !person.protected).map(person => ({ token: person.displayToken, assurance: assurance(person.contactStatus, visited.has(person.id)) }));
+      // A recorded title defect blocks every figure, whatever the heirs have said.
+      const spoiled = faults.some(fault => fault.blocks);
       const result = spatial && price ? priceReadiness({ ...spatial, landClass: spatial.soilClass, ...price, heirsStatus, ptclFlag: spatial.ptclGrantFlag,
-        existingEncumbranceInr: spatial.col11EncumbranceInr, eswathuForm11B: spatial.eswathuForm === "FORM_11B" }) : null;
+        existingEncumbranceInr: spatial.col11EncumbranceInr, eswathuForm11B: spatial.eswathuForm === "FORM_11B", titleDefect: spoiled }) : null;
+      const loan = row.material.input.loanAmountPaise;
       const confirmed = state.people.filter(person => person.contactStatus === "HEARD_CONFIRMED").length;
       return { version: row.version, checkedAt: now, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, heirsStatus, result,
-        buyout: result ? buyout(result, confirmed) : null, gates, documents, holds, postMutation: mutation, superflow: superflow ?? null, disclaimer };
+        buyout: result ? buyout(result, confirmed) : null, gates, documents, holds, postMutation: mutation, superflow: superflow ?? null, disclaimer,
+        filing, checklist: checklist(filing), exceptions: faults, heirs, limits, treeMismatch: treeMismatch(filing, state.people.length),
+        priceWarnings: priceWarnings({ agricultural: profile.agricultural, ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
+        transferCost: result && !result.hardBlock && result.realizableMidInr ? transferCost(result.realizableMidInr) : null };
     }, staff);
   }
 
@@ -107,6 +120,19 @@ export class Upgrades {
     });
     for (const send of sends) await send();
     return receipt;
+  }
+
+  /** The papers and office steps staff have seen. A family tree that disagrees with the declared list holds the file. */
+  async filing(scope: Scope, request: WriteInput, input: Filing) {
+    return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
+      const people = await ctx.tx.list<Person>(this.at(ctx.org, scope.id, "persons"), { limit: 41 });
+      const path = this.at(ctx.org, scope.id, "holds/family-tree");
+      const hold = await ctx.tx.get<{ releasedAt?: string }>(path);
+      ctx.tx.put(this.at(ctx.org, scope.id, "v2/filing"), { id: "filing", ...input });
+      if (treeMismatch(input, people.length)) ctx.tx.put(path, { id: "family-tree", code: "FAMILY_TREE_MISMATCH", at: ctx.now });
+      else if (hold && !hold.releasedAt) ctx.tx.put(path, { ...hold, releasedAt: ctx.now });
+      return { id: "filing", status: "FILING_SAVED" };
+    });
   }
 
   async price(scope: Scope, request: WriteInput, input: PriceBody) {
@@ -159,7 +185,8 @@ export class Upgrades {
     const { state } = extra;
     const token = new Map(state.people.map(person => [person.id, person.displayToken]));
     const shielded = new Set(state.people.filter(person => person.protected).map(person => person.id));
-    const heirs = state.people.map(person => ({ token: person.displayToken, status: person.protected ? "PROTECTED" : person.contactStatus }));
+    const sure = new Map(view.heirs.map(heir => [heir.token, heir.assurance]));
+    const heirs = state.people.map(person => ({ token: person.displayToken, status: person.protected ? "PROTECTED" : person.contactStatus, assurance: sure.get(person.displayToken) ?? "" }));
     const count = (status: string) => state.people.filter(person => person.contactStatus === status).length;
     const disputed = count("HEARD_DISPUTED") + count("OBJECTION_PENDING");
     const payload = {
@@ -171,6 +198,9 @@ export class Upgrades {
       ...(type === "BANK_COLLATERAL" ? { documents: view.documents, land: view.reconciliation, price: view.result, guidanceSource: view.price?.guidanceSource ?? null } : {}),
       ...(type === "DLSA_APPEAL" ? { mediation: { eligible: view.gates.mediationEligible, reasons: view.gates.mediationBlockReasons }, postMutation: view.postMutation,
         appealNote: "Section 136(2) appeal to the Assistant Commissioner: the upgrade specification gives a 60-day window. LiRA does not count days; confirm the last date with DLSA." } : {}),
+      ...(type === "ADVOCATE_EXCEPTION" ? { documents: view.documents, land: view.reconciliation, checklist: view.checklist, exceptions: view.exceptions } : {}),
+      ...(type === "VAO_POUTHI" ? { checklist: view.checklist } : {}),
+      limits: view.limits,
       disclaimer,
     };
     return this.core.write(scope, request, { roles: staff, case: scope.id }, async ctx => {
@@ -181,7 +211,7 @@ export class Upgrades {
       const sealedAtIST = istNow(ctx.now);
       ctx.tx.put("publicVerifications/" + hash, {
         sha256Hash: hash, caseCode: payload.caseCode, dossierType: type, readinessStatus: state.freezes.some(row => !row.liftedAt) ? "FROZEN" : disputed ? "DISPUTED" : state.result.state,
-        heirCountTotal: heirs.length, heirCountConfirmed: count("HEARD_CONFIRMED"), heirCountDisputed: disputed, heirCountNotReached: count("NOT_REACHED_NOT_INFORMED"),
+        heirCountTotal: heirs.length, heirCountConfirmed: count("HEARD_CONFIRMED"), heirCountDisputed: disputed, heirCountNotReached: count("NOT_REACHED_NOT_INFORMED"), heirCountVisited: view.heirs.filter(heir => heir.assurance === "VISIT_TWO_STAFF").length,
         hasCoercionShieldActive: shielded.size > 0, valuationHardBlocked: Boolean(type === "BANK_COLLATERAL" && view.result?.hardBlock), sealedAtIST,
         bsaPartACustodianRole: ctx.member.role, bsaPartBSystemNode: "lira-" + this.core.config.mode, disclaimer,
       });

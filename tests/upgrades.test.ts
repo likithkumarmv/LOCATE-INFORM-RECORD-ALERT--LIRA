@@ -378,3 +378,29 @@ test("online with no phone provider the family page sends nothing and says so", 
     assert.equal(answer.json().error.code, "CODE_CANNOT_BE_SENT");
   } finally { await d.app.close(); }
 });
+
+// ---------- The audit's points ----------
+test("a family tree that disagrees holds the file, a title defect blocks every figure, and phone answers are not called verified", async () => {
+  const d = await desk();
+  try {
+    await d.ok(d.post("/spatial", { rtcGross: extent(2), akarbandGross: extent(2), kharabAGuntas: 0, kharabBGuntas: 0, hissaDemarcated: true, multiOwner: false,
+      soilClass: "DRY", irrigation: "RAINFED", roadAccess: "VILLAGE_TAR", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false }));
+    await d.ok(d.post("/price", { guidancePerAcreInr: 3_000_000, guidanceSource: "typed", localCompRatio: null, nComps: 0 }));
+    await d.ok(d.post("/filing", { treeAttestationNo: "NK-1", treeMembers: 4, signedRtc: true }));
+    let view = await d.read("/upgrades");
+    assert.equal(view.treeMismatch, true);
+    assert.ok((await d.read("/readiness")).reasons.includes("HOLD:FAMILY_TREE_MISMATCH"));
+    await d.ok(d.post("/filing", { treeMembers: 3, civilSuit: true }));
+    view = await d.read("/upgrades");
+    assert.ok(!(await d.read("/readiness")).reasons.includes("HOLD:FAMILY_TREE_MISMATCH"));
+    assert.equal(view.result.hardBlock, true);
+    assert.match(view.result.blockReason, /title defect/);
+    assert.equal(view.transferCost, null);
+    await d.call(d.ids.H2!, ["1", "1", "1", "1"]);
+    view = await d.read("/upgrades");
+    assert.equal(view.heirs.find((heir: { token: string }) => heir.token === "H2").assurance, "PHONE_ONLY");
+    const pack = (await d.ok(d.post("/dossiers/advocate-exception"))).sealed.payload;
+    assert.deepEqual(pack.exceptions, [{ code: "civilSuit", blocks: true }]);
+    assert.ok(pack.limits.includes("LIMIT_NOT_CONSENT"));
+  } finally { await d.app.close(); }
+});

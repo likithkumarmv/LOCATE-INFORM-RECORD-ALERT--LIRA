@@ -63,6 +63,7 @@ export function MyLandPage() {
       <h3>{t("raiseTitle")}</h3>
       {raised === file.caseId ? <p className="notice notice-ok" role="status">{t("raised")}</p>
         : <div className="row">{["MISSING", "WRONG", "OBJECT"].map(concern => <button key={concern} type="button" className={"btn " + (concern === "OBJECT" ? "btn-danger" : "btn-quiet")} disabled={busy} onClick={() => void raise(file, concern)}>{t("raise" + concern)}</button>)}</div>}
+      <ul className="warns">{["myRights", "myDaughters", "myFormal", "myNeverPay"].map(key => <li key={key}>{t(key)}</li>)}</ul>
       <p className="notice"><Icon name="partner" /> {t("legalAid")}</p>
     </Card>)}
   </div>;

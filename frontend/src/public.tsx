@@ -30,7 +30,7 @@ function Help() {
   const { t, lang } = useText();
   const help = useLoad<{ primary: Place; alternate: Place; checkedOn: string }>("/v1/public/help/ka-demo?locale=" + lang);
   return <div className="stack">
-    <h1>{t("pubHelp")}</h1><p>{t("whatIs")}</p>
+    <h1>{t("pubHelp")}</h1><p>{t("whatIs")}</p><p className="notice">{t("positionLine")}</p>
     <p className="notice notice-warn"><strong>{t("neverAsk")}</strong></p>
     <p className="notice">{t("legalAid")}</p>
     <h2>{t("walkIn")}</h2>
@@ -96,5 +96,5 @@ function Law() {
 
 function Privacy() {
   const { t } = useText();
-  return <div className="stack"><h1>{t("pubPrivacy")}</h1>{["privacy1", "privacy2", "privacy3"].map(key => <p key={key}>{t(key)}</p>)}</div>;
+  return <div className="stack"><h1>{t("pubPrivacy")}</h1>{["privacy1", "privacy2", "privacy3", "privacy4", "privacy5"].map(key => <p key={key}>{t(key)}</p>)}</div>;
 }

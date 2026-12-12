@@ -42,6 +42,45 @@ function Plot({ r }: { r: any }) {
   </div>;
 }
 
+const paperNames = ["deathCertificate", "predeceasedProof", "treeAffidavit", "heirIdsSeen", "signedRtc", "mutationHistory", "motherDeed", "sketch11E"];
+const stepNames = ["vaVerified", "form12Entered", "form21Notice", "riReport", "tahsildarOrder"];
+const defectNames = ["civilSuit", "unregisteredWill", "inamUnregranted", "gomala", "bagairHukum", "tenancyBar", "unsurveyedPaiki", "needsConversion"];
+function Ticks({ rows }: { rows: { code: string; done: boolean; office: string }[] }) {
+  const { t } = useText();
+  return <ul className="ticks">{rows.map(row => <li key={row.code} className={row.done ? "yes" : "no"}><span aria-hidden="true">{row.done ? "✓" : "○"}</span>{t(row.code)}<small>{t(row.office)}</small></li>)}</ul>;
+}
+
+/** What the offices and a bank's advocate will ask for, and what would stop the file outright. */
+function Readiness({ data, write, busy, edit }: { data: View; write: (path: string, body: unknown) => Promise<unknown>; busy: boolean; edit: boolean }) {
+  const { t } = useText();
+  const all = [...data.checklist.papers, ...data.checklist.office];
+  const done = all.filter((row: { done: boolean }) => row.done).length;
+  return <Card title={t("filingTitle")} tone={data.exceptions.some((fault: { blocks: boolean }) => fault.blocks) || data.treeMismatch ? "bad" : undefined}
+    actions={<Badge tone={done === all.length ? "ok" : "warn"}>{done}/{all.length}</Badge>}>
+    {data.treeMismatch && <p className="blocked" role="alert">{t("FAMILY_TREE_MISMATCH")}</p>}
+    {data.exceptions.length > 0 && <div className="row">{data.exceptions.map((fault: { code: string; blocks: boolean }) => <Badge key={fault.code} tone={fault.blocks ? "bad" : "warn"}>{t(fault.code)}</Badge>)}</div>}
+    <div className="grid"><div><h3>{t("papersTitle")}</h3><Ticks rows={data.checklist.papers} /></div><div><h3>{t("officeTitle")}</h3><Ticks rows={data.checklist.office} /></div></div>
+    <p className="notice">{t("mutationNote")}</p>
+    {edit && <details><summary>{t("updateFiling")}</summary><Form busy={busy} submit="save" onSubmit={values => write("/filing", {
+      ...Object.fromEntries([...paperNames, ...stepNames, ...defectNames].map(name => [name, values[name] === "on"])),
+      ...(values.treeAttestationNo ? { treeAttestationNo: values.treeAttestationNo } : {}), ...(values.treeMembers ? { treeMembers: Number(values.treeMembers) } : {}),
+      ...(values.ecYears ? { ecYears: Number(values.ecYears) } : {}) })}>
+      <Field label="treeAttestationNo"><input name="treeAttestationNo" maxLength={40} defaultValue={data.filing.treeAttestationNo} /></Field>
+      <Field label="treeMembers"><input name="treeMembers" type="number" min={1} max={100} defaultValue={data.filing.treeMembers} /></Field>
+      <Field label="ecYears"><input name="ecYears" type="number" min={0} max={60} defaultValue={data.filing.ecYears} /></Field>
+      {([["papersTitle", paperNames], ["officeTitle", stepNames], ["defectsTitle", defectNames]] as const).map(([title, names]) =>
+        <fieldset key={title}><legend>{t(title)}</legend>{names.map(name => <Check key={name} name={name} label={name} defaultChecked={data.filing[name]} />)}</fieldset>)}
+    </Form></details>}
+  </Card>;
+}
+
+/** Who answered, and how sure the desk can be. */
+function Assurance({ heirs }: { heirs: { token: string; assurance: string }[] }) {
+  const { t } = useText();
+  return <Card title={t("assuranceTitle")}><p className="muted">{t("LIMIT_PHONE")}</p>
+    <div className="row">{heirs.map(heir => <Badge key={heir.token} tone={heir.assurance === "VISIT_TWO_STAFF" ? "ok" : heir.assurance === "PHONE_ONLY" ? "warn" : "bad"}>{heir.token}: {t(heir.assurance)}</Badge>)}</div></Card>;
+}
+
 export function LandTab({ kase }: { kase: Case }) {
   const { t } = useText();
   const { view, write } = useView(kase);
@@ -55,6 +94,8 @@ export function LandTab({ kase }: { kase: Case }) {
   const extent = (name: string, given?: { acres: number; guntas: number; annas: number }) => <fieldset><legend>{t(name)}</legend>
     {(["acres", "guntas", "annas"] as const).map(part => <Field key={part} label={part}><input name={name + "_" + part} type="number" min={0} max={part === "acres" ? 10000 : part === "guntas" ? 39 : 15} defaultValue={given?.[part] ?? 0} required /></Field>)}</fieldset>;
   return <div className="stack">
+    <Readiness data={data} write={write} busy={kase.busy} edit={edit} />
+    <Assurance heirs={data.heirs} />
     {rec && <Card title={t("plotMap")} actions={<Badge tone={rec.recommendedSurveyRoute === "NONE" ? "ok" : "warn"}>{t(rec.recommendedSurveyRoute === "NONE" ? "NONE_ROUTE" : rec.recommendedSurveyRoute)}</Badge>}>
       <Land className="night parcel3d" nodes={[]} center="" onSelect={() => undefined} parcel={(() => {
         const total = Math.max(rec.rtcAcres, rec.akarbandAcres, 0.001);
@@ -85,6 +126,8 @@ export function LandTab({ kase }: { kase: Case }) {
         {Object.keys(result.haircuts).length > 0 && <div className="row"><strong>{t("defects")}:</strong>{Object.entries(result.haircuts).map(([name, part]) => <Badge key={name} tone="bad">{t(name)} −{Math.round(Number(part) * 100)}%</Badge>)}</div>}
       </div>}
       {result && <><p><strong>{result.lenderVerdict}</strong></p><h3>{t("rails")}</h3><ul>{result.creditRailRecommendations.map((line: string) => <li key={line}>{line}</li>)}</ul></>}
+      <ul className="warns">{data.priceWarnings.map((code: string) => <li key={code}>{t(code)}</li>)}</ul>
+      {data.transferCost && <p>{t("transferCost")}: <strong>{rupees(data.transferCost.inr)}</strong> ({data.transferCost.percent}%)</p>}
       <p className="notice">{t("checkKaveri")}</p>
       {edit && <Form busy={kase.busy} submit="workOut" onSubmit={values => write("/price", { guidancePerAcreInr: Number(values.guidancePerAcreInr), guidanceSource: values.guidanceSource,
         localCompRatio: values.localCompRatio ? Number(values.localCompRatio) : null, nComps: Number(values.nComps ?? 0) })}>
@@ -289,8 +332,10 @@ function Sheet({ sealed, close }: { sealed: any; close: () => void }) {
     {payload.type === "POSTAL" && <><p lang="kn">{"ಕುಟುಂಬದ ಜಮೀನು ದಾಖಲೆಯ ವಿಚಾರಣೆ ನಿಮಗೆ ಸಂಬಂಧಿಸಿದೆ. ಇದು ಮಾಹಿತಿ ಮಾತ್ರ, ಕಾನೂನು ನೋಟಿಸ್ ಅಲ್ಲ. ಡೆಸ್ಕ್ ಸಂಪರ್ಕಿಸಿ. ಡಿಎಲ್‌ಎಸ್‌ಎಯಿಂದ ಉಚಿತ ಕಾನೂನು ನೆರವು ಲಭ್ಯ."}</p>
       <p lang="en">A family land record inquiry concerns you. This is information only, not a legal notice. Please contact the desk. Free legal aid is available from DLSA.</p><p>{t("receiptNo")}: ____________________</p></>}
     {payload.type !== "POSTAL" && <>
-      <h2>{t("heirRows")}</h2><table><tbody>{payload.heirs.map((heir: any) => <tr key={heir.token}><td>{heir.token}</td><td>{t(heir.status)}</td></tr>)}</tbody></table>
+      <h2>{t("heirRows")}</h2><table><tbody>{payload.heirs.map((heir: any) => <tr key={heir.token}><td>{heir.token}</td><td>{t(heir.status)}</td><td>{heir.assurance && t(heir.assurance)}</td></tr>)}</tbody></table>
       {payload.reasons.length > 0 && <><h2>{t("openReasons")}</h2><ul>{payload.reasons.map((reason: string) => <li key={reason}>{explain(reason)}</li>)}</ul></>}
+      {payload.exceptions?.length > 0 && <><h2>{t("defectsTitle")}</h2><ul>{payload.exceptions.map((fault: any) => <li key={fault.code}>{t(fault.code)}</li>)}</ul></>}
+      {payload.checklist && <><h2>{t("filingTitle")}</h2><Ticks rows={[...payload.checklist.papers, ...payload.checklist.office]} /></>}
       {payload.documents?.length > 0 && <><h2>{t("differences")}</h2><ul>{payload.documents.flatMap((doc: any) => doc.discrepancyFlags.map((flag: any) => <li key={doc.id + flag.code}>{t(doc.docType)}: {lang === "en" ? flag.summaryEn : flag.summaryKn}</li>))}</ul></>}
       {payload.land && <><h2>{t("reconcile")}</h2><p>{t("legalGrossAcres")}: {payload.land.legalGrossAcres} · {t("effectiveProductiveAcres")}: {payload.land.effectiveProductiveAcres} · {t("extentMismatch")}: {(payload.land.extentMismatchPct * 100).toFixed(1)}%</p></>}
       {payload.price && <><h2>{t("readinessPrice")}</h2>{payload.price.hardBlock ? <p><strong>{t("hardBlocked")}</strong></p> : <>
@@ -304,7 +349,8 @@ function Sheet({ sealed, close }: { sealed: any; close: () => void }) {
     <h2>{t("bsaTitle")}</h2>
     {[certificate.partA, certificate.partB].map(part => <table key={part.heading} className="cert"><caption>{part.heading}</caption><tbody>
       <tr><th>{t("sealHash")}</th><td><code>{part.hash}</code></td></tr><tr><th>{t("timeIst")}</th><td>{part.sealedAtIST}</td></tr><tr><th>{t("sourceDevice")}</th><td>{part.source}</td></tr>
-      <tr><th>{t("place")}</th><td /></tr><tr><th>{t("signature")}</th><td /></tr></tbody></table>)}
+      <tr><th>{t("deviceId")}</th><td /></tr><tr><th>{t("place")}</th><td /></tr><tr><th>{t("signature")}</th><td /></tr></tbody></table>)}
+    <ul>{payload.limits?.map((code: string) => <li key={code}>{t(code)}</li>)}</ul>
     <p><strong>{payload.disclaimer}</strong></p>
   </div>, document.body);
 }
@@ -318,7 +364,7 @@ export function DossiersTab({ kase }: { kase: Case }) {
   const [named, setNamed] = useState<string[]>([]);
   if (!view.data) return <State loading={view.loading} error={view.error} />;
   return <div className="stack">
-    <Card title={t("dossierTitle")}><div className="row">{(["VAO_POUTHI", "BANK_COLLATERAL", "DLSA_APPEAL", "POSTAL"] as const).map(type =>
+    <Card title={t("dossierTitle")}><div className="row">{(["VAO_POUTHI", "BANK_COLLATERAL", "ADVOCATE_EXCEPTION", "DLSA_APPEAL", "POSTAL"] as const).map(type =>
       <Button key={type} kind={type === "POSTAL" ? "quiet" : undefined} disabled={busy || is("ADMIN", "DLSA_PARTNER")} onClick={async () => {
         const made = await save<{ sealed: unknown }>(kase.base + "/dossiers/" + type.toLowerCase().replaceAll("_", "-"), {});
         if (made) { setSheet(made.sealed); celebrate(innerWidth / 2, innerHeight / 3, 30); }

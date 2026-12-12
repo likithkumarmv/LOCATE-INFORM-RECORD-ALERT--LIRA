@@ -33,7 +33,7 @@ export function reconcile(input: SpatialInput) {
 
 export interface PriceInput extends Pick<SpatialInput, "rtcGross" | "akarbandGross" | "kharabAGuntas" | "kharabBGuntas" | "hissaDemarcated"> {
   landClass: LandClass; guidancePerAcreInr: number; localCompRatio: number | null; nComps: number; irrigation: Irrigation; roadAccess: RoadAccess;
-  heirsStatus: HeirConsensus; ptclFlag: boolean; existingEncumbranceInr: number; col12CultivatorMismatch: boolean; eswathuForm11B?: boolean;
+  heirsStatus: HeirConsensus; ptclFlag: boolean; existingEncumbranceInr: number; col12CultivatorMismatch: boolean; eswathuForm11B?: boolean; titleDefect?: boolean;
 }
 const irrigationFactor: Record<Irrigation, number> = { CANAL_PERENNIAL: 1.12, BOREWELL: 1.07, TANK: 1.03, RAINFED: 0.95 };
 const roadFactor: Record<RoadAccess, number> = { NH: 1.25, SH: 1.15, VILLAGE_TAR: 1.00, CART_TRACK: 0.90, LANDLOCKED: 0.72 };
@@ -51,8 +51,8 @@ export function priceReadiness(input: PriceInput) {
     : ratio !== null && input.nComps >= 1 ? floor * (1 + 0.5 * (Math.min(ratio, 1.4) - 1)) * irr * road
     : floor * irr * road;
   const base = { rtcAcres: round3(rtc), akarbandAcres: round3(akar), effectiveAcres: round3(effective), guidanceFloorInr: Math.round(floor) };
-  if (input.heirsStatus === "DISPUTED") return {
-    ...base, hardBlock: true, blockReason: "Active heir dispute or hold: price and collateral output BLOCKED per LiRA safety rule.",
+  if (input.heirsStatus === "DISPUTED" || input.titleDefect) return {
+    ...base, hardBlock: true, blockReason: input.titleDefect ? "A title defect is recorded: price and lending figures are blocked." : "Active heir dispute or hold: price and collateral output BLOCKED per LiRA safety rule.",
     haircuts: {} as Record<string, number>, totalHaircutPct: 0, distressLowInr: null, realizableMidInr: null, adjustedHighInr: null,
     netRealizableEquityInr: null, bankableLtv: 0, safeLoanCeilingInr: 0, confidenceScore: 70, confidenceBand: "MEDIUM" as const,
     lenderVerdict: "NOT COLLATERAL-READY (Fix mutation/heir consent first)",

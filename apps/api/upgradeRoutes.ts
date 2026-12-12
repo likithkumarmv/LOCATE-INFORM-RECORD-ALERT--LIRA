@@ -3,6 +3,7 @@ import { Type as T, type TSchema } from "@sinclair/typebox";
 import * as s from "../../packages/contracts/schema.js";
 import { block, LiRAError } from "../../packages/contracts/errors.js";
 import { docTypes } from "../../packages/domain/v2/documents.js";
+import { defects, officeSteps, papers, type Filing } from "../../packages/domain/v2/filing.js";
 import { packTypes, type Upgrades } from "./upgrades.js";
 import type { Config } from "./config.js";
 import type { Outreach } from "./outreach.js";
@@ -31,6 +32,8 @@ export const upgradeBodies = {
     dishaankGpsPin: s.optional(closed({ lat: T.Number({ minimum: -90, maximum: 90 }), lng: T.Number({ minimum: -180, maximum: 180 }), accuracyMeters: T.Number({ minimum: 0, maximum: 100_000 }) })),
     parcel: s.optional(closed(parcel)) }),
   price: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }), guidanceSource: text(160), localCompRatio: T.Union([T.Number({ minimum: 0.1, maximum: 10 }), T.Null()]), nComps: count(500) }),
+  filing: closed({ ...Object.fromEntries([...papers, ...officeSteps, ...defects].map(name => [name, s.optional(T.Boolean())])),
+    treeAttestationNo: s.optional(text(40)), treeMembers: s.optional(T.Integer({ minimum: 1, maximum: 100 })), ecYears: s.optional(count(60)) }),
   ocr: closed(image),
   document: closed({ docType: choice(docTypes), sha256: s.sha, aadhaarMaskingConfirmed: T.Literal(true), ocrProvider: choice(["GEMINI_VISION_FREE", "MOCK_PRACTICE", "TYPED_BY_STAFF"] as const),
     fields: closed({ membersOnDocument: s.optional(count(60)), unlistedMembers: s.optional(count(60)), kharabBGuntas: s.optional(count(400_000)), col10: s.optional(choice(["NONE", "PTCL_GRANT", "DARKHAST"] as const)),
@@ -55,6 +58,7 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
   route({ method: "GET", path: kase + "/upgrades", summary: "Land, documents, price, legal gates and holds", response: any }, async ({ scope }) => upgrades.view(scope));
   post(kase + "/land-profile", "Record land registry facts and legal cautions", b.profile, async ({ scope, write, body }) => upgrades.profile(scope, write, body));
   post(kase + "/spatial", "Record RTC and Akarband extents and check the watchlist", b.spatial, async ({ scope, write, body }) => upgrades.spatial(scope, write, body));
+  post(kase + "/filing", "Record the papers, office steps and title defects seen", b.filing, async ({ scope, write, body }) => upgrades.filing(scope, write, body as Filing));
   post(kase + "/price", "Record the guidance value and local sales used for price readiness", b.price, async ({ scope, write, body }) => upgrades.price(scope, write, body));
   route({ method: "POST", path: kase + "/documents/ocr", summary: "Read the text of a masked record image; nothing is stored", body: b.ocr, response: any, large: true },
     async ({ scope, body }) => upgrades.ocr(scope, body));
