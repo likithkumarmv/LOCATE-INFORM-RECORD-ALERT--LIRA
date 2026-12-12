@@ -118,6 +118,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
       <nav aria-label={t("appName")}>{[1, 2, 3].map(index => <button key={index} type="button" aria-current={chapter === index ? "step" : undefined} onClick={() => go(index)}>{t(names[index]!)}</button>)}
         <button type="button" onClick={() => setTrying(true)}>{t("tryCall")}</button></nav>
       <span className="grow" />
+      <a href="#/public/myland">{t("pubMyland")}</a>
       <a href="#/public">{t("publicPages")}</a>
       {language}
       <button type="button" className="btn" onClick={() => setGate(true)}>{t("staffSignIn")}</button>
@@ -131,6 +132,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
         <button type="button" className="btn btn-quiet" onClick={() => go(1)}>{t("howWorks")}</button>
       </div>
       {/* Narrow screens have no top menu, so the same choice sits here as a plain link. */}
+      <a className="trylink" href="#/public/myland"><Icon name="family" />{t("pubMyland")}</a>
       <button type="button" className="trylink" onClick={() => setTrying(true)}><Icon name="phone" />{t("tryCall")}</button>
     </section>
     {[1, 2, 3].map(index => <section key={index} {...section(index)}>

@@ -25,8 +25,10 @@ const actionState = enumeration(["QUEUED", "ACKED_SANDBOX", "UNKNOWN_RESULT", "F
 
 export const empty = obj({});
 export const caseInput = obj({ goal, locale, locality: id, purpose, consentVersion: code, lenderCode: optional(code),
-  loanAmountPaise: optional(T.String({ pattern: "^[1-9][0-9]{0,15}$" })), loanPurpose: optional(enumeration(["AGRICULTURE", "OTHER"])) });
-export const casePatch = T.Object({ ...T.Partial(caseInput).properties, refreshPack: optional(T.Boolean()) }, { minProperties: 1, additionalProperties: false });
+  loanAmountPaise: optional(T.String({ pattern: "^[1-9][0-9]{0,15}$" })), loanPurpose: optional(enumeration(["AGRICULTURE", "OTHER"])),
+  parcel: optional(obj({ district: str(60), taluk: str(60), hobli: str(60), village: str(60), surveyNumber: str(20), hissaNumber: str(20) })) });
+// The land a case is about is fixed when it is opened.
+export const casePatch = T.Object({ ...T.Partial(T.Omit(caseInput, ["parcel"])).properties, refreshPack: optional(T.Boolean()) }, { minProperties: 1, additionalProperties: false });
 export const sourceInput = obj({ kind: sourceKind, issuer: str(120), reference: str(100), issuedOn: date, dateText: str(120), version: code });
 export const manualSource = obj({ ...sourceInput.properties, pages: T.Integer({ minimum: 1, maximum: 15 }), attested: T.Literal(true) });
 export const pointer = obj({ sourceId: id, pageIndex: T.Integer({ minimum: 0, maximum: 14 }), field: optional(code),

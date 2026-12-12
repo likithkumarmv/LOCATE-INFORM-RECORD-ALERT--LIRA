@@ -47,6 +47,7 @@ import { Effects } from "./effects.js";
 import { Ops } from "./ops.js";
 import { Workers } from "./workers.js";
 import { Upgrades } from "./upgrades.js";
+import { MyLand } from "./myland.js";
 import { registerUpgradeRoutes } from "./upgradeRoutes.js";
 
 const org = "/v1/orgs/:orgId";
@@ -428,6 +429,8 @@ export async function buildApp(deps: Dependencies) {
   // v2 M1: family graph and the over-inclusive contact list (never shares).
   route({ method: "POST", path: kase + "/family/intake", summary: "Record the reported family graph as display tokens", body: h.familyIntake,
     response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => heirs.intake(scope, write, body));
+  route({ method: "POST", path: kase + "/family/add", summary: "Add a person left out of the family list", body: h.addPersonInput,
+    response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => heirs.addPerson(scope, write, body));
   route({ method: "POST", path: kase + "/family/answers", summary: "Record answers to open succession questions", body: h.familyAnswers,
     response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) => heirs.answers(scope, write, body));
   route({ method: "POST", path: kase + "/rules/run", summary: "Recompute who must be contacted, open questions and routing", body: s.empty,
@@ -470,6 +473,9 @@ export async function buildApp(deps: Dependencies) {
   // v2 M4: statements, read-back and the transparency log.
   route({ method: "POST", path: kase + "/statements/in-person", summary: "Record an in-person readback statement", body: h.inPersonInput,
     response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => statements.inPerson(scope, write, body));
+  route({ method: "POST", path: kase + "/persons/:personId/withdraw-objection", summary: "Central reviewer records that an objection was withdrawn or decided",
+    body: s.obj({ reference: T.String({ minLength: 6, maxLength: 200 }) }), response: s.mutation, mutate: true, match: true },
+  async ({ scope, write, params, body }) => statements.withdrawObjection(scope, write, params.personId!, body.reference));
   route({ method: "POST", path: kase + "/statements/:statementId/confirm-visit", summary: "A second staff member confirms an in-person statement", body: s.empty,
     response: s.mutation, mutate: true, match: true }, async ({ scope, write, params }) => statements.confirmVisit(scope, write, params.statementId!));
   route({ method: "POST", path: kase + "/statements/:statementId/spoken-review", summary: "Human review of spoken answers", body: h.spokenReviewInput,
@@ -597,7 +603,7 @@ export async function buildApp(deps: Dependencies) {
   route({ method: "POST", path: kase + "/retention/restore", summary: "Restore approved metadata to existing closed case", mutate: true, match: true,
     body: s.obj({ capsule: T.String({ minLength: 40, maxLength: 3000, pattern: "^[A-Za-z0-9_-]+$" }) }), response: s.mutation },
   async ({ scope, write, body }) => ops.restore(scope, write, scope.id, body.capsule));
-  registerUpgradeRoutes(route, upgrades, config, limit, outreach, ai);
+  registerUpgradeRoutes(route, upgrades, config, limit, outreach, ai, new MyLand(core, files, statements, keys, telephony));
   await app.ready();
   return app;
 }

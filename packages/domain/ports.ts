@@ -37,6 +37,8 @@ export interface TelephonyPort {
   startCall(input: { attemptToken: string; to: string; scriptVersion: string; language?: string }): Promise<{ providerRef: string }>;
   sendSms(input: { templateId: string; vars: Record<string, string>; to: string; attemptToken: string }): Promise<{ providerRef: string }>;
   verifyWebhook(headers: Record<string, string | string[] | undefined>): boolean;
+  /** Rings a number and reads a sign-in code. Only a real phone provider has it. */
+  speakCode?(to: string, code: string): Promise<void>;
 }
 /** Cloud Tasks stand-in: deliver `task` to the internal task route at or after `at`. */
 export interface TaskQueue {

@@ -1,3 +1,4 @@
+import { parcelKey } from "../../packages/domain/v2/seal.js";
 import { maskAadhaar } from "../../packages/evidence/redact.js";
 import { realData } from "./config.js";
 import { fixtureSource } from "../../fixtures/corpus.js";
@@ -30,9 +31,20 @@ export class Cases {
 
   async create(identity: Identity, request: WriteInput, input: CaseInput) {
     if (this.core.config.mode === "HOSTED_FIXTURE" && !["ka-demo", "ka-closed"].includes(input.locality)) throw block("UNKNOWN_FIXTURE_LOCALITY");
+    // Outside practice mode every case names its land, or a second case could quietly replace a disputed one.
+    if (!input.parcel && this.core.config.mode !== "EMULATOR") throw block("PARCEL_REQUIRED");
     return this.core.write(identity, request, { roles: ["OPERATOR"] }, async ctx => {
       const pack = await this.core.pack(ctx.tx, ctx.org, input.locality, ctx.now);
       const id = this.core.ids();
+      const parcelPath = input.parcel ? orgPath(ctx.org) + "/parcels/" + parcelKey(input.parcel) : undefined;
+      const earlier = parcelPath ? (await ctx.tx.get<{ caseIds: string[] }>(parcelPath))?.caseIds ?? [] : [];
+      for (const other of earlier) {
+        const row = await ctx.tx.get<CaseRecord>(casePath(ctx.org, other));
+        if (!row) continue;
+        if (row.material.input.goal === input.goal && !["CLOSED", "WITHDRAWN"].includes(row.stage)) throw conflict("PARCEL_HAS_OPEN_CASE");
+        if (await this.objected(ctx.tx, ctx.org, other)) throw conflict("PARCEL_HAS_OBJECTION");
+      }
+      if (parcelPath) ctx.tx.put(parcelPath, { id: parcelPath.split("/").at(-1), caseIds: [...earlier, id].slice(-50) });
       const row: CaseRecord = {
         id, assigned: [identity.uid], version: 1, revision: 1, stage: "DRAFT",
         material: { input, packVersion: pack?.version ?? null, sources: [], facts: [], comparables: [], valuationId: null },
@@ -42,6 +54,12 @@ export class Cases {
       this.core.audit({ ...ctx, id }, "CASE_CREATED");
       return receipt(row);
     });
+  }
+
+  private async objected(reader: Reader, org: string, caseId: string) {
+    const people = await reader.list<Person>(casePath(org, caseId) + "/persons", { limit: 41 });
+    const freezes = await reader.list<{ liftedAt?: string }>(casePath(org, caseId) + "/freezes", { limit: 100 });
+    return people.some(person => person.contactStatus === "OBJECTION_PENDING" || person.contactStatus === "HEARD_DISPUTED") || freezes.some(freeze => !freeze.liftedAt);
   }
 
   async get(scope: Scope) {
@@ -87,6 +105,7 @@ export class Cases {
     const member = await this.core.member(this.core.store, scope, ["OPERATOR", "ADMIN"]);
     return this.core.write(scope, request, { roles: [member.role], case: scope.id, assigned: member.role !== "ADMIN", open: true, match: true }, async ctx => {
       const row = ctx.record!;
+      if (await this.objected(ctx.tx, ctx.org, scope.id)) throw block("OBJECTION_STANDS");
       const pack = await this.core.pack(ctx.tx, ctx.org, row.material.input.locality, ctx.now);
       const next = this.core.revise(ctx, { ...row, closedAt: ctx.now, assigned: action === "WITHDRAWN" ? [] : row.assigned },
         { ...row.material, valuationId: null }, pack, action);

@@ -45,6 +45,7 @@ export interface Member { uid: string; role: Role; active: boolean }
 export interface CaseInput {
   goal: Goal; locale: Locale; locality: string; purpose: Purpose; consentVersion: string; lenderCode?: string;
   loanAmountPaise?: string; loanPurpose?: "AGRICULTURE" | "OTHER";
+  parcel?: { district: string; taluk: string; hobli: string; village: string; surveyNumber: string; hissaNumber: string };
 }
 export interface Material {
   input: CaseInput; packVersion: string | null; sources: Source[]; facts: Fact[];
@@ -151,7 +152,7 @@ export interface Person {
   flags: PersonFlag[];
   siblingList?: { labels: string[]; recordedAt: string; recordedBy: string };
   /** Spoken-consent time, and a silent duress signal that only central and safety staff may learn of. */
-  dpdpConsentAt?: string; duressAt?: string;
+  dpdpConsentAt?: string; duressAt?: string; objectionWithdrawnAt?: string;
   ownPhone: boolean; elderly: boolean;
   ladder?: { startedAt: string; alternateRequestedAt?: string; handedOffAt?: string; spentPaise: number };
   version: number;
@@ -209,7 +210,7 @@ export type AnswerValue = typeof answerValues[number];
 export interface StatementAnswer { itemCode: string; mode: "DTMF" | "SPOKEN" | "IN_PERSON"; value: AnswerValue; spokenReview?: { reviewer: string; at: string } }
 export interface Statement {
   id: string; personId: string; caseId: string; version: number; prevLeafHash?: string;
-  channel: "CALL" | "CALLBACK" | "IN_PERSON";
+  channel: "CALL" | "CALLBACK" | "IN_PERSON" | "SELF_SERVICE";
   contactRef: string;              // the call attempt or visit this statement came from (V5 needs a different one)
   itemsRead: { code: string; textSha256: string; audioPromptId?: string }[];
   answers: StatementAnswer[];

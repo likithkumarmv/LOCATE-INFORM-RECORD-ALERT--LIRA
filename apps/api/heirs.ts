@@ -78,6 +78,35 @@ export class Heirs {
     });
   }
 
+  /**
+   * Someone left out of the first list. Adding can only widen who must be told, so one person may do it; the old contact
+   * list is thrown away, which keeps the file from reading as complete until the rules run again with the newcomer.
+   */
+  async addPerson(scope: Scope, request: WriteInput, input: { kin: Person["relationToDeceased"]["kin"]; sex: Person["sexReported"]; alive: Person["alive"]["state"]; language: Person["language"];
+    through?: string; minor: boolean; elderly: boolean; ownPhone: boolean }) {
+    return this.core.write(scope, request, { roles: ["OPERATOR", "CENTRAL_REVIEWER"], match: true, open: true, case: scope.id }, async ctx => {
+      if (!await ctx.tx.get(familyPath(ctx.org, scope.id))) throw block("FAMILY_REQUIRED");
+      const people = await this.persons(ctx.tx, ctx.org, scope.id);
+      if (people.length >= 40) throw block("FAMILY_GRAPH_INVALID");
+      const via = input.through ? people.find(row => row.displayToken === input.through) : undefined;
+      if (input.through && !via) throw block("FAMILY_GRAPH_INVALID");
+      const token = "H" + (Math.max(0, ...people.map(row => Number(row.displayToken.slice(1)))) + 1);
+      const person: Person = {
+        id: this.core.ids(), displayToken: token,
+        relationToDeceased: { kin: input.kin, ...(via ? { via: via.id } : {}), label: input.kin.toLowerCase(), claim: "REPORTED_CLAIM", evidence: [] },
+        sexReported: input.sex, alive: { state: input.alive }, minor: input.minor, guardianConflict: false, isApplicant: false, protected: false, language: input.language,
+        channelPlan: input.elderly || !input.ownPhone ? "IN_PERSON_DAY0" : "LIVE_CALL_FIRST",
+        contactStatus: "NOT_STARTED", identityTier: "NONE", dnc: false, flags: [], ownPhone: input.ownPhone, elderly: input.elderly, version: 1,
+      };
+      const branch = branchOf(person, [...people, person]);
+      ctx.tx.create(personsPath(ctx.org, scope.id) + "/" + person.id, branch ? { ...person, branchOf: branch } : person);
+      ctx.tx.remove(rulesPath(ctx.org, scope.id));
+      const next = this.touch(ctx, "HEIR_DISCOVERY");
+      this.core.audit(ctx, "PERSON_ADDED", person.id);
+      return { id: person.id, status: "PERSON_ADDED", version: next.version };
+    });
+  }
+
   async answers(scope: Scope, request: WriteInput, input: FamilyAnswers) {
     return this.core.write(scope, request, { ...operatorWrite, case: scope.id }, async ctx => {
       const family = await ctx.tx.get<StoredFamily>(familyPath(ctx.org, scope.id));

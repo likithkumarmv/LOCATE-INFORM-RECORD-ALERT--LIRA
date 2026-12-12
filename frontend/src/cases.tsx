@@ -49,13 +49,15 @@ function Intake({ close }: { close: () => void }) {
     <div className="card-head"><h2>{t("newCase")}</h2><Button kind="quiet" onClick={close}>{t("cancel")}</Button></div>
     <Form busy={busy} submit="createCase" onSubmit={async values => {
       const made = await save<Mutation>(org() + "/cases", { goal, locale: values.locale ?? lang, locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "demo-v1",
+        parcel: Object.fromEntries(["district", "taluk", "hobli", "village", "surveyNumber", "hissaNumber"].map(name => [name, values["parcel_" + name]])),
         ...(goal === "borrow" ? { lenderCode: "DEMO-COOP", loanPurpose: purpose, ...(Number(amount) > 0 ? { loanAmountPaise: String(Math.round(Number(amount) * 100)) } : {}) } : {}) });
       if (made) go("/case/" + made.id + "/" + (goal === "inherit" ? "family" : "overview"));
       return made;
     }}>
       <Field label="intakeGoal"><Select options={["inherit", "sell", "borrow"]} value={goal} onChange={setGoal} /></Field>
+      {["district", "taluk", "hobli", "village", "surveyNumber", "hissaNumber"].map(name => <Field key={name} label={name}><input name={"parcel_" + name} maxLength={name.endsWith("Number") ? 20 : 60} required /></Field>)}
       <Field label="applicantLanguage"><Select name="locale" options={["kn", "en"]} /></Field>
-      <Field label="village"><select name="locality"><option value="ka-demo">{t("pilotVillage")}</option></select></Field>
+      <Field label="pilotArea"><select name="locality"><option value="ka-demo">{t("pilotVillage")}</option></select></Field>
       {goal === "borrow" && <>
         <Field label="loanAmount"><input inputMode="numeric" value={amount} onChange={event => setAmount(event.target.value.replace(/\D/g, ""))} required /></Field>
         <Field label="loanPurpose"><Select options={["AGRICULTURE", "OTHER"]} value={purpose} onChange={setPurpose} /></Field>

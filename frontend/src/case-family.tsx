@@ -88,6 +88,20 @@ function Answers({ kase }: { kase: Case }) {
   </Form></Card>;
 }
 
+/** Someone who was left out. They join the list, and the contact list has to be worked out again. */
+function AddPerson({ kase }: { kase: Case }) {
+  const { t } = useText();
+  return <Card title={t("addMissing")}><p className="muted">{t("addMissingHint")}</p>
+    <Form busy={kase.busy} submit="add" onSubmit={values => kase.write("/family/add", { kin: values.kin, sex: values.sex, alive: values.alive, language: values.language,
+      ...(values.through ? { through: values.through } : {}), minor: "minor" in values, elderly: "elderly" in values, ownPhone: "ownPhone" in values })}>
+      <Field label="relation"><Select name="kin" options={kins} /></Field><Field label="sex"><Select name="sex" options={sexes} /></Field>
+      <Field label="alive"><Select name="alive" options={aliveStates} /></Field><Field label="language"><Select name="language" options={["kn", "en", "ta", "te", "mr", "ur", "tcy", "kok", "lmn", "OTHER"]} /></Field>
+      <Field label="through"><Select name="through" options={kase.people.map(person => person.displayToken)} blank label={value => value} /></Field>
+      <Check name="minor" label="minor" /><Check name="elderly" label="elderly" /><Check name="ownPhone" label="ownPhone" defaultChecked />
+    </Form>
+  </Card>;
+}
+
 export function FamilyTab({ kase }: { kase: Case }) {
   const { t, explain } = useText();
   const { people, rules, tokens, write, busy } = kase;
@@ -118,6 +132,7 @@ export function FamilyTab({ kase }: { kase: Case }) {
         })}</Card>}
       </div>
     </div>
+    {decides && <AddPerson kase={kase} />}
     {operator && <Answers kase={kase} />}
     {(operator || session!.role === "REVIEWER") && <div className="grid">
       <Card title={t("siblingTitle")}><p className="muted">{t("siblingHint")}</p>

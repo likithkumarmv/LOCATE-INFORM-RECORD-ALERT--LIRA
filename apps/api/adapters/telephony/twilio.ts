@@ -39,6 +39,19 @@ export class TwilioTelephony extends FakeTelephony {
     return { providerRef: executionId || status };
   }
 
+  /** The code is read twice, digit by digit, from instructions sent with the call, so no public address is needed. */
+  async speakCode(to: string, code: string) {
+    const { accountSid, authToken, from, allowed } = this.settings;
+    if (!allowed.includes(to)) return;
+    const digits = [...code].join(", ");
+    const speech = "<Response><Say voice=\"Google.kn-IN-Standard-A\" language=\"kn-IN\">ಲಿರಾ. ನಿಮ್ಮ ಸಂಕೇತ: " + digits + ". " + digits + "</Say><Say voice=\"Google.en-IN-Standard-A\" language=\"en-IN\">LiRA. Your code is " + digits + ". Again, " + digits + ". Do not share it.</Say></Response>";
+    const response = await this.request("https://api.twilio.com/2010-04-01/Accounts/" + accountSid + "/Calls.json", {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: { authorization: "Basic " + Buffer.from(accountSid + ":" + authToken).toString("base64") },
+      body: new URLSearchParams({ To: to, From: from, Twiml: speech }) });
+    if (!response.ok) throw new Error("Twilio refused the code call");
+  }
+
   private clipId(language: CallLanguage, text: string) { return createHash("sha256").update(language + "|" + text).digest("hex").slice(0, 32); }
 
   /** A clip that cannot be made is left out; the call then uses Twilio's own voices. */

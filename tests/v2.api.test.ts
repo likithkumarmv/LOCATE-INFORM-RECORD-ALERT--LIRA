@@ -45,7 +45,9 @@ async function setup(override = config, store = new MemoryStore(), extra: { prin
       return uid;
     } } });
   const made = await app.inject({ method: "POST", url: endpoint + "/cases", headers: headers(),
-    payload: { goal: "inherit", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "test-v1" } });
+    payload: { goal: "inherit", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "test-v1",
+      // Real desks must name the land; practice mode may leave it out.
+      ...(override.mode === "EMULATOR" ? {} : { parcel: { district: "Mandya", taluk: "Mandya", hobli: "Kasaba", village: "Demo", surveyNumber: "7", hissaNumber: "1" } }) } });
   assert.equal(made.statusCode, 201, made.body);
   /** Delivers due tasks in time order, letting the mock phone answer each call, until `until`. */
   const drain = async (until: string, phone?: MockPhone) => {

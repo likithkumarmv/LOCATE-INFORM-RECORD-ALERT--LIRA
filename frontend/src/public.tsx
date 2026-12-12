@@ -3,6 +3,7 @@ import { org } from "./api";
 import { session } from "./api";
 import { Brand, Icon } from "./art";
 import { VerifyPage, WatchPage } from "./upgrade";
+import { MyLandPage } from "./myland";
 import { Badge, Card, Empty, Field, Form, Select, State, day, useLoad, useText } from "./ui";
 
 interface Place { name: string; walkIn: string; hours: string }
@@ -10,7 +11,7 @@ interface Place { name: string; walkIn: string; hours: string }
 /** No sign-in (frontend requirements section 7). Nothing here asks who the reader is. */
 export function Public({ page, language }: { page: string; language: ReactNode }) {
   const { t } = useText();
-  const pages = ["help", "watch", "verify", "index", "check", "log", "law", "privacy"];
+  const pages = ["myland", "help", "watch", "verify", "index", "check", "log", "law", "privacy"];
   const label = (name: string) => t("pub" + name[0]!.toUpperCase() + name.slice(1));
   return <div className="main">
     <header className="top" style={{ justifyContent: "space-between" }}>
@@ -19,7 +20,7 @@ export function Public({ page, language }: { page: string; language: ReactNode }
     </header>
     <main className="content" id="content">
       <nav className="pills tabs">{pages.map(name => <a key={name} href={"#/public/" + name} aria-current={page === name ? "page" : undefined}>{label(name)}</a>)}</nav>
-      {page === "watch" ? <WatchPage /> : page === "verify" ? <VerifyPage /> : page === "index" ? <Index /> : page === "check" ? <CheckMessage /> : page === "log" ? <Log /> : page === "law" ? <Law /> : page === "privacy" ? <Privacy /> : <Help />}
+      {page === "myland" ? <MyLandPage /> : page === "watch" ? <WatchPage /> : page === "verify" ? <VerifyPage /> : page === "index" ? <Index /> : page === "check" ? <CheckMessage /> : page === "log" ? <Log /> : page === "law" ? <Law /> : page === "privacy" ? <Privacy /> : <Help />}
     </main>
     <footer className="foot">{t("footer")}</footer>
   </div>;

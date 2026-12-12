@@ -100,10 +100,13 @@ export class Statements {
       if (!person) throw hidden();
       const identityTier = tierFor({ channel: "IN_PERSON", ownPhone: person.ownPhone, heirCodeOk: input.heirCodeOk, referee: input.referee });
       // Each submission is its own contact; a repeat on the same day still cannot confirm V5 (day rule in judge).
+      const objecting = await this.objectionOpen(ctx.tx, ctx.org, scope.id, person);
       const { statement, outcome } = await this.record(ctx.tx, { org: ctx.org, caseId: scope.id, person, channel: "IN_PERSON", contactRef: "visit-" + this.core.ids(),
         answers: input.answers.map(answer => ({ ...answer, mode: "IN_PERSON" as const })), identityTier, now: ctx.now });
       // "All is fine" is the answer worth faking, so it needs proof of who spoke and a second staff member.
       // A dispute only ever holds the file back, so it counts at once.
+      // Desk staff cannot talk an objection away: only the heir by phone, or a central reviewer with a reference, can end it.
+      if (objecting && !["HEARD_DISPUTED", "OBJECTION_PENDING"].includes(outcome.contactStatus)) throw block("OBJECTION_STANDS");
       const clean = outcome.contactStatus === "HEARD_CONFIRMED";
       if (clean && !input.heirCodeOk && !(input.referee && input.refereeName?.trim())) throw block("IDENTITY_PROOF_REQUIRED");
       if (clean) {
@@ -117,6 +120,25 @@ export class Statements {
       }
       this.core.audit(ctx, "IN_PERSON_STATEMENT_RECORDED", statement.id);
       return { id: statement.id, status: clean ? "AWAITING_SECOND_PERSON" : statement.status, version: await this.bump(ctx.tx, ctx.org, scope.id, ctx.now) };
+    });
+  }
+
+  private async objectionOpen(reader: Transaction, org: string, caseId: string, person: Person) {
+    const history = await reader.list<Statement>(statementsPath(org, caseId), { filters: [["personId", "==", person.id]], limit: 100 });
+    return history.some(row => row.createdAt > (person.objectionWithdrawnAt ?? "") && row.answers.some(answer => ["MISSING_PERSON", "WRONG", "DISPUTE"].includes(answer.value)));
+  }
+
+  async withdrawObjection(scope: Scope, request: WriteInput, personId: string, reference: string) {
+    return this.core.write(scope, request, { roles: ["CENTRAL_REVIEWER"], match: true, open: true, case: scope.id }, async ctx => {
+      const person = await ctx.tx.get<Person>(personPath(ctx.org, scope.id, personId));
+      if (!person) throw hidden();
+      if (!await this.objectionOpen(ctx.tx, ctx.org, scope.id, person)) throw block("NO_OBJECTION_OPEN");
+      const id = this.core.ids();
+      ctx.tx.create(casePath(ctx.org, scope.id) + "/objectionWithdrawals/" + id, { id, personId, reference, by: ctx.member.uid, at: ctx.now });
+      // Withdrawn is not the same as agreed: a fresh confirmation is still needed.
+      ctx.tx.put(personPath(ctx.org, scope.id, personId), { ...person, objectionWithdrawnAt: ctx.now, contactStatus: "HEARD_NOT_CONFIRMED", version: person.version + 1 });
+      this.core.audit(ctx, "OBJECTION_WITHDRAWN", personId);
+      return { id, status: "OBJECTION_WITHDRAWN", version: await this.bump(ctx.tx, ctx.org, scope.id, ctx.now) };
     });
   }
 

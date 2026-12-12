@@ -9,6 +9,9 @@ export const token = T.String({ pattern: "^H[1-9][0-9]{0,2}$" });
 const kin = enumeration(kins), sex = enumeration(sexes), alive = enumeration(aliveStates);
 const unknownable = <const Z extends readonly string[]>(values: Z) => optional(enumeration(values));
 
+export const addPersonInput = obj({ kin: enumeration(["CHILD", "SPOUSE", "PARENT", "SIBLING"]), sex: enumeration(["F", "M", "OTHER", "UNKNOWN"]),
+  alive: enumeration(["ALIVE", "REPORTED_DECEASED", "DEATH_VERIFIED", "UNKNOWN"]), language: enumeration(["kn", "en", "ta", "te", "mr", "ur", "tcy", "kok", "lmn", "OTHER"]),
+  through: optional(T.String({ pattern: "^H[1-9][0-9]{0,2}$" })), minor: T.Boolean(), elderly: T.Boolean(), ownPhone: T.Boolean() });
 export const familyIntake = obj({
   deceasedSex: sex,
   applicantChildLabels: optional(T.Array(str(60), { maxItems: 20 })),

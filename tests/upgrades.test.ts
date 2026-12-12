@@ -99,6 +99,7 @@ type Seat = keyof typeof seats;
 const tokenOf = (uid: string) => "synthetic-" + uid + "-token-aaaaaaaaaaaaaaaaaaaa";
 const root = "/v1/orgs/org-a";
 
+const land = { district: "Mandya", taluk: "Mandya", hobli: "Kasaba", village: "Demo", surveyNumber: "42", hissaNumber: "2A" };
 async function desk(override: Config = config) {
   const store = new MemoryStore(), telephony = new FakeTelephony(override.webhookToken), tasks = new StoreTaskQueue(store);
   const time = { now: "2026-12-09T06:00:00.000Z" };
@@ -111,7 +112,7 @@ async function desk(override: Config = config) {
   const app = await buildApp({ store, rate: 5000, config: override, telephony, tasks, clock: () => time.now, ids: () => "id" + String(++n).padStart(6, "0"),
     auth: { async verify(value) { const uid = Object.keys(seats).find(seat => tokenOf(seat) === value); if (!uid) throw new LiRAError(401, "UNAUTHENTICATED"); return uid; } } });
   const made = await app.inject({ method: "POST", url: root + "/cases", headers: { authorization: "Bearer " + tokenOf("operator"), "idempotency-key": "upgrade-case-0001" },
-    payload: { goal: "inherit", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "test-v1" } });
+    payload: { goal: "inherit", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "test-v1", ...(override.mode === "EMULATOR" ? {} : { parcel: land }) } });
   const path = root + "/cases/" + made.json().id;
   // Staff see only assigned files: the reviewer joins this one.
   await store.transaction(async tx => {
@@ -140,7 +141,9 @@ async function desk(override: Config = config) {
     }
     return prompts;
   };
-  return { app, store, telephony, tasks, time, ids, read, post, ok, call };
+  const open = (parcel: object, key_: string) => app.inject({ method: "POST", url: root + "/cases", headers: { authorization: "Bearer " + tokenOf("operator"), "idempotency-key": key_ },
+    payload: { goal: "inherit", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "test-v1", parcel } });
+  return { app, store, telephony, tasks, time, ids, read, post, ok, call, open };
 }
 
 test("notice before questions, and only a completed read-back marks an heir heard", async () => {
@@ -300,5 +303,78 @@ test("one operator alone cannot make a heir heard and confirmed", async () => {
     assert.equal(await status(), "HEARD_CONFIRMED");
     await d.ok(d.post("/statements/in-person", visit("DISPUTE")));
     assert.equal(await status(), "OBJECTION_PENDING", "a dispute counts at once");
+  } finally { await d.app.close(); }
+});
+
+// ---------- A missing heir, a second case, a buried objection ----------
+test("a person left out can be added, and the file is not complete until the list is redone", async () => {
+  const d = await desk();
+  try {
+    await d.ok(d.post("/family/add", { kin: "CHILD", sex: "F", alive: "ALIVE", language: "kn", minor: false, elderly: false, ownPhone: true }));
+    const people = (await d.read("/persons")).items as { displayToken: string }[];
+    assert.deepEqual(people.map(row => row.displayToken), ["H1", "H2", "H3", "H4"]);
+    assert.deepEqual((await d.read("/readiness")).reasons, ["RULES_NOT_RUN"]);
+    await d.ok(d.post("/rules/run"));
+    assert.ok((await d.read("/readiness")).reasons.includes("HEIR_NOT_STARTED:H4"));
+  } finally { await d.app.close(); }
+});
+
+test("one open case per parcel, and an objection follows the land", async () => {
+  const d = await desk();
+  try {
+    assert.equal((await d.open(land, "parcel-case-0001")).statusCode, 201);
+    const again = await d.open({ ...land, village: " demo ", hissaNumber: "2-a" }, "parcel-case-0002");
+    assert.equal(again.json().error.code, "PARCEL_HAS_OPEN_CASE", "typing it differently does not make new land");
+  } finally { await d.app.close(); }
+});
+
+test("staff cannot talk an objection away; only a central reviewer can end it, and it still needs confirming", async () => {
+  const d = await desk();
+  const visit = (value: string) => ({ personId: d.ids.H2, heirCodeOk: true, referee: false, consent: false,
+    answers: [{ itemCode: "ANYONE_MISSING", value }, { itemCode: "ANYONE_WRONG", value: "NONE" }] });
+  try {
+    await d.ok(d.post("/statements/in-person", visit("DISPUTE")));
+    assert.equal((await d.post("/statements/in-person", visit("NONE"))).json().error.code, "OBJECTION_STANDS");
+    assert.equal((await d.post("/withdraw", { reason: "OPERATOR_REQUEST", authorized: true })).json().error.code, "OBJECTION_STANDS", "an objected case cannot simply be dropped");
+    assert.equal((await d.post("/persons/" + d.ids.H2 + "/withdraw-objection", { reference: "letter from the heir" })).statusCode, 403);
+    await d.ok(d.post("/persons/" + d.ids.H2 + "/withdraw-objection", { reference: "letter from the heir" }, "central"));
+    assert.equal((await d.read("/persons")).items[1].contactStatus, "HEARD_NOT_CONFIRMED");
+    assert.equal((await d.ok(d.post("/statements/in-person", visit("NONE")))).status, "AWAITING_SECOND_PERSON");
+  } finally { await d.app.close(); }
+});
+
+// ---------- The family's own page ----------
+test("a family member sees their own file by phone code, can object, and can learn nothing else", async () => {
+  const d = await desk();
+  const call = (url: string, payload: object) => d.app.inject({ method: "POST", url: "/v1/public/my-land/" + url, payload });
+  try {
+    const stranger = (await call("code", { org: "org-a", phone: "9845000099" })).json();
+    assert.deepEqual(stranger, { ok: true }, "an unknown number gets the same plain answer");
+    const code = (await call("code", { org: "org-a", phone: "9845000002" })).json().practiceCode as string;
+    const wrong = code === "000000" ? "111111" : "000000";
+    assert.equal((await call("open", { org: "org-a", phone: "9845000002", code: wrong })).statusCode, 401);
+    assert.equal((await call("open", { org: "org-a", phone: "9845000001", code })).statusCode, 401, "a code opens only its own number");
+    const opened = await call("open", { org: "org-a", phone: "9845000002", code });
+    assert.equal(opened.statusCode, 200, opened.body);
+    assert.equal(opened.json().files[0].yourCode, "H2");
+    assert.doesNotMatch(opened.body, /"H1"|"H3"|98450/, "nothing about other heirs, no numbers");
+    assert.equal((await call("open", { org: "org-a", phone: "9845000002", code })).statusCode, 401, "a code works once");
+
+    const { token, files } = opened.json();
+    assert.equal((await call("concern", { org: "org-a", token: "f".repeat(64), caseId: files[0].caseId, concern: "OBJECT" })).statusCode, 401);
+    assert.equal((await call("concern", { org: "org-a", token, caseId: files[0].caseId, concern: "OBJECT" })).statusCode, 200);
+    assert.equal((await d.read("/persons")).items[1].contactStatus, "OBJECTION_PENDING");
+
+    await call("code", { org: "org-a", phone: "9845000002" });
+    await call("code", { org: "org-a", phone: "9845000002" });
+    assert.deepEqual((await call("code", { org: "org-a", phone: "9845000002" })).json(), { ok: true }, "three codes a day");
+  } finally { await d.app.close(); }
+});
+
+test("online with no phone provider the family page sends nothing and says so", async () => {
+  const d = await desk({ ...config, mode: "HOSTED_FIXTURE", hosts: ["localhost:80"] });
+  try {
+    const answer = await d.app.inject({ method: "POST", url: "/v1/public/my-land/code", payload: { org: "org-a", phone: "9845000002" } });
+    assert.equal(answer.json().error.code, "CODE_CANNOT_BE_SENT");
   } finally { await d.app.close(); }
 });

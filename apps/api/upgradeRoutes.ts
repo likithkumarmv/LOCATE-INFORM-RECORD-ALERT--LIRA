@@ -7,6 +7,7 @@ import { packTypes, type Upgrades } from "./upgrades.js";
 import type { Config } from "./config.js";
 import type { Outreach } from "./outreach.js";
 import type { Ai } from "./ai.js";
+import type { MyLand } from "./myland.js";
 import { upgradeAgentKeys } from "../../packages/contracts/upgradeAgents.js";
 
 const org = "/v1/orgs/:orgId";
@@ -47,7 +48,7 @@ export const upgradeBodies = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the app's route helper is generic over its schemas; each body is validated against the schema given here.
 type Route = (definition: any, handler: (context: any) => Promise<unknown>) => void;
 
-export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: Config, limit: (key: string, maximum: number) => void, outreach: Outreach, ai: Ai) {
+export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: Config, limit: (key: string, maximum: number) => void, outreach: Outreach, ai: Ai, myLand: MyLand) {
   const b = upgradeBodies;
   const post = (path: string, summary: string, body: TSchema, handler: (context: any) => Promise<unknown>, extra: object = {}) => // eslint-disable-line @typescript-eslint/no-explicit-any
     route({ method: "POST", path, summary, body, response: any, mutate: true, match: true, ...extra }, handler);
@@ -78,6 +79,15 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
   post(kase + "/agents", "Ask an upgrade agent for a suggestion", closed({ agent: choice(upgradeAgentKeys),
     transcript: s.optional(closed({ heirToken: T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), language: choice(["kn", "en", "ta", "te", "mr"] as const), sttTranscript: text(1500) })) }),
     async ({ scope, write, body }) => ai.suggestUpgrade(scope, write, body.agent, body.transcript), { status: 201 });
+
+  const phone = T.String({ minLength: 10, maxLength: 16, pattern: "^[0-9+\\s-]+$" });
+  route({ method: "POST", path: "/v1/public/my-land/code", public: true, summary: "Ring a family member with a one-time code", body: closed({ org: s.id, phone }), response: any },
+    async ({ request, body }) => { limit("code:" + request.ip, 6); return myLand.sendCode(body.org, body.phone); });
+  route({ method: "POST", path: "/v1/public/my-land/open", public: true, summary: "A family member's own view", body: closed({ org: s.id, phone, code: T.String({ pattern: "^[0-9]{6}$" }) }), response: any },
+    async ({ request, body }) => { limit("open:" + request.ip, 20); return myLand.open(body.org, body.phone, body.code); });
+  route({ method: "POST", path: "/v1/public/my-land/concern", public: true, summary: "A family member reports a problem or objects",
+    body: closed({ org: s.id, token: T.String({ pattern: "^[a-f0-9]{64}$" }), caseId: s.id, concern: choice(["MISSING", "WRONG", "OBJECT"] as const) }), response: any },
+    async ({ request, body }) => { limit("concern:" + request.ip, 6); return myLand.raise(body.org, body.token, body.caseId, body.concern); });
 
   route({ method: "POST", path: "/v1/public/watchlist", public: true, summary: "Watch a survey number without signing in", body: b.watch, response: any },
     async ({ request, body }) => { limit("watch:" + request.ip, 6); const { org: orgId, ...rest } = body; return upgrades.watch(orgId, rest); });

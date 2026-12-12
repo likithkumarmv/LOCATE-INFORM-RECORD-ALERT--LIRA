@@ -8,7 +8,7 @@ import { diffDocument, type DocFields, type docTypes } from "../../packages/doma
 import { legalGates } from "../../packages/domain/v2/gates.js";
 import { buyout, priceReadiness, reconcile, type HeirConsensus, type PriceInput, type SpatialInput } from "../../packages/domain/v2/land.js";
 import { neutralShare, operatorPay, tiers, upiLink, type Tier } from "../../packages/domain/v2/money.js";
-import { certificate, disclaimer, istNow, sealOf, sha256 } from "../../packages/domain/v2/seal.js";
+import { certificate, disclaimer, istNow, parcelKey as parcelHash, sealOf, sha256, type Parcel } from "../../packages/domain/v2/seal.js";
 import { guardText, ocrImage } from "./adapters/ocr.js";
 import { casePath, Core, orgPath, type Context, type Scope, type WriteInput } from "./core.js";
 import { digest } from "./integrity.js";
@@ -21,7 +21,6 @@ export interface Profile {
   landRegistryType: "BHOOMI_RTC" | "ESWATHU_GP" | "EAASTHI_URBAN"; ulpin?: string; fruitsFarmerId?: string; agricultural: boolean;
   forgerySuspected: boolean; notarisedRelinquishment: boolean; willShareOverOneThird: boolean; deceasedUnmutated: boolean;
 }
-export interface Parcel { district: string; taluk: string; hobli: string; village: string; surveyNumber: string; hissaNumber: string }
 export interface SpatialBody extends Omit<SpatialInput, "registry"> {
   soilClass: "DRY" | "WET" | "GARDEN"; irrigation: PriceInput["irrigation"]; roadAccess: PriceInput["roadAccess"]; ptclGrantFlag: boolean;
   col11EncumbranceInr: number; col12CultivatorMismatch: boolean; dishaankGpsPin?: { lat: number; lng: number; accuracyMeters: number }; parcel?: Parcel;
@@ -33,7 +32,6 @@ export type PackType = typeof packTypes[number];
 
 const defaults: Profile = { landRegistryType: "BHOOMI_RTC", agricultural: true, forgerySuspected: false, notarisedRelinquishment: false, willShareOverOneThird: false, deceasedUnmutated: false };
 const staff: Role[] = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD"];
-const parcelHash = (p: Parcel) => sha256([p.district, p.taluk, p.hobli, p.village, p.surveyNumber, p.hissaNumber].map(part => part.trim().toLowerCase()).join("|"));
 
 /** The upgrade's additive records. Everything here sits beside the v1 data and changes none of it. */
 export class Upgrades {

@@ -189,6 +189,9 @@ function Statements({ kase, person }: { kase: Case; person: Person }) {
       }}>{row.answers.filter(answer => answer.mode === "SPOKEN").map(answer => <label key={answer.itemCode} className="field"><span>{t(answer.itemCode)}</span>
         <Select name={answer.itemCode} options={["NONE", "MISSING_PERSON", "DISPUTE", "YES", "NO"]} /></label>)}</Form>}
     </div>)}
+    {is("CENTRAL_REVIEWER") && ["OBJECTION_PENDING", "HEARD_DISPUTED"].includes(person.contactStatus ?? "") && <details><summary>{t("withdrawObjection")}</summary>
+      <Form busy={kase.busy} submit="save" onSubmit={async values => { const result = await kase.write("/persons/" + person.id + "/withdraw-objection", { reference: values.reference }); list.reload(); return result; }}>
+        <label className="field field-wide"><span>{t("withdrawReference")}</span><input name="reference" minLength={6} maxLength={200} required /></label></Form></details>}
     {is("OPERATOR") && !person.dnc && <details><summary>{t("inPersonTitle")}</summary><Form busy={kase.busy} submit="save" onSubmit={async values => {
       const result = await kase.write("/statements/in-person", { personId: person.id, heirCodeOk: "heirCodeOk" in values, referee: "referee" in values, consent: "consent" in values,
         ...(values.refereeName ? { refereeName: values.refereeName } : {}),
