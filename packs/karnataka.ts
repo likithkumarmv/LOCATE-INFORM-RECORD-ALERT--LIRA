@@ -24,13 +24,14 @@ export const fixturePack = (day: string, expires: string): Pack => ({
 });
 export const demoHelp: Help = {
   locality, version: "walk-in-fictional-v1", checkedOn: "2026-12-09", validUntil: "2027-12-09", synthetic: true,
+  // No address is invented: the walk-in places are published when a pilot village is confirmed.
   primary: {
-    en: { name: "Fictional Independent Help Desk", walkIn: "Demo Civic Hall, ground floor. Ask for a private walk-in conversation.", hours: "Demo schedule: Monday to Friday, 10:00–16:00" },
-    kn: { name: "ಕಾಲ್ಪನಿಕ ಸ್ವತಂತ್ರ ಸಹಾಯ ಕೇಂದ್ರ", walkIn: "ಮಾದರಿ ನಾಗರಿಕ ಭವನದ ನೆಲಮಹಡಿ. ಖಾಸಗಿಯಾಗಿ ಮಾತನಾಡಲು ಕೇಳಿ.", hours: "ಮಾದರಿ ಸಮಯ: ಸೋಮವಾರದಿಂದ ಶುಕ್ರವಾರ, ಬೆಳಿಗ್ಗೆ ೧೦ರಿಂದ ಸಂಜೆ ೪ರವರೆಗೆ" },
+    en: { name: "Independent help desk", walkIn: "The walk-in address will be published when the pilot village is confirmed.", hours: "Hours to be announced" },
+    kn: { name: "ಸ್ವತಂತ್ರ ಸಹಾಯ ಕೇಂದ್ರ", walkIn: "ಪ್ರಾಯೋಗಿಕ ಗ್ರಾಮ ಖಚಿತವಾದಾಗ ಖುದ್ದಾಗಿ ಭೇಟಿಯ ವಿಳಾಸವನ್ನು ಪ್ರಕಟಿಸಲಾಗುತ್ತದೆ.", hours: "ಸಮಯವನ್ನು ತಿಳಿಸಲಾಗುವುದು" },
   },
   alternate: {
-    en: { name: "Fictional Neutral Information Counter", walkIn: "Demo Library entrance. Ask for the current public directory in person.", hours: "Demo schedule: Tuesday to Saturday, 10:00–16:00" },
-    kn: { name: "ಕಾಲ್ಪನಿಕ ತಟಸ್ಥ ಮಾಹಿತಿ ಕೌಂಟರ್", walkIn: "ಮಾದರಿ ಗ್ರಂಥಾಲಯದ ಪ್ರವೇಶದ್ವಾರ. ಸದ್ಯದ ಸಾರ್ವಜನಿಕ ಸಂಪರ್ಕ ಪಟ್ಟಿಯನ್ನು ಖುದ್ದಾಗಿ ಕೇಳಿ.", hours: "ಮಾದರಿ ಸಮಯ: ಮಂಗಳವಾರದಿಂದ ಶನಿವಾರ, ಬೆಳಿಗ್ಗೆ ೧೦ರಿಂದ ಸಂಜೆ ೪ರವರೆಗೆ" },
+    en: { name: "Neutral information counter", walkIn: "A second, separate place will be published with the pilot.", hours: "Hours to be announced" },
+    kn: { name: "ತಟಸ್ಥ ಮಾಹಿತಿ ಕೌಂಟರ್", walkIn: "ಎರಡನೇ ಪ್ರತ್ಯೇಕ ಸ್ಥಳವನ್ನು ಪ್ರಾಯೋಗಿಕ ಹಂತದೊಂದಿಗೆ ಪ್ರಕಟಿಸಲಾಗುತ್ತದೆ.", hours: "ಸಮಯವನ್ನು ತಿಳಿಸಲಾಗುವುದು" },
   },
 };
 export const genericAlternate = {

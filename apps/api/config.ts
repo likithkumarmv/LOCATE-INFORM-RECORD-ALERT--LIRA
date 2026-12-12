@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Contact, Help } from "../../packages/contracts/model.js";
 import type { AgentKey } from "../../packages/contracts/aiSchemas.js";
+import { normalizeNumber } from "../../packages/domain/numberProvenance.js";
 import { dateIsReal } from "../../packages/domain/policy.js";
 
 export type Mode = "EMULATOR" | "HOSTED_FIXTURE" | "FIELD_DISCOVERY" | "AUTHORIZED_DESK";
@@ -15,6 +16,8 @@ export interface Config {
   raw: boolean; reports: boolean; numeric: boolean; sandbox: boolean; gemini: boolean;
   geminiKey?: string; geminiModel?: string; desk?: DeskApproval;
   lyzr?: { apiKey: string; agentId: string; callLimit: number };
+  /** Real calls through Bolna, to listed numbers only, never in a mode that holds real applicants. */
+  bolna?: { apiKey: string; agentId: string; allowed: string[] };
   webhookToken: string; ladder: LadderSettings;
   /** `realDataApproved` is true only in AUTHORIZED_DESK with the flag, a processor agreement reference and confirmed data residency. */
   ai: { realDataApproved: boolean; perCase: number; perDay: number; live?: { apiKey: string; agentIds: Partial<Record<AgentKey, string>> } };
@@ -68,6 +71,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       fail("Lyzr requires an explicitly approved local synthetic demo, agent ID, secret and a request cap from 1 to 5");
     }
     lyzr = { apiKey: env.LIRA_LYZR_API_KEY, agentId: env.LIRA_LYZR_AGENT_ID!, callLimit };
+  }
+  let bolna: Config["bolna"];
+  if (env.LIRA_BOLNA_API_KEY) {
+    const allowed = (env.LIRA_BOLNA_ALLOWED_NUMBERS ?? "").split(",").filter(item => item.trim()).map(item => normalizeNumber("MOBILE", item));
+    if (realData(mode) || (env.CI && env.CI !== "false") || !/^[A-Za-z0-9-]{8,64}$/.test(env.LIRA_BOLNA_AGENT_ID ?? "") || !allowed.length || allowed.some(item => !item)) {
+      fail("Bolna requires a non-production mode, an agent ID and a list of verified Indian mobile numbers");
+    }
+    bolna = { apiKey: env.LIRA_BOLNA_API_KEY, agentId: env.LIRA_BOLNA_AGENT_ID!, allowed: allowed as string[] };
   }
   const projectId = env.FIREBASE_PROJECT_ID ?? (mode === "EMULATOR" ? "demo-lira" : "");
   const host = env.LIRA_HOST ?? "127.0.0.1";
@@ -186,7 +197,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookToken = env.LIRA_WEBHOOK_PATH_TOKEN ?? (mode === "EMULATOR" ? "emulator-webhook-token-0000000000000000" : randomBytes(32).toString("hex"));
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
-    mode, projectId, host, port, hosts, origins, desk, lyzr, webhookToken, ai: { realDataApproved, perCase, perDay, ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
+    mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
     ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     raw, reports: flag("ENABLE_REPORT_RELEASE", true), numeric: flag("ENABLE_VALUATION_NUMBERS", true),

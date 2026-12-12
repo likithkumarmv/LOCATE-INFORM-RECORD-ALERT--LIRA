@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { AddressInfo } from "node:net";
 import { createDesk, seats, type Seat } from "../apps/desk-web/server.js";
 import { AiGateway, LyzrAgentTransport } from "../apps/api/ai/gateway.js";
+import { BolnaTelephony, callSteps } from "../apps/api/adapters/telephony/bolna.js";
 import type { Core } from "../apps/api/core.js";
 import { loadConfig } from "../apps/api/config.js";
 import { orgPath } from "../apps/api/core.js";
@@ -56,7 +57,7 @@ test("web desk: the heir journey, role limits and no full phone numbers", async 
     }
     await call("operator", path + "/rules/run", {}, await version());
     await call("operator", path + "/outreach/start", {}, await version());
-    assert((await call("operator", "/demo/calls", {})).calls > 0);
+    assert((await call("operator", "/desk/calls", {})).calls > 0);
     await call("operator", path + "/outreach");
 
     // Two different people, in the right roles. The early submission goes stale when H3 changes and must not stick.
@@ -111,7 +112,7 @@ test("web desk online: only its own host, and live agents only on fictional data
   await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
   const port = (desk.server.address() as AddressInfo).port;
   const status = (headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
-    httpRequest({ port, host: "127.0.0.1", method: "POST", path: "/demo/login", headers }, response => { response.resume(); resolve(response.statusCode!); })
+    httpRequest({ port, host: "127.0.0.1", method: "POST", path: "/desk/login", headers }, response => { response.resume(); resolve(response.statusCode!); })
       .on("error", reject).end(JSON.stringify({ seat: "operator" }));
   });
   try {
@@ -134,4 +135,66 @@ test("live agent answers pass the gate only when switched on, and are read throu
   const result = await gateway({ ...hostedEnv, ...lyzrEnv }).call("staff_explainer", scope, {});
   assert.equal(result.valid, true);
   assert.deepEqual(result.output, answer);
+});
+
+test("real calls go only to listed numbers, and only a confirmed read-back marks an heir heard", async () => {
+  const sent: string[] = [];
+  const fake = (async (_url: string, init: RequestInit) => { sent.push(String(init.body)); return new Response(JSON.stringify({ execution_id: "exec-1" })); }) as unknown as typeof fetch;
+  const phone = new BolnaTelephony("t".repeat(32), { apiKey: "test", agentId: "agent-000001", allowed: ["+919845000001"] }, fake);
+  await phone.startCall({ attemptToken: "a".repeat(32), to: "+919845000001", scriptVersion: "v1" });
+  await phone.startCall({ attemptToken: "b".repeat(32), to: "+919845000002", scriptVersion: "v1" });
+  assert.equal(sent.length, 1);
+  assert.deepEqual(phone.live.map(call => call.status), ["queued", "not-allowed"]);
+  const all = { General: { safe_to_talk: { objective: "yes" }, anyone_missing: { objective: "yes" }, anyone_wrong: "no", confirmed: "yes", consent: "no" } };
+  assert.deepEqual(callSteps(all), [{ digits: "1" }, { digits: "2", spoken: true }, { digits: "1", spoken: true }, { digits: "1" }, { digits: "2" }]);
+  assert.deepEqual(callSteps({ safe_to_talk: "yes", anyone_missing: "no", anyone_wrong: "unclear", confirmed: "yes" }), [{ digits: "1" }, { digits: "1", spoken: true }]);
+  assert.deepEqual(callSteps({ safe_to_talk: "no" }), [{ digits: "9" }]);
+  assert.deepEqual(callSteps(undefined), []);
+  assert.throws(() => loadConfig({ ...hostedEnv, LIRA_BOLNA_API_KEY: "k", LIRA_BOLNA_AGENT_ID: "agent-000001" }), /Bolna requires/);
+});
+
+test("web desk with Bolna: a real call's answers reach the case", async () => {
+  const store = new MemoryStore();
+  await store.transaction(async tx => {
+    tx.put(orgPath("lira-demo") + "/members/demo-operator", { uid: "demo-operator", role: "OPERATOR", active: true });
+    tx.put(orgPath("lira-demo") + "/packs/ka-demo", { id: "ka-demo", version: "ka-fictional-v1" });
+    tx.put(orgPath("lira-demo") + "/packs/ka-demo/versions/ka-fictional-v1", fixturePack(day(-1), day(365)));
+  });
+  const dialled: string[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (!url.startsWith("https://api.bolna.ai/")) return real(input, init);
+    if (url.endsWith("/call")) { dialled.push(String(init!.body)); return new Response(JSON.stringify({ execution_id: "exec-" + dialled.length })); }
+    return new Response(JSON.stringify({ status: "completed", extracted_data: { safe_to_talk: "yes", anyone_missing: "no", anyone_wrong: "no", confirmed: "yes", consent: "yes" } }));
+  }) as typeof fetch;
+  const desk = await createDesk({ store, login: async seat => token(seat), auth: { async verify() { return "demo-operator"; } },
+    config: loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+      LIRA_BOLNA_API_KEY: "test", LIRA_BOLNA_AGENT_ID: "agent-000001", LIRA_BOLNA_ALLOWED_NUMBERS: "9845000001" }) });
+  await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + (desk.server.address() as AddressInfo).port;
+  const call = async (path: string, body?: object, version?: number) => {
+    const response = await real(origin + path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + token("operator"),
+      ...(body ? { "content-type": "application/json", "idempotency-key": randomUUID() } : {}), ...(version ? { "if-match": '"v' + version + '"' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    assert(response.status < 300, path + " " + response.status);
+    return await response.json() as never;
+  };
+  try {
+    const made = await call("/v1/orgs/lira-demo/cases", { goal: "inherit", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "demo-v1" }) as { id: string };
+    const path = "/v1/orgs/lira-demo/cases/" + made.id;
+    const version = async () => (await call(path + "/readiness") as { version: number }).version;
+    const person = (name: string, sex: string) => ({ token: name, kin: "CHILD", sex, alive: "ALIVE", label: "child", minor: false, isApplicant: name === "H1", language: "kn", ownPhone: true, elderly: false });
+    await call(path + "/family/intake", { deceasedSex: "M", people: [person("H1", "M")] }, await version());
+    await call(path + "/family/answers", { religion: "HINDU" }, await version());
+    const id = (await call(path + "/persons") as { items: { id: string }[] }).items[0]!.id;
+    await call(path + "/persons/" + id + "/contacts", { kind: "MOBILE", value: "9845000001", source: "HEIR_SELF" }, await version());
+    await call(path + "/rules/run", {}, await version());
+    await call(path + "/outreach/start", {}, await version());
+    assert.equal((await call("/desk/calls", {}) as { live: number }).live, 1);
+    assert.equal(dialled.length, 1);
+    const synced = await call("/desk/calls/sync", {}) as { pending: unknown[]; finished: string[] };
+    assert.deepEqual([synced.pending, synced.finished], [[], ["completed"]]);
+    const heard = (await call(path + "/persons") as { items: { heardAt?: string; contactStatus: string }[] }).items[0]!;
+    assert(heard.heardAt, heard.contactStatus);
+  } finally { globalThis.fetch = real; await desk.close(); }
 });

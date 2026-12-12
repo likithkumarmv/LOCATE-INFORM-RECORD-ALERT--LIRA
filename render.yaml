@@ -19,6 +19,9 @@ services:
       - { key: LIRA_FIREBASE_WEB_API_KEY, sync: false }
       - { key: LIRA_HOST_ALLOWLIST, sync: false }
       - { key: LIRA_ORIGIN_ALLOWLIST, sync: false }
+      - { key: LIRA_BOLNA_API_KEY, sync: false }
+      - { key: LIRA_BOLNA_AGENT_ID, sync: false }
+      - { key: LIRA_BOLNA_ALLOWED_NUMBERS, sync: false }
       - { key: LIRA_LYZR_API_KEY, sync: false }
       - { key: LIRA_LYZR_AGENT_OBJECTOR, sync: false }
       - { key: LIRA_LYZR_AGENT_STAFF_EXPLAINER, sync: false }

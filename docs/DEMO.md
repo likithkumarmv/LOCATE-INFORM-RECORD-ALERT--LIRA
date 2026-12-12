@@ -10,7 +10,7 @@ Needs Node 24 and Java (for the Firebase emulator). The app's source is in `fron
 npm run desk:web
 ```
 
-This installs and builds the app, then starts everything. Open <http://127.0.0.1:4310>. The page starts in Kannada; the button at the top switches to English. Data is erased when you stop it (Ctrl+C).
+This installs and builds the app, then starts everything with an empty case list. Open <http://127.0.0.1:4310>. The page starts in Kannada; the button at the top switches to English. Data is erased when you stop it (Ctrl+C).
 
 To change the screens with live reload, keep the command above running and run `npm run dev` in `frontend` (<http://127.0.0.1:5173>).
 
@@ -21,7 +21,7 @@ Use only made-up numbers. The last digit decides what the fake phone does: 3 no 
 1. **Operator**: New case, tick consent, create. Add person so there are three. Set H1 male, H2 female, H3 male. Save family.
 2. Answer the succession questions: religion Hindu, self-acquired, no partition, no will. Save. Press "Work out who must be contacted".
 3. **Heirs & contacts**: under "Phone numbers" for H1, H2, H3 add `9845000001`, `9845000002`, `9845000003`. Only the last two digits are shown afterwards.
-4. **Outreach**: Start outreach, then "play 3 days of fake calls". H1 and H2 confirm; H3 does not answer.
+4. **Outreach**: Start outreach, then **Call heirs now**. Without Bolna the call simulator answers: H1 and H2 confirm, H3 does not. With Bolna ([BOLNA_AGENT.md](BOLNA_AGENT.md)) your verified phone rings and the answers appear when the call ends.
 5. **Heirs & contacts**: open "⋯ H3", Propose NOT REACHED. **Overview**: create the fee. Sign out.
 6. **Central reviewer**: the Review queue shows it. Open the case, "⋯ H3", Confirm NOT REACHED. Sign out.
 7. **Operator**: open the case, **Submit**, Propose submission. Sign out.
@@ -34,7 +34,7 @@ Also worth showing: "Public pages" (no sign-in), the Reach report (central revie
 
 ## What to say honestly
 
-- Calls, SMS, payments and the government office are **fakes**. Lyzr and cloud Firebase are used only in the online mode ([DEPLOY.md](DEPLOY.md)), with fictional data.
+- SMS, payments and the government office are **simulated**. Voice calls are real only when Bolna is set up, and only to verified numbers; otherwise they are simulated too.
 - It is not a title certificate or legal notice.
 - The Kannada wording has not been checked by a native reader.
 - `npm run desk:web` runs locally with fixed stand-ins for the AI agents. A hosted copy exists only after you follow [DEPLOY.md](DEPLOY.md).

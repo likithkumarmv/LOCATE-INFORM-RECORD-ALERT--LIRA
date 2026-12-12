@@ -14,6 +14,7 @@ import { buildApp } from "../api/app.js";
 import { loadConfig, loopbackHost, type Config } from "../api/config.js";
 import { orgPath } from "../api/core.js";
 import { MemoryTaskQueue } from "../api/adapters/tasks.js";
+import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telephony/bolna.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
 import { MockPhone, type Persona } from "../mock-phone/index.js";
 import { signIn } from "../desk-cli/client.js";
@@ -21,7 +22,7 @@ import { demoEmail, demoOrg, demoPassword, seed } from "../../fixtures/seed.js";
 
 export const seats = ["operator", "reviewer", "central", "safety", "admin", "partner"] as const;
 export type Seat = typeof seats[number];
-const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".svg": "image/svg+xml" };
+const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
 /** The built staff app (frontend/dist in this repository). */
 const site = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 /** How a fictional phone behaves, chosen by the last digit so the demo operator can pick the story. */
@@ -35,7 +36,8 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
   const hosted = config.mode === "HOSTED_FIXTURE";
   // The fake phones call the API in-process as localhost:80; browsers never reach the API except through the routes below.
   const inner = hosted ? { ...config, hosts: [...config.hosts, "localhost:80"] } : config;
-  const telephony = new FakeTelephony(config.webhookToken), tasks = new MemoryTaskQueue();
+  const bolna = config.bolna ? new BolnaTelephony(config.webhookToken, config.bolna) : undefined;
+  const telephony = bolna ?? new FakeTelephony(config.webhookToken), tasks = new MemoryTaskQueue();
   // The demo clock starts at 10:30 IST today (inside the calling window) and only jumps forward.
   let skew = Date.parse(new Date().toISOString().slice(0, 10) + "T05:00:00.000Z") - Date.now();
   const clock = () => new Date(Date.now() + skew).toISOString();
@@ -47,7 +49,8 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
     const end = Date.parse(clock()) + 3 * 86_400_000;
     for (let step = 0; step < 500; step++) {
       const next = tasks.pending().filter(task => Date.parse(task.at) <= end).sort((a, b) => a.at.localeCompare(b.at))[0];
-      if (!next) break;
+      // Never jump the clock while a real phone is ringing, or the ladder would ring it again.
+      if (!next || (bolna?.live.length && next.at > clock())) break;
       skew = Math.max(skew, Date.parse(next.at) - Date.now());
       for (const task of tasks.take(clock())) {
         await app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
@@ -55,7 +58,35 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
       await phone.run();
     }
     // Counts only: numbers never leave the server.
-    return { calls: telephony.calls.length - before.calls, sms: telephony.sms.length - before.sms };
+    return { calls: telephony.calls.length - before.calls, sms: telephony.sms.length - before.sms, live: bolna?.live.length ?? 0 };
+  }
+
+  const hook = (path: string, payload: object) => app.inject({ method: "POST", url: "/v1/telephony/fake/" + path, headers: { "x-lira-webhook-token": config.webhookToken }, payload });
+  let syncing = false;
+  /** Reads each real call's result from Bolna and feeds it through the same script a keypad call uses. */
+  async function syncCalls() {
+    const finished: string[] = [];
+    if (bolna && !syncing) {
+      syncing = true;
+      try {
+        for (const call of [...bolna.live]) {
+          let extracted: unknown;
+          if (call.executionId) {
+            const result = await bolna.execution(call.executionId).catch(() => undefined);
+            if (!result?.status) continue;
+            call.status = result.status;
+            extracted = result.extracted_data;
+          }
+          if (!finishedCall.has(call.status)) continue;
+          if (call.status === "completed") for (const step of callSteps(extracted)) await hook("gather", { attemptToken: call.attemptToken, ...step });
+          await hook("status", { attemptToken: call.attemptToken, status: ["completed", "no-answer", "busy"].includes(call.status) ? call.status : "failed" });
+          bolna.live.splice(bolna.live.indexOf(call), 1);
+          finished.push(call.status);
+        }
+      } finally { syncing = false; }
+    }
+    // Last two digits only: full numbers never reach the browser.
+    return { pending: (bolna?.live ?? []).map(call => ({ hint: "••" + call.to.slice(-2), status: call.status })), finished };
   }
 
   const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer) => {
@@ -90,14 +121,14 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
       const file = type && path.startsWith(resolve(site) + sep) ? await readFile(path).catch(() => undefined) : undefined;
       return file ? reply(response, 200, type!, file) : json(response, 404, { error: { code: "NOT_FOUND" } });
     }
-    if (method === "POST" && url.pathname === "/demo/login") {
+    if (method === "POST" && url.pathname === "/desk/login") {
       const seat = (JSON.parse((await body(request)).toString() || "{}") as { seat?: Seat }).seat;
       if (!seat || !seats.includes(seat)) return json(response, 400, { error: { code: "INVALID_REQUEST" } });
-      return json(response, 200, { token: await login(seat), org: demoOrg });
+      return json(response, 200, { token: await login(seat), org: demoOrg, calling: bolna ? "live" : "simulated" });
     }
-    if (method === "POST" && url.pathname === "/demo/calls") {
+    if (method === "POST" && (url.pathname === "/desk/calls" || url.pathname === "/desk/calls/sync")) {
       await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
-      return json(response, 200, await playCalls());
+      return json(response, 200, url.pathname === "/desk/calls" ? await playCalls() : await syncCalls());
     }
     // Only staff and public routes: webhooks and internal task delivery are not reachable from the browser.
     if (!url.pathname.startsWith("/v1/orgs/") && !url.pathname.startsWith("/v1/public/")) return json(response, 404, { error: { code: "NOT_FOUND" } });
@@ -136,7 +167,7 @@ if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
   if (hosted && (!key || password.length < 16 || password === demoPassword)) throw new Error("Set LIRA_FIREBASE_WEB_API_KEY and your own LIRA_DEMO_PASSWORD (16 characters or more)");
   const firebase = firebaseServices(config.projectId, !hosted);
   // The emulator is seeded by `npm run desk:web`; an online project is seeded here. Seeding never overwrites a case.
-  if (hosted) await seed(firebase.store, firebase.auth, new Date().toISOString(), password);
+  if (hosted) await seed(firebase.store, firebase.auth, new Date().toISOString(), password, false);
   // Three seats the v1 seed does not create.
   for (const [seat, role] of [["central", "CENTRAL_REVIEWER"], ["safety", "SAFETY_LEAD"], ["partner", "DLSA_PARTNER"]] as const) {
     const uid = "demo-" + seat, user = { email: uid + "@lira.invalid", emailVerified: true, password };

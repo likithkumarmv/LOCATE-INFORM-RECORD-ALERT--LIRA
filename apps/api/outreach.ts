@@ -216,7 +216,9 @@ export class Outreach {
       if (body.spoken && (script.step === "MISSING" || script.step === "WRONG")) {
         // A spoken answer is held for human review (R02); "NONE" is only a placeholder until then.
         const step = script.step === "MISSING" ? "WRONG" as const : "READBACK" as const;
-        save({ ...attempt, script: { ...script, step, answers: { ...script.answers, [script.step]: "NONE" }, spoken: [...(script.spoken ?? []), script.step] } });
+        // A voice agent may send what it understood with the spoken flag; a reviewer still confirms it.
+        const understood = (script.step === "MISSING" ? itemAnswer : wrongAnswer)[body.digits ?? "1"] ?? "NONE";
+        save({ ...attempt, script: { ...script, step, answers: { ...script.answers, [script.step]: understood }, spoken: [...(script.spoken ?? []), script.step] } });
         return reply(step);
       }
       const digits = body.digits ?? "";

@@ -23,7 +23,7 @@ export const demoActors = {
 export type Person = keyof typeof demoActors;
 export const demoEmail = (actor: Person) => demoActors[actor].uid + "@lira.invalid";
 
-export async function seed(store: FirestoreStore, auth: Auth, now: string, password = demoPassword) {
+export async function seed(store: FirestoreStore, auth: Auth, now: string, password = demoPassword, sampleCases = true) {
   const day = now.slice(0, 10);
   const earlier = new Date(Date.parse(now) - 86_400_000).toISOString().slice(0, 10);
   const later = new Date(Date.parse(now) + 365 * 86_400_000).toISOString().slice(0, 10);
@@ -51,7 +51,8 @@ export async function seed(store: FirestoreStore, auth: Auth, now: string, passw
     tx.put(base + "/publicHelp/standard", demoHelp);
   });
 
-  for (const fixture of syntheticCorpus) {
+  // An online project starts with an empty case list.
+  for (const fixture of sampleCases ? syntheticCorpus : []) {
     await store.transaction(async tx => {
       const path = base + "/cases/" + fixture.id;
       if (await tx.get(path) || await tx.get(base + "/tombstones/" + fixture.id)) return;
@@ -103,8 +104,8 @@ if (process.argv.includes("--seed")) {
   if (config.mode !== "EMULATOR") throw new Error("Seed requires local demo-lira");
   const service = firebaseServices(config.projectId, true);
   try {
-    await seed(service.store, service.auth, new Date().toISOString());
-    console.log("Seeded 30 synthetic cases, 3 goals, 2 policy packs and 8 emulator seats.");
+    await seed(service.store, service.auth, new Date().toISOString(), demoPassword, process.env.LIRA_SEED_CASES !== "false");
+    console.log("Seeded policy packs, staff seats" + (process.env.LIRA_SEED_CASES === "false" ? "." : " and 30 sample cases."));
   } finally { await deleteApp(service.app); }
 }
 

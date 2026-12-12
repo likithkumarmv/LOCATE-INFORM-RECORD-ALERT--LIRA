@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { org, rememberCase, request, session, type Approval, type CaseSummary, type Outreach, type Person, type Readiness, type Rules } from "./api";
-import { Parcel, Seals, Stamp } from "./art";
+import { Heirs, Progress } from "./art";
 import { AlertsTab, AssistTab, ChecksTab, DocumentsTab } from "./case-more";
 import { ContactsTab, OutreachTab, StatementsTab } from "./case-people";
 import { FamilyTab } from "./case-family";
@@ -146,17 +146,16 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
   const heard = persons.filter(person => person.heardAt).length;
   return <div>
     <header className="casehead">
-      <Parcel id={id} />
-      <div className="row between">
-        <div><a href="#/cases">← {t("back")}</a>
-          <h1>{t("file_" + (summary?.goal ?? "inherit"))}</h1>
-          <p className="muted"><code>{id.slice(0, 8)}</code> · {summary ? summary.locality + " · " : ""}{t("version")} {ready.data.version} <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id)}>{t("copy")}</button></p>
-        </div>
-        <Stamp key={ready.data.state} state={ready.data.state} />
+      <div>
+        <div className="crumbs"><a href="#/cases">{t("navCases")}</a><span>/</span><span>{id.slice(0, 8)}</span>
+          <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id)}>{t("copy")}</button></div>
+        <h1>{t("file_" + (summary?.goal ?? "inherit"))}</h1>
       </div>
-      <div className="nextbar">
-        {persons.length > 0 ? <><Seals people={persons} /><strong>{heard} / {persons.length} {t("heirsHeard")}</strong></> : <strong>{t("startWithFamily")}</strong>}
-        {summary && <Badge tone="info">{t(summary.stage)}</Badge>}
+      <div className="summary">
+        <div><small>{t("readiness")}</small><span><Badge tone={ready.data.state === "COMPLETE" ? "ok" : "bad"}>{t(ready.data.state)}</Badge></span></div>
+        <div><small>{t("stage")}</small><span>{summary ? <Badge tone={summary.stage === "FROZEN" ? "bad" : "info"}>{t(summary.stage)}</Badge> : "—"}</span></div>
+        <div><small>{t("heard")}</small>{persons.length ? <><Progress done={heard} total={persons.length} /><Heirs people={persons} /></> : <span className="muted">{t("startWithFamily")}</span>}</div>
+        <div><small>{t("village")} · {t("version")} {ready.data.version}</small><span>{t("pilotVillage")}</span></div>
       </div>
     </header>
     {frozen && <p className="notice notice-bad" role="alert">{t("frozenBanner")}</p>}

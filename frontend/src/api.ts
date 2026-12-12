@@ -32,7 +32,7 @@ export async function request<T>(path: string, options: { body?: unknown; versio
 
 export async function signIn(seat: string) {
   setSession(null);
-  const login = await request<{ token: string; org: string }>("/demo/login", { body: { seat } });
+  const login = await request<{ token: string; org: string }>("/desk/login", { body: { seat } });
   setSession({ ...login, role: "OPERATOR", uid: "" });
   const me = await request<{ role: Role; uid: string }>(org() + "/me");
   setSession({ ...login, role: me.role, uid: me.uid });

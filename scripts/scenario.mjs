@@ -17,6 +17,8 @@ const run = (...args) => new Promise((resolve, reject) => {
 
 let api;
 try {
+  // The staff app starts with an empty case list; the tests keep the sample cases.
+  if (mode === "web") env.LIRA_SEED_CASES = "false";
   if (mode !== "replay") await run("fixtures/seed.ts", "--seed");
   if (mode === "web") await run("apps/desk-web/server.ts");
   if (mode === "rules") await run("--test", "tests/rules.test.ts");

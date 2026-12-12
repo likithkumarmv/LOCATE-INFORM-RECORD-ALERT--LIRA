@@ -1,4 +1,5 @@
-import { useContext, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { Icon } from "./art";
 import { org, request, session, type Person, type Statement } from "./api";
 import type { Case } from "./case";
 import { Badge, Button, Card, Check, day, Empty, Field, Form, Select, State, ToastContext, toneFor, useLoad, useSave, useText } from "./ui";
@@ -96,25 +97,47 @@ function Visit({ kase, attempt }: { kase: Case; attempt: string }) {
   </form>;
 }
 
+interface Ringing { hint: string; status: string }
 export function OutreachTab({ kase }: { kase: Case }) {
   const { t } = useText();
   const toast = useContext(ToastContext);
   const [running, setRunning] = useState(false);
+  const [ringing, setRinging] = useState<Ringing[]>([]);
   const operator = is("OPERATOR");
+  // While a real phone is ringing, ask for the result every few seconds; the case refreshes when a call ends.
+  const reload = useRef(kase.reload);
+  reload.current = kase.reload;
+  const waiting = ringing.length > 0;
+  useEffect(() => {
+    let live = true;
+    const check = async () => {
+      const result = await request<{ pending: Ringing[]; finished: string[] }>("/desk/calls/sync", { body: {} }).catch(() => undefined);
+      if (!live || !result) return;
+      setRinging(result.pending);
+      if (result.finished.length) { toast({ tone: "ok", message: t("callEnded") }); reload.current(); }
+    };
+    void check();
+    if (!waiting) return () => { live = false; };
+    const timer = setInterval(() => void check(), 4000);
+    return () => { live = false; clearInterval(timer); };
+  }, [waiting, t, toast]);
   return <div className="stack">
     {operator && <Card><div className="row">
       <Button disabled={kase.busy || !kase.rules} onClick={() => void kase.write("/outreach/start")}>{t("startOutreach")}</Button>
-      <Button kind="quiet" disabled={running || !kase.outreach.length} onClick={async () => {
+      <Button kind="quiet" disabled={running || waiting || !kase.outreach.length} onClick={async () => {
         setRunning(true);
         try {
-          const made = await request<{ calls: number; sms: number }>("/demo/calls", { body: {} });
-          toast({ tone: "ok", message: t("played") + ": " + made.calls + " + " + made.sms });
+          const made = await request<{ calls: number; live: number }>("/desk/calls", { body: {} });
+          if (made.live) setRinging(Array.from({ length: made.live }, () => ({ hint: "", status: "queued" })));
+          toast({ tone: "ok", message: t("played") + ": " + (made.live || made.calls) });
           kase.reload();
         } catch (error) { toast({ tone: "bad", message: t((error as Error).message) }); }
         finally { setRunning(false); }
-      }}>▶ {t("playCalls")}</Button>
+      }}>{running ? <span className="spinner" /> : <Icon name="phone" />}{t("playCalls")}</Button>
       {!kase.rules && <span className="muted">{t("RULES_REQUIRED")}</span>}
     </div></Card>}
+    {waiting && <div className="live" role="status"><span className="pulse" aria-hidden="true" /><strong>{t("callsLive")}</strong>
+      {ringing.map((call, index) => <Badge key={index} tone="info">{call.hint} {t("call_" + call.status)}</Badge>)}</div>}
     {!kase.outreach.length && <Empty />}
     <div className="grid">{kase.outreach.map(row => {
       const attempts = [...(row.attempts ?? [])].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));

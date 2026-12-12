@@ -1,6 +1,6 @@
 # Put LiRA online (free tiers, fictional data only)
 
-One Render web service runs the pages and the API. Data and sign-in are in your own Firebase project. Suggestions come from your Lyzr agents. Phones and payments stay fake.
+One Render web service runs the pages and the API. Data and sign-in are in your own Firebase project, suggestions come from your Lyzr agents, and calls to your verified phones go through Bolna ([BOLNA_AGENT.md](BOLNA_AGENT.md)). SMS and payments are simulated.
 
 **Never paste a key into a chat or a committed file.** Keys go in `backend/.env` (ignored by git) on your laptop, and in the Render dashboard online.
 
@@ -47,13 +47,16 @@ LIRA_LYZR_API_KEY=your-lyzr-key
 LIRA_LYZR_AGENT_OBJECTOR=24-character-id
 LIRA_LYZR_AGENT_STAFF_EXPLAINER=24-character-id
 LIRA_LYZR_AGENT_SCRIPT_CHECKER=24-character-id
+LIRA_BOLNA_API_KEY=your-bolna-key
+LIRA_BOLNA_AGENT_ID=your-bolna-agent-id
+LIRA_BOLNA_ALLOWED_NUMBERS=9XXXXXXXXX,8XXXXXXXXX
 ```
 
 ```powershell
 npm run desk:cloud
 ```
 
-Open http://127.0.0.1:4310. The first start writes the fictional seed cases to your project.
+Open http://127.0.0.1:4310. The first start writes the policy packs and staff seats; the case list starts empty.
 
 ## 4. Online (Render free web service)
 

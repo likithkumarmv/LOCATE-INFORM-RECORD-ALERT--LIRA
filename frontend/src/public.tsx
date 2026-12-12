@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { org } from "./api";
+import { Brand } from "./art";
 import { Badge, Card, Empty, Field, Form, Select, State, day, useLoad, useText } from "./ui";
 
 interface Place { name: string; walkIn: string; hours: string }
@@ -11,14 +12,14 @@ export function Public({ page, language }: { page: string; language: ReactNode }
   const label = (name: string) => t("pub" + name[0]!.toUpperCase() + name.slice(1));
   return <div className="main">
     <header className="top" style={{ justifyContent: "space-between" }}>
-      <div className="logo"><i>ಲಿ</i> LiRA</div>
+      <Brand />
       <div className="row">{language}<a href="#/">{t("staffSignIn")}</a></div>
     </header>
     <main className="content" id="content">
       <nav className="tabs">{pages.map(name => <a key={name} href={"#/public/" + name} aria-current={page === name ? "page" : undefined}>{label(name)}</a>)}</nav>
       {page === "index" ? <Index /> : page === "check" ? <CheckMessage /> : page === "log" ? <Log /> : page === "law" ? <Law /> : page === "privacy" ? <Privacy /> : <Help />}
     </main>
-    <footer className="foot">{t("footer")} · {t("demo")}</footer>
+    <footer className="foot">{t("footer")}</footer>
   </div>;
 }
 
@@ -42,7 +43,7 @@ function Index() {
   const list = useLoad<{ items: { deceasedName: string; village: string; noticeDate: string }[] }>(query ? "/v1/public/index?" + query : null);
   return <div className="stack"><h1>{t("pubIndex")}</h1>
     <Card><Form submit="searchIndex" onSubmit={values => { setQuery(new URLSearchParams(values).toString()); }}>
-      <Field label="village"><input name="village" defaultValue="ka-demo" required /></Field><Field label="deceasedName"><input name="q" maxLength={60} /></Field>
+      <Field label="village"><select name="village"><option value="ka-demo">{t("pilotVillage")}</option></select></Field><Field label="deceasedName"><input name="q" maxLength={60} /></Field>
     </Form></Card>
     {query && <State loading={list.loading} error={list.error} />}
     {list.data && !list.data.items.length && <Empty />}
