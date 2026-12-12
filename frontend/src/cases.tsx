@@ -1,18 +1,39 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
+import { Land } from "./land";
+import { transition } from "./motion";
 import { org, session, type CaseSummary, type Mutation, type Person, type Readiness } from "./api";
-import { Icon, Progress } from "./art";
-import { Badge, Button, Card, Check, Empty, Field, Form, go, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
+import { Heirs, Icon } from "./art";
+import { Badge, Button, Check, Count, Empty, Field, Form, go, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
 
-/** Heirs heard and readiness, fetched per row so the table appears at once. */
-function RowStatus({ id }: { id: string }) {
+const lanes = ["DRAFT", "FAMILY", "OUTREACH", "SUBMIT", "FROZEN"] as const;
+const laneOf = (stage: string) => stage === "FROZEN" ? "FROZEN" : stage === "DRAFT" ? "DRAFT" : stage === "OUTREACH" ? "OUTREACH" : ["SUBMITTED_TO_VA", "WATCHING"].includes(stage) ? "SUBMIT" : "FAMILY";
+const laneName: Record<string, string> = { DRAFT: "DRAFT", FAMILY: "stepFamily", OUTREACH: "OUTREACH", SUBMIT: "submitted", FROZEN: "frozenCount" };
+
+/** Heirs heard and readiness, fetched per card so the deck appears at once. */
+function CaseStatus({ id }: { id: string }) {
   const { t } = useText();
   const ready = useLoad<Readiness>(org() + "/cases/" + id + "/readiness");
   const people = useLoad<{ items: Person[] }>(org() + "/cases/" + id + "/persons");
   const items = people.data?.items ?? [];
+  const heard = items.filter(person => person.heardAt).length;
   return <>
-    <td style={{ minWidth: "9rem" }}>{people.data ? items.length ? <Progress done={items.filter(person => person.heardAt).length} total={items.length} /> : <span className="muted">{t("noFamily")}</span> : "…"}</td>
-    <td>{ready.data ? <Badge tone={toneFor(ready.data.state)}>{t(ready.data.state)}</Badge> : "…"}</td>
+    <div className="row between">
+      {items.length ? <Heirs people={items} /> : <span className="muted">{people.data ? t("noFamily") : "…"}</span>}
+      {items.length > 0 && <div className="ringmeter" style={{ "--p": (heard / items.length) * 100 } as CSSProperties} title={t("heard")}><span>{heard}/{items.length}</span></div>}
+    </div>
+    {ready.data && <div><Badge tone={toneFor(ready.data.state)}>{t(ready.data.state)}</Badge></div>}
   </>;
+}
+
+function CaseCard({ row, detail, delay, point }: { row: CaseSummary; detail: boolean; delay: number; point: (id: string) => void }) {
+  const { t } = useText();
+  return <a className="casecard tilt" href={"#/case/" + row.id} onPointerEnter={() => point(row.id)} onPointerLeave={() => point("")} onFocus={() => point(row.id)} onBlur={() => point("")} style={{ animationDelay: Math.min(delay, 12) * 45 + "ms" }}>
+    <div className="head"><div><h3>{t("file_" + row.goal)}</h3><code>{row.id.slice(0, 8)}</code></div><Badge tone={row.stage === "FROZEN" ? "bad" : "info"}>{t(row.stage)}</Badge></div>
+    {/* shortcut: status reads for the first 12 cards only; add a summary endpoint when real volumes need it. */}
+    {detail && <CaseStatus id={row.id} />}
+    <span className="muted">{t("updated")} {day(row.updatedAt)}</span>
+  </a>;
 }
 
 function Intake({ close }: { close: () => void }) {
@@ -53,6 +74,9 @@ export function CasesPage() {
   const [query, setQuery] = useState("");
   const [newest, setNewest] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [pointed, setPointed] = useState("");
+  const [view, setView] = useState(localStorage.getItem("view") === "board" ? "board" : "cards");
+  const show = (next: string) => { localStorage.setItem("view", next); transition(() => flushSync(() => setView(next))); };
   const rows = list.data ?? [];
   const groups: Record<string, (row: CaseSummary) => boolean> = {
     allCases: () => true, inOutreach: row => row.stage === "OUTREACH", submitted: row => ["SUBMITTED_TO_VA", "WATCHING"].includes(row.stage), frozenCount: row => row.stage === "FROZEN",
@@ -63,24 +87,27 @@ export function CasesPage() {
     <div className="row between"><h1>{t("navCases")}</h1>
       <div className="row"><Button kind="quiet" onClick={list.reload}>{t("refresh")}</Button>{session!.role === "OPERATOR" && <Button onClick={() => setCreating(true)}><Icon name="plus" />{t("newCase")}</Button>}</div></div>
     {creating && <Intake close={() => setCreating(false)} />}
-    <div className="tiles">{Object.keys(groups).map(key => <button key={key} className="tile" aria-pressed={filter === key} onClick={() => setFilter(key)}>
-      <span className="muted">{t(key === "allCases" ? "total" : key)}</span><strong>{rows.filter(groups[key]!).length}</strong></button>)}</div>
-    <section className="card tablecard">
-      <div className="toolbar"><input type="search" aria-label={t("search")} placeholder={t("search")} value={query} onChange={event => setQuery(event.target.value)} />
-        <span className="muted">{shown.length}</span></div>
-      {list.loading && <>{[1, 2, 3, 4].map(n => <div key={n} className="skeleton" />)}</>}
-      {list.error && <State loading={false} error={list.error} />}
-      {list.data && !shown.length && <Empty>{t(rows.length ? "empty" : "noCases")}</Empty>}
-      {shown.length > 0 && <div className="table"><table>
-        <thead><tr><th>{t("caseColumn")}</th><th>{t("stage")}</th><th>{t("heard")}</th><th>{t("readiness")}</th>
-          <th><button type="button" onClick={() => setNewest(!newest)}>{t("updated")} {newest ? "↓" : "↑"}</button></th></tr></thead>
-        <tbody>{shown.map((row, index) => <tr key={row.id} className="click" onClick={() => go("/case/" + row.id)}>
-          <td><span className="title-cell"><a href={"#/case/" + row.id}>{t("file_" + row.goal)}</a><code>{row.id.slice(0, 8)}</code></span></td>
-          <td><Badge tone={row.stage === "FROZEN" ? "bad" : "info"}>{t(row.stage)}</Badge></td>
-          {/* shortcut: per-row reads for the first 12 only; add a summary endpoint when real volumes need it. */}
-          {index < 12 ? <RowStatus id={row.id} /> : <><td>—</td><td>—</td></>}
-          <td className="muted">{day(row.updatedAt)}</td></tr>)}</tbody>
-      </table></div>}
-    </section>
+    {list.data && <div className="realm night">
+      <Land selected={pointed} center={t("pilotVillage")} onSelect={id => go("/case/" + id)} nodes={shown.slice(0, 12).map(row => ({ id: row.id, token: row.id.slice(0, 4), kin: row.stage, status: t(row.stage),
+        tone: row.stage === "FROZEN" ? "bad" as const : row.stage === "OUTREACH" ? "warn" as const : row.stage === "DRAFT" ? "plain" as const : "ok" as const }))} />
+      <p className="hint">{t("landHint")}</p>
+    </div>}
+    <div className="orbs">{Object.keys(groups).map(key => <button key={key} type="button" className="orb tilt" aria-pressed={filter === key} onClick={() => transition(() => flushSync(() => setFilter(key)))}>
+      <span className="muted">{t(key === "allCases" ? "total" : key)}</span><strong><Count to={rows.filter(groups[key]!).length} /></strong></button>)}</div>
+    <div className="toolbar"><input type="search" aria-label={t("search")} placeholder={t("search")} value={query} onChange={event => setQuery(event.target.value)} />
+      <span className="muted">{shown.length}</span><span className="grow" />
+      <button type="button" className="iconbtn" onClick={() => setNewest(!newest)}>{t("updated")} {newest ? "↓" : "↑"}</button>
+      <div className="seg">{(["cards", "board"] as const).map(name => <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)}>
+        <Icon name={name === "cards" ? "grid" : "board"} />{t(name === "cards" ? "viewCards" : "viewBoard")}</button>)}</div></div>
+    {list.loading && <div className="deck">{[1, 2, 3].map(n => <div key={n} className="skeleton" />)}</div>}
+    {list.error && <State loading={false} error={list.error} />}
+    {list.data && !shown.length && <Empty>{t(rows.length ? "empty" : "noCases")}</Empty>}
+    {shown.length > 0 && (view === "cards"
+      ? <div className="deck">{shown.map((row, index) => <CaseCard key={row.id} row={row} detail={index < 12} delay={index} point={setPointed} />)}</div>
+      : <div className="board">{lanes.map(lane => {
+        const inside = shown.filter(row => laneOf(row.stage) === lane);
+        return <section key={lane} className="lane"><h2>{t(laneName[lane]!)}<span className="muted">{inside.length}</span></h2>
+          {inside.map((row, index) => <CaseCard key={row.id} row={row} detail={shown.indexOf(row) < 12} delay={index} point={setPointed} />)}</section>;
+      })}</div>)}
   </div>;
 }

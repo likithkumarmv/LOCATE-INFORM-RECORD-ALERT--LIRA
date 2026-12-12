@@ -16,7 +16,7 @@ export function Public({ page, language }: { page: string; language: ReactNode }
       <div className="row">{language}<a href="#/">{t("staffSignIn")}</a></div>
     </header>
     <main className="content" id="content">
-      <nav className="tabs">{pages.map(name => <a key={name} href={"#/public/" + name} aria-current={page === name ? "page" : undefined}>{label(name)}</a>)}</nav>
+      <nav className="pills tabs">{pages.map(name => <a key={name} href={"#/public/" + name} aria-current={page === name ? "page" : undefined}>{label(name)}</a>)}</nav>
       {page === "index" ? <Index /> : page === "check" ? <CheckMessage /> : page === "log" ? <Log /> : page === "law" ? <Law /> : page === "privacy" ? <Privacy /> : <Help />}
     </main>
     <footer className="foot">{t("footer")}</footer>

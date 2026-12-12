@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import { org, rememberCase, request, session, type Approval, type CaseSummary, type Outreach, type Person, type Readiness, type Rules } from "./api";
-import { Heirs, Progress } from "./art";
+import { Heirs, Icon } from "./art";
+import type { Node } from "./family";
+import { Land } from "./land";
 import { AlertsTab, AssistTab, ChecksTab, DocumentsTab } from "./case-more";
 import { ContactsTab, OutreachTab, StatementsTab } from "./case-people";
 import { FamilyTab } from "./case-family";
-import { Badge, Button, Card, Check, day, Empty, Field, Form, go, Select, State, useCases, useLoad, useSave, useText } from "./ui";
+import { Badge, Button, Card, Check, day, Empty, Field, Form, go, Select, State, toneFor, useCases, useLoad, useSave, useText } from "./ui";
 
 /** Everything the tabs share. `write` sends the version that was on screen, so a stale page cannot overwrite a newer one. */
 export interface Case {
@@ -26,6 +28,37 @@ export function Pending({ approvals, tokens }: { approvals: Approval[]; tokens: 
   </div>)}</div></Card>;
 }
 
+const toneOf = (status?: string): Node["tone"] => { const tone = toneFor(status); return tone === "ok" || tone === "warn" || tone === "bad" ? tone : "plain"; };
+
+/** The family around the land, with the person you press beside it. */
+function Family({ kase }: { kase: Case }) {
+  const { t } = useText();
+  const { people, outreach } = kase;
+  const [chosen, setChosen] = useState("");
+  const person = people.find(row => row.id === chosen) ?? people[0];
+  if (!person) return null;
+  const queued = (id: string) => Boolean(outreach.find(row => row.personId === id)?.attempts?.some(item => item.channel.includes("CALL") && item.outcome === "QUEUED"));
+  const status = (row: Person) => t(row.contactStatus ?? (row.protected ? "protected" : "NOT_STARTED"));
+  const open = (tab: string) => () => go("/case/" + kase.id + "/" + tab);
+  return <Card title={t("mapTitle")} actions={<span className="muted">{t("mapHint")}</span>}>
+    <div className="stage3d">
+      <Land className="night" center={t("landCentre")} selected={person.id} onSelect={setChosen} nodes={people.map(row => ({ id: row.id, token: row.displayToken, kin: row.relation.kin, ...(row.relation.via ? { via: row.relation.via } : {}),
+        status: status(row), tone: toneOf(row.contactStatus), calling: !row.heardAt && queued(row.id) }))} />
+      <div className="inspect" key={person.id} aria-live="polite">
+        <span className="big">{person.displayToken}</span>
+        <h3>{t(person.relation.kin)} · {t(person.sexReported)}</h3>
+        <Badge tone={toneOf(person.contactStatus)}>{status(person)}</Badge>
+        <span className="muted">{t(person.language ?? "UNKNOWN")} · {t(person.alive)}{person.isApplicant ? " · " + t("applicant") : ""}</span>
+        <div className="row">
+          <Button onClick={open("outreach")}><Icon name="phone" />{t("openOutreach")}</Button>
+          <Button kind="quiet" onClick={open("contacts")}>{t("openContacts")}</Button>
+          <Button kind="quiet" onClick={open("statements")}>{t("openStatements")}</Button>
+        </div>
+      </div>
+    </div>
+  </Card>;
+}
+
 function Overview({ kase }: { kase: Case }) {
   const { t, explain } = useText();
   const { ready, people, rules, outreach, summary, base, tokens } = kase;
@@ -37,10 +70,11 @@ function Overview({ kase }: { kase: Case }) {
   ] as const;
   const next = steps.find(([, done]) => !done);
   return <div className="stack">
-    <Card title={t("journey")}><ol className="steps">{steps.map(([label, done]) => <li key={label} className={done ? "done" : ""}>{t(label)}</li>)}</ol>
+    <Card title={t("journey")}><ol className="steps">{steps.map(([label, done, tab]) => <li key={label} className={done ? "done" : next?.[0] === label ? "now" : ""}><a href={"#/case/" + kase.id + "/" + tab}>{t(label)}</a></li>)}</ol>
       {next && <div className="row" style={{ marginTop: "1rem" }}><span>{t("nextStep")}: <strong>{t(next[0])}</strong></span><Button onClick={() => go("/case/" + kase.id + "/" + next[2])}>{t("next")} →</Button></div>}
     </Card>
     <Pending approvals={kase.approvals} tokens={tokens} />
+    <Family kase={kase} />
     <div className="grid">
       <Card title={t("readiness")} tone={ready.state === "COMPLETE" ? "ok" : "bad"}>
         <p><strong>{t(ready.state)}</strong> — {t(ready.state === "COMPLETE" ? "completeNote" : "incompleteNote")}</p>
@@ -151,15 +185,15 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
           <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id)}>{t("copy")}</button></div>
         <h1>{t("file_" + (summary?.goal ?? "inherit"))}</h1>
       </div>
-      <div className="summary">
-        <div><small>{t("readiness")}</small><span><Badge tone={ready.data.state === "COMPLETE" ? "ok" : "bad"}>{t(ready.data.state)}</Badge></span></div>
-        <div><small>{t("stage")}</small><span>{summary ? <Badge tone={summary.stage === "FROZEN" ? "bad" : "info"}>{t(summary.stage)}</Badge> : "—"}</span></div>
-        <div><small>{t("heard")}</small>{persons.length ? <><Progress done={heard} total={persons.length} /><Heirs people={persons} /></> : <span className="muted">{t("startWithFamily")}</span>}</div>
+      <div className="stats">
+        <div><small>{t("readiness")}</small><Badge tone={ready.data.state === "COMPLETE" ? "ok" : "bad"}>{t(ready.data.state)}</Badge></div>
+        <div><small>{t("stage")}</small>{summary ? <Badge tone={summary.stage === "FROZEN" ? "bad" : "info"}>{t(summary.stage)}</Badge> : "—"}</div>
+        <div><small>{t("heard")}</small>{persons.length ? <Heirs people={persons} /> : <span className="muted">{t("startWithFamily")}</span>}</div>
         <div><small>{t("village")} · {t("version")} {ready.data.version}</small><span>{t("pilotVillage")}</span></div>
       </div>
     </header>
     {frozen && <p className="notice notice-bad" role="alert">{t("frozenBanner")}</p>}
-    <nav className="tabs">{tabs.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
+    <nav className="pills tabs">{tabs.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
       {t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</nav>
     {current === "overview" ? <Overview kase={kase} /> : current === "family" ? <FamilyTab kase={kase} /> : current === "documents" ? <DocumentsTab kase={kase} />
       : current === "contacts" ? <ContactsTab kase={kase} /> : current === "outreach" ? <OutreachTab kase={kase} /> : current === "statements" ? <StatementsTab kase={kase} />

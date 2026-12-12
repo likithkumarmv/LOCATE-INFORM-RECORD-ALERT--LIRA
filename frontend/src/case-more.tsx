@@ -29,8 +29,10 @@ export function DocumentsTab({ kase }: { kase: Case }) {
           <strong>{finding.fieldCode}</strong> · {finding.reason}<div className="row">{finding.sources.map((row, index) => <code key={index}>{row.original}</code>)}</div></div>) : <Empty />}
       </Card>
       <Card title={t("checklist")}>
-        {checklist.data?.guidance.actions.length ? <ul>{checklist.data.guidance.actions.map(action => <li key={action.code}><strong>{action.question}</strong>
-          <div className="muted">{action.deskLabel} · {action.reasonText}</div></li>)}</ul> : <Empty />}
+        {/* The same question can be raised for several records: show it once, with how many. */}
+        {checklist.data?.guidance.actions.length ? <ul>{Object.values(checklist.data.guidance.actions.reduce<Record<string, NonNullable<typeof checklist.data>["guidance"]["actions"]>>((all, action) => { (all[action.question + "|" + action.deskLabel + "|" + action.reasonText] ??= []).push(action); return all; }, {})).map(same => <li key={same[0]!.code}>
+          <strong>{same[0]!.question}</strong>{same.length > 1 && <span className="badge badge-info"> × {same.length}</span>}
+          <div className="muted">{same[0]!.deskLabel} · {same[0]!.reasonText}</div></li>)}</ul> : <Empty />}
       </Card>
     </div>
     {is("OPERATOR") && <div className="grid">
@@ -65,7 +67,7 @@ export function AlertsTab({ kase }: { kase: Case }) {
         <Field label="officialDate"><input name="date" required maxLength={40} /></Field>
         {kind === "BHOOMI_OUTCOME" && <Field label="outcomeTokens"><input name="tokens" /></Field>}
         {kind === "OFFICIAL_NOTICE_DATE" && <Field label="deceasedName"><input name="name" maxLength={120} /></Field>}
-      </Form> : <p className="muted">{t("REVIEWER")}</p>}
+      </Form> : <p className="muted">{t("reviewerRecords")}</p>}
     </Card>
     <Card title={t("alertHistory")}>
       <State loading={outbox.loading} error={outbox.error} />

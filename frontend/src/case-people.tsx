@@ -40,7 +40,7 @@ function HeirCard({ kase, person }: { kase: Case; person: Person }) {
           <p className="muted">{t("maskedNote")} {t("numberHint")}</p>
         </>}
       </details>
-      <details><summary>⋯ {person.displayToken}</summary><div className="stack">
+      <details><summary>{t("moreOptions")} · {person.displayToken}</summary><div className="stack">
         {decides && !person.heardAt && person.contactStatus !== "NOT_REACHED_NOT_INFORMED" && mayAct("NOT_REACHED") &&
           <Button kind="quiet" disabled={kase.busy} onClick={() => void send("not-reached")}>{t(is("OPERATOR") ? "proposeNotReached" : "confirmNotReached")}</Button>}
         {decides && mayAct("ACCEPT_IDENTITY") && <div className="row">

@@ -84,13 +84,13 @@ export function ScriptsPage() {
       {session!.role === "CENTRAL_REVIEWER" && <Card title={t("stageScript")}><Form busy={busy} submit="stageScript" onSubmit={values => save(org() + "/scripts", values)}>
         <Field label="scriptId"><input name="scriptId" required /></Field><Field label="language"><Select name="lang" options={["kn", "en"]} /></Field>
         <Field label="channel"><select name="channel"><option>SMS</option><option>IVR</option></select></Field>
-        <Field label="intendedUse"><select name="intendedUse">{["FIRST_CONTACT", "REMINDER", "STATEMENT", "STATUS", "ALERT", "SAFETY"].map(value => <option key={value}>{value}</option>)}</select></Field>
+        <Field label="intendedUse"><select name="intendedUse">{["FIRST_CONTACT", "REMINDER", "STATEMENT", "STATUS", "ALERT", "SAFETY"].map(value => <option key={value} value={value}>{t("use_" + value)}</option>)}</select></Field>
         <Field label="scriptText" wide><textarea name="text" rows={4} required maxLength={1200} /></Field>
       </Form></Card>}
       <Card title={t("publish")}><Form busy={busy} submit="publish" onSubmit={values => save(org() + "/scripts/" + encodeURIComponent(values.scriptId!) + "/publish", { version: Number(values.version) })}>
         <Field label="scriptId"><input name="scriptId" required /></Field><Field label="version"><input type="number" name="version" min={1} defaultValue={1} required /></Field>
       </Form></Card>
-      <Card title={t("published")}>{list.data?.items.length ? <ul>{list.data.items.map(row => <li key={row.scriptId + row.version + row.lang}>{row.scriptId} v{row.version} · {row.lang} · {row.channel}</li>)}</ul> : <Empty />}</Card>
+      <Card title={t("published")}>{list.data?.items.length ? <ul>{list.data.items.map(row => <li key={row.scriptId + row.version + row.lang}>{row.scriptId} v{row.version} · {t(row.lang)} · {t(row.channel)}</li>)}</ul> : <Empty />}</Card>
     </div>
   </div>;
 }

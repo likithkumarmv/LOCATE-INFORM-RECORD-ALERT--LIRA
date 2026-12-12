@@ -145,3 +145,21 @@ export function Button({ onClick, children, kind, disabled }: { onClick: () => v
 }
 export const day = (iso: string) => iso.slice(0, 10) + " " + iso.slice(11, 16);
 export const go = (path: string) => { location.hash = path; };
+
+/** A number that counts up to its value. */
+export function Count({ to }: { to: number }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setShown(to);
+    let frame = 0;
+    const start = performance.now();
+    const step = (now: number) => {
+      const part = Math.min(1, (now - start) / 700);
+      setShown(Math.round(to * (1 - (1 - part) ** 3)));
+      if (part < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frame);
+  }, [to]);
+  return <>{shown}</>;
+}
