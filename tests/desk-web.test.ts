@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -232,4 +233,63 @@ test("web desk: admins add staff, others cannot, and a wrong password is refused
     const listed = await (await send("/desk/staff", undefined, "admin")).json() as { items: { email: string; role: string }[] };
     assert(listed.items.some(row => row.email === "new@example.org" && row.role === "REVIEWER"));
   } finally { await desk.close(); }
+});
+
+test("web desk with Twilio: signed key presses mark the heir heard, unsigned ones are refused", async () => {
+  const store = new MemoryStore();
+  await store.transaction(async tx => {
+    tx.put(orgPath("lira-demo") + "/members/demo-operator", { uid: "demo-operator", role: "OPERATOR", active: true });
+    tx.put(orgPath("lira-demo") + "/packs/ka-demo", { id: "ka-demo", version: "ka-fictional-v1" });
+    tx.put(orgPath("lira-demo") + "/packs/ka-demo/versions/ka-fictional-v1", fixturePack(day(-1), day(365)));
+  });
+  const dialled: URLSearchParams[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (!String(input).startsWith("https://api.twilio.com/")) return realFetch(input, init);
+    dialled.push(init!.body as URLSearchParams);
+    return new Response(JSON.stringify({ sid: "CA-test" }), { status: 201 });
+  }) as typeof fetch;
+  const secret = "test-auth-token", publicUrl = "https://desk.example.test";
+  const desk = await createDesk({ store, accounts, auth: { async verify() { return "demo-operator"; } },
+    config: loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", LIRA_PUBLIC_URL: publicUrl,
+      LIRA_TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32), LIRA_TWILIO_AUTH_TOKEN: secret, LIRA_TWILIO_FROM: "+15005550006", LIRA_TWILIO_ALLOWED_NUMBERS: "9845000001" }) });
+  await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + (desk.server.address() as AddressInfo).port;
+  const call = async (path: string, body?: object, version?: number) => {
+    const response = await realFetch(origin + path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + token("operator"),
+      ...(body ? { "content-type": "application/json", "idempotency-key": randomUUID() } : {}), ...(version ? { "if-match": '"v' + version + '"' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    assert(response.status < 300, path + " " + response.status);
+    return await response.json() as never;
+  };
+  /** What Twilio would send: the form fields, signed over the public URL. */
+  const twilio = async (url: string, fields: Record<string, string>, key = secret) => {
+    const signature = createHmac("sha1", key).update(url + Object.keys(fields).sort().map(name => name + fields[name]).join("")).digest("base64");
+    const response = await realFetch(origin + url.slice(publicUrl.length), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-twilio-signature": signature }, body: new URLSearchParams(fields) });
+    return { status: response.status, text: await response.text() };
+  };
+  try {
+    const made = await call("/v1/orgs/lira-demo/cases", { goal: "inherit", locale: "kn", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "demo-v1" }) as { id: string };
+    const path = "/v1/orgs/lira-demo/cases/" + made.id;
+    const version = async () => (await call(path + "/readiness") as { version: number }).version;
+    await call(path + "/family/intake", { deceasedSex: "M", people: [{ token: "H1", kin: "CHILD", sex: "M", alive: "ALIVE", label: "child", minor: false, isApplicant: true, language: "kn", ownPhone: true, elderly: false }] }, await version());
+    await call(path + "/family/answers", { religion: "HINDU" }, await version());
+    const id = (await call(path + "/persons") as { items: { id: string }[] }).items[0]!.id;
+    await call(path + "/persons/" + id + "/contacts", { kind: "MOBILE", value: "9845000001", source: "HEIR_SELF" }, await version());
+    await call(path + "/rules/run", {}, await version());
+    await call(path + "/outreach/start", {}, await version());
+    assert.equal((await call("/desk/calls", {}) as { live: number }).live, 1);
+    assert.equal(dialled[0]!.get("To"), "+919845000001");
+    const voice = dialled[0]!.get("Url")!;
+    assert.equal((await twilio(voice, { CallSid: "CA-test" }, "someone-else")).status, 401);
+    let step = await twilio(voice, { CallSid: "CA-test" });
+    assert.match(step.text, /<Gather/);
+    const gather = voice.replace("/voice?", "/gather?");
+    for (const digits of ["1", "2", "1"]) step = await twilio(gather, { Digits: digits });
+    assert.match(step.text, /someone is missing, and nothing is wrong/);
+    for (const digits of ["1", "1"]) step = await twilio(gather, { Digits: digits });
+    assert.match(step.text, /legal aid/);
+    assert.equal((await twilio(dialled[0]!.get("StatusCallback")!, { CallStatus: "completed" })).status, 200);
+    assert.deepEqual(await call("/desk/calls/sync", {}), { pending: [], finished: ["completed"] });
+    assert((await call(path + "/persons") as { items: { heardAt?: string }[] }).items[0]!.heardAt);
+  } finally { globalThis.fetch = realFetch; await desk.close(); }
 });

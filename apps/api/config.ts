@@ -18,6 +18,8 @@ export interface Config {
   lyzr?: { apiKey: string; agentId: string; callLimit: number };
   /** Real calls through Bolna, to listed numbers only, never in a mode that holds real applicants. */
   bolna?: { apiKey: string; agentId: string; allowed: string[] };
+  /** Real calls through Twilio, under the same limits as Bolna; Twilio calls back on publicUrl. */
+  twilio?: { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string };
   webhookToken: string; ladder: LadderSettings;
   /** `realDataApproved` is true only in AUTHORIZED_DESK with the flag, a processor agreement reference and confirmed data residency. */
   ai: { realDataApproved: boolean; perCase: number; perDay: number; live?: { apiKey: string; agentIds: Partial<Record<AgentKey, string>> } };
@@ -79,6 +81,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       fail("Bolna requires a non-production mode, an agent ID and a list of verified Indian mobile numbers");
     }
     bolna = { apiKey: env.LIRA_BOLNA_API_KEY, agentId: env.LIRA_BOLNA_AGENT_ID!, allowed: allowed as string[] };
+  }
+  let twilio: Config["twilio"];
+  if (env.LIRA_TWILIO_ACCOUNT_SID) {
+    const allowed = (env.LIRA_TWILIO_ALLOWED_NUMBERS ?? "").split(",").filter(item => item.trim()).map(item => normalizeNumber("MOBILE", item));
+    const publicUrl = (env.LIRA_PUBLIC_URL ?? "").replace(/\/+$/, "");
+    if (realData(mode) || (env.CI && env.CI !== "false") || !/^AC[0-9a-f]{32}$/i.test(env.LIRA_TWILIO_ACCOUNT_SID) || !env.LIRA_TWILIO_AUTH_TOKEN ||
+      !/^\+[1-9]\d{7,14}$/.test(env.LIRA_TWILIO_FROM ?? "") || !/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(publicUrl) || !allowed.length || allowed.some(item => !item)) {
+      fail("Twilio requires a non-production mode, an account SID, auth token, From number, https LIRA_PUBLIC_URL and a list of verified Indian mobile numbers");
+    }
+    twilio = { accountSid: env.LIRA_TWILIO_ACCOUNT_SID, authToken: env.LIRA_TWILIO_AUTH_TOKEN!, from: env.LIRA_TWILIO_FROM!, allowed: allowed as string[], publicUrl };
   }
   const projectId = env.FIREBASE_PROJECT_ID ?? (mode === "EMULATOR" ? "demo-lira" : "");
   const host = env.LIRA_HOST ?? "127.0.0.1";
@@ -197,7 +209,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookToken = env.LIRA_WEBHOOK_PATH_TOKEN ?? (mode === "EMULATOR" ? "emulator-webhook-token-0000000000000000" : randomBytes(32).toString("hex"));
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
-    mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
+    mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), ...(twilio ? { twilio } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
     ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     raw, reports: flag("ENABLE_REPORT_RELEASE", true), numeric: flag("ENABLE_VALUATION_NUMBERS", true),

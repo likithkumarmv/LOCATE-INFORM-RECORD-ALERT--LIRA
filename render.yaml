@@ -19,6 +19,11 @@ services:
       - { key: LIRA_ADMIN_EMAIL, sync: false }
       - { key: LIRA_HOST_ALLOWLIST, sync: false }
       - { key: LIRA_ORIGIN_ALLOWLIST, sync: false }
+      - { key: LIRA_TWILIO_ACCOUNT_SID, sync: false }
+      - { key: LIRA_TWILIO_AUTH_TOKEN, sync: false }
+      - { key: LIRA_TWILIO_FROM, sync: false }
+      - { key: LIRA_TWILIO_ALLOWED_NUMBERS, sync: false }
+      - { key: LIRA_PUBLIC_URL, sync: false }
       - { key: LIRA_BOLNA_API_KEY, sync: false }
       - { key: LIRA_BOLNA_AGENT_ID, sync: false }
       - { key: LIRA_BOLNA_ALLOWED_NUMBERS, sync: false }

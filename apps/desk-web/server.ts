@@ -16,6 +16,7 @@ import { orgPath } from "../api/core.js";
 import { MemoryTaskQueue } from "../api/adapters/tasks.js";
 import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telephony/bolna.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
+import { TwilioTelephony, twiml } from "../api/adapters/telephony/twilio.js";
 import { MockPhone, type Persona } from "../mock-phone/index.js";
 import { demoOrg, demoPassword, seed } from "../../fixtures/seed.js";
 import { firebaseAccounts, type Accounts } from "./accounts.js";
@@ -51,7 +52,9 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   // The fake phones call the API in-process as localhost:80; browsers never reach the API except through the routes below.
   const inner = hosted ? { ...config, hosts: [...config.hosts, "localhost:80"] } : config;
   const bolna = config.bolna ? new BolnaTelephony(config.webhookToken, config.bolna) : undefined;
-  const telephony = bolna ?? new FakeTelephony(config.webhookToken), tasks = new MemoryTaskQueue();
+  const twilio = config.twilio ? new TwilioTelephony(config.webhookToken, config.twilio) : undefined;
+  const real = twilio ?? bolna;
+  const telephony = real ?? new FakeTelephony(config.webhookToken), tasks = new MemoryTaskQueue();
   // The demo clock starts at 10:30 IST today (inside the calling window) and only jumps forward.
   let skew = Date.parse(new Date().toISOString().slice(0, 10) + "T05:00:00.000Z") - Date.now();
   const clock = () => new Date(Date.now() + skew).toISOString();
@@ -64,7 +67,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     for (let step = 0; step < 500; step++) {
       const next = tasks.pending().filter(task => Date.parse(task.at) <= end).sort((a, b) => a.at.localeCompare(b.at))[0];
       // Never jump the clock while a real phone is ringing, or the ladder would ring it again.
-      if (!next || (bolna?.live.length && next.at > clock())) break;
+      if (!next || (real?.live.length && next.at > clock())) break;
       skew = Math.max(skew, Date.parse(next.at) - Date.now());
       for (const task of tasks.take(clock())) {
         await app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
@@ -72,35 +75,63 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       await phone.run();
     }
     // Counts only: numbers never leave the server.
-    return { calls: telephony.calls.length - before.calls, sms: telephony.sms.length - before.sms, live: bolna?.live.length ?? 0 };
+    return { calls: telephony.calls.length - before.calls, sms: telephony.sms.length - before.sms, live: real?.live.length ?? 0 };
   }
 
   const hook = (path: string, payload: object) => app.inject({ method: "POST", url: "/v1/telephony/fake/" + path, headers: { "x-lira-webhook-token": config.webhookToken }, payload });
   let syncing = false;
-  /** Reads each real call's result from Bolna and feeds it through the same script a keypad call uses. */
+  /** Ends calls that are over. Bolna is asked for its result here; Twilio has already sent each key press. */
   async function syncCalls() {
     const finished: string[] = [];
-    if (bolna && !syncing) {
+    if (real && !syncing) {
       syncing = true;
       try {
-        for (const call of [...bolna.live]) {
+        for (const call of [...real.live]) {
           let extracted: unknown;
-          if (call.executionId) {
+          if (bolna && !twilio && call.executionId) {
             const result = await bolna.execution(call.executionId).catch(() => undefined);
             if (!result?.status) continue;
             call.status = result.status;
             extracted = result.extracted_data;
           }
           if (!finishedCall.has(call.status)) continue;
-          if (call.status === "completed") for (const step of callSteps(extracted)) await hook("gather", { attemptToken: call.attemptToken, ...step });
-          await hook("status", { attemptToken: call.attemptToken, status: ["completed", "no-answer", "busy"].includes(call.status) ? call.status : "failed" });
-          bolna.live.splice(bolna.live.indexOf(call), 1);
+          if (bolna && !twilio && call.status === "completed") for (const step of callSteps(extracted)) await hook("gather", { attemptToken: call.attemptToken, ...step });
+          if (!("reported" in call && call.reported)) await ended(call.attemptToken, call.status);
+          real.live.splice(real.live.indexOf(call as never), 1);
           finished.push(call.status);
         }
       } finally { syncing = false; }
     }
     // Last two digits only: full numbers never reach the browser.
-    return { pending: (bolna?.live ?? []).map(call => ({ hint: "••" + call.to.slice(-2), status: call.status })), finished };
+    return { pending: (real?.live ?? []).map(call => ({ hint: "••" + call.to.slice(-2), status: call.status })), finished };
+  }
+  const ended = (attemptToken: string, status: string) => hook("status", { attemptToken, status: ["completed", "no-answer", "busy"].includes(status) ? status : "failed" });
+
+  /** Twilio's callbacks. The signature, made with the account's auth token, is what lets them in. */
+  async function twilioHook(phone: TwilioTelephony, step: string, request: IncomingMessage, response: ServerResponse) {
+    const form = new URLSearchParams((await body(request)).toString());
+    if (!phone.signed(request.url!, form, String(request.headers["x-twilio-signature"] ?? ""))) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+    const attemptToken = new URL(request.url!, "http://desk.invalid").searchParams.get("call") ?? "";
+    const call = phone.live.find(item => item.attemptToken === attemptToken);
+    if (step === "status") {
+      const status = form.get("CallStatus") ?? "failed";
+      if (!finishedCall.has(status)) return json(response, 200, { ok: true });
+      if (call) { call.status = status; call.reported = true; }
+      await ended(attemptToken, status);
+      return json(response, 200, { ok: true });
+    }
+    const digits = step === "gather" ? form.get("Digits") ?? "" : undefined;
+    if (call) {
+      call.status = "in-progress";
+      if (call.prompt === "ITEM_ANYONE_MISSING") call.answers.missing = digits;
+      if (call.prompt === "ITEM_ANYONE_WRONG") call.answers.wrong = digits;
+    }
+    const result = await hook("gather", { attemptToken, ...(digits === undefined ? {} : { digits }) });
+    if (result.statusCode >= 300) throw new LiRAError(404, "NOT_FOUND");
+    const { prompt } = result.json() as { prompt: string };
+    if (call) call.prompt = prompt;
+    const action = config.twilio!.publicUrl + "/desk/twilio/gather?call=" + encodeURIComponent(attemptToken);
+    return reply(response, 200, "text/xml; charset=utf-8", twiml(prompt, action, call?.answers));
   }
 
   const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer) => {
@@ -138,6 +169,9 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
+    // Before the browser checks: Twilio is not a browser, and every one of these requests must be signed.
+    const callback = /^\/desk\/twilio\/(voice|gather|status)\?/.exec(request.url ?? "");
+    if (twilio && callback && request.method === "POST") return twilioHook(twilio, callback[1]!, request, response);
     // Loopback names only, so a hostile web page cannot reach the desk through DNS rebinding or a cross-site post.
     const host = request.headers.host ?? "";
     const known = hosted ? config.hosts.includes(host) : /^(127\.0\.0\.1|localhost):\d{1,5}$/.test(host);
@@ -156,7 +190,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       const given = await parsed(request);
       const password = String(given.password ?? "");
       if (!password || password.length > 200) throw new LiRAError(401, "SIGN_IN_FAILED");
-      return json(response, 200, { token: await accounts.signIn(emailFrom(given.email), password), org: demoOrg, calling: bolna ? "live" : "simulated" });
+      return json(response, 200, { token: await accounts.signIn(emailFrom(given.email), password), org: demoOrg, calling: real ? "live" : "simulated" });
     }
     if (method === "POST" && url.pathname === "/desk/reset") {
       // The same answer whether or not the address has an account.

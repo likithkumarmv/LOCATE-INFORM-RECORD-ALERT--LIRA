@@ -23,7 +23,7 @@ Use only made-up numbers. The last digit decides what the fake phone does: 3 no 
 1. **Operator**: New case, tick consent, create. Add person so there are three. Set H1 male, H2 female, H3 male. Save family.
 2. Answer the succession questions: religion Hindu, self-acquired, no partition, no will. Save. Press "Work out who must be contacted".
 3. **Heirs & contacts**: under "Phone numbers" for H1, H2, H3 add `9845000001`, `9845000002`, `9845000003`. Only the last two digits are shown afterwards.
-4. **Outreach**: Start outreach, then **Call heirs now**. Without Bolna the call simulator answers: H1 and H2 confirm, H3 does not. With Bolna ([BOLNA_AGENT.md](BOLNA_AGENT.md)) your verified phone rings and the answers appear when the call ends.
+4. **Outreach**: Start outreach, then **Call heirs now**. Without Bolna the call simulator answers: H1 and H2 confirm, H3 does not. With Twilio ([TWILIO.md](TWILIO.md)) or Bolna ([BOLNA_AGENT.md](BOLNA_AGENT.md)) your verified phone rings and the answers appear when the call ends.
 5. **Heirs & contacts**: open "⋯ H3", Propose NOT REACHED. **Overview**: create the fee. Sign out.
 6. **Central reviewer**: the Review queue shows it. Open the case, "⋯ H3", Confirm NOT REACHED. Sign out.
 7. **Operator**: open the case, **Submit**, Propose submission. Sign out.
