@@ -34,7 +34,7 @@ export interface ContactKeys {
 /** Telephony and SMS (spec 7.2). Numbers are passed in only at the moment of sending; adapters must never log them. */
 export interface TelephonyPort {
   readonly provider: "FAKE" | "EXOTEL" | "PLIVO";
-  startCall(input: { attemptToken: string; to: string; scriptVersion: string }): Promise<{ providerRef: string }>;
+  startCall(input: { attemptToken: string; to: string; scriptVersion: string; language?: string }): Promise<{ providerRef: string }>;
   sendSms(input: { templateId: string; vars: Record<string, string>; to: string; attemptToken: string }): Promise<{ providerRef: string }>;
   verifyWebhook(headers: Record<string, string | string[] | undefined>): boolean;
 }

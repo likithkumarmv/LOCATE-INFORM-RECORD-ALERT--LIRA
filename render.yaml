@@ -24,6 +24,7 @@ services:
       - { key: LIRA_TWILIO_FROM, sync: false }
       - { key: LIRA_TWILIO_ALLOWED_NUMBERS, sync: false }
       - { key: LIRA_PUBLIC_URL, sync: false }
+      - { key: LIRA_SARVAM_API_KEY, sync: false }
       - { key: LIRA_BOLNA_API_KEY, sync: false }
       - { key: LIRA_BOLNA_AGENT_ID, sync: false }
       - { key: LIRA_BOLNA_ALLOWED_NUMBERS, sync: false }

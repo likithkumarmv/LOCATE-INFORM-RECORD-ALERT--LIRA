@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { TwilioTelephony, twiml } from "../apps/api/adapters/telephony/twilio.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
@@ -285,11 +286,33 @@ test("web desk with Twilio: signed key presses mark the heir heard, unsigned one
     assert.match(step.text, /<Gather/);
     const gather = voice.replace("/voice?", "/gather?");
     for (const digits of ["1", "2", "1"]) step = await twilio(gather, { Digits: digits });
-    assert.match(step.text, /someone is missing, and nothing is wrong/);
+    assert.match(step.text, /Someone is missing\. Nothing is wrong\./);
     for (const digits of ["1", "1"]) step = await twilio(gather, { Digits: digits });
     assert.match(step.text, /legal aid/);
     assert.equal((await twilio(dialled[0]!.get("StatusCallback")!, { CallStatus: "completed" })).status, 200);
     assert.deepEqual(await call("/desk/calls/sync", {}), { pending: [], finished: ["completed"] });
     assert((await call(path + "/persons") as { items: { heardAt?: string }[] }).items[0]!.heardAt);
   } finally { globalThis.fetch = realFetch; await desk.close(); }
+});
+
+test("Twilio with Sarvam speaks the heir's language, and falls back if Sarvam fails", async () => {
+  const settings = { accountSid: "AC", authToken: "secret", from: "+15005550006", allowed: ["+919845000001"], publicUrl: "https://desk.example.test", sarvamKey: "key" };
+  const languages = new Set<string>();
+  let working = true;
+  const provider = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (!String(url).includes("sarvam")) return new Response(JSON.stringify({ sid: "CA-test" }), { status: 201 });
+    if (!working) return new Response("{}", { status: 429 });
+    languages.add((JSON.parse(String(init!.body)) as { language_code: string }).language_code);
+    return new Response(JSON.stringify({ audios: [Buffer.from("RIFF").toString("base64")] }));
+  }) as typeof fetch;
+  const phone = new TwilioTelephony("token", settings, provider);
+  await phone.startCall({ attemptToken: "a", to: "+919845000001", scriptVersion: "v", language: "ta" });
+  assert.deepEqual([...languages], ["ta-IN"]);
+  const readback = twiml("READBACK_CONFIRM", "https://desk.example.test/next", { missing: "2", wrong: "1" }, phone, "ta");
+  assert.equal(readback.split("<Play>").length - 1, 8); // four clips, asked twice
+  assert.doesNotMatch(readback, /<Say/);
+  assert.equal(phone.recording(/audio\/([0-9a-f]+)\.wav/.exec(readback)![1]!)?.toString(), "RIFF");
+  working = false;
+  await phone.startCall({ attemptToken: "b", to: "+919845000001", scriptVersion: "v", language: "te" });
+  assert.match(twiml("ITEM_ANYONE_MISSING", "https://desk.example.test/next", {}, phone, "te"), /<Say voice="Google.kn-IN/);
 });

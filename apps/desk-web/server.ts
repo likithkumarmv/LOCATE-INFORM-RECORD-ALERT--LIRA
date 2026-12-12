@@ -131,7 +131,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     const { prompt } = result.json() as { prompt: string };
     if (call) call.prompt = prompt;
     const action = config.twilio!.publicUrl + "/desk/twilio/gather?call=" + encodeURIComponent(attemptToken);
-    return reply(response, 200, "text/xml; charset=utf-8", twiml(prompt, action, call?.answers));
+    return reply(response, 200, "text/xml; charset=utf-8", twiml(prompt, action, call?.answers, phone, call?.language));
   }
 
   const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer) => {
@@ -172,6 +172,9 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     // Before the browser checks: Twilio is not a browser, and every one of these requests must be signed.
     const callback = /^\/desk\/twilio\/(voice|gather|status)\?/.exec(request.url ?? "");
     if (twilio && callback && request.method === "POST") return twilioHook(twilio, callback[1]!, request, response);
+    // Twilio fetches the recordings without signing; they hold only the fixed script.
+    const clip = twilio?.recording(/^\/desk\/twilio\/audio\/([0-9a-f]{32})\.wav$/.exec(request.url ?? "")?.[1] ?? "");
+    if (clip && request.method === "GET") return reply(response, 200, "audio/wav", clip);
     // Loopback names only, so a hostile web page cannot reach the desk through DNS rebinding or a cross-site post.
     const host = request.headers.host ?? "";
     const known = hosted ? config.hosts.includes(host) : /^(127\.0\.0\.1|localhost):\d{1,5}$/.test(host);

@@ -1,21 +1,27 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { callLanguage, callScript, clips, type CallLanguage, type Lines } from "./callScript.js";
 import { FakeTelephony } from "./fake.js";
 import type { LiveCall } from "./bolna.js";
 
 /** Real voice calls through Twilio, only to numbers listed by the owner of the deployment (docs/TWILIO.md). */
-export interface TwilioSettings { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string }
-export interface TwilioCall extends LiveCall { prompt?: string; answers: { missing?: string; wrong?: string }; reported?: boolean }
+export interface TwilioSettings { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; sarvamKey?: string }
+export interface TwilioCall extends LiveCall { language?: CallLanguage; prompt?: string; answers: { missing?: string; wrong?: string }; reported?: boolean }
 
 export class TwilioTelephony extends FakeTelephony {
   readonly live: TwilioCall[] = [];
+  /** Sarvam recordings of the fixed script, by clip id. No case data is ever in them. */
+  private readonly recordings = new Map<string, Buffer>();
   constructor(webhookToken: string, private readonly settings: TwilioSettings, private readonly request: typeof fetch = fetch) { super(webhookToken); }
 
   /** A call that cannot be placed is recorded as such; nothing is ever pretended. SMS is not sent by this adapter. */
-  override async startCall(input: { attemptToken: string; to: string; scriptVersion: string }) {
+  override async startCall(input: { attemptToken: string; to: string; scriptVersion: string; language?: string }) {
     const { accountSid, authToken, from, allowed, publicUrl } = this.settings;
     let executionId = "", status = "not-allowed";
+    const language = callLanguage(input.language);
     if (allowed.includes(input.to)) {
       status = "failed";
+      // Record before dialling, so no webhook waits on Sarvam.
+      if (language) await this.record(language);
       const hook = (path: string) => publicUrl + "/desk/twilio/" + path + "?call=" + encodeURIComponent(input.attemptToken);
       try {
         const response = await this.request("https://api.twilio.com/2010-04-01/Accounts/" + accountSid + "/Calls.json", {
@@ -28,8 +34,37 @@ export class TwilioTelephony extends FakeTelephony {
         else console.error("Twilio refused a call (error " + Number(body.code ?? response.status) + ")");
       } catch { console.error("Twilio could not be reached"); }
     }
-    this.live.push({ attemptToken: input.attemptToken, executionId, to: input.to, status, answers: {} });
+    this.live.push({ attemptToken: input.attemptToken, executionId, to: input.to, status, answers: {}, ...(language ? { language } : {}) });
     return { providerRef: executionId || status };
+  }
+
+  private clipId(language: CallLanguage, text: string) { return createHash("sha256").update(language + "|" + text).digest("hex").slice(0, 32); }
+
+  /** A clip that cannot be made is left out; the call then uses Twilio's own voices. */
+  private async record(language: CallLanguage) {
+    if (!this.settings.sarvamKey) return;
+    for (const text of clips(callScript[language])) {
+      const id = this.clipId(language, text);
+      if (this.recordings.has(id)) continue;
+      try {
+        const response = await this.request("https://api.sarvam.ai/text-to-speech", {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+          headers: { "api-subscription-key": this.settings.sarvamKey, "content-type": "application/json" },
+          body: JSON.stringify({ text, language_code: language + "-IN", model: "bulbul:v3", speech_sample_rate: 8000 }) });
+        const audio = ((await response.json()) as { audios?: string[] }).audios?.[0];
+        if (!response.ok || !audio) { console.error("Sarvam refused a clip (status " + response.status + ")"); return; }
+        this.recordings.set(id, Buffer.from(audio, "base64"));
+      } catch { console.error("Sarvam could not be reached"); return; }
+    }
+  }
+
+  recording(id: string) { return this.recordings.get(id); }
+
+  /** The addresses of the recordings for these lines, or nothing unless every one exists. */
+  playlist(language: CallLanguage | undefined, lines: string[]) {
+    if (!language) return undefined;
+    const ids = lines.map(text => this.clipId(language, text));
+    return ids.every(id => this.recordings.has(id)) ? ids.map(id => this.settings.publicUrl + "/desk/twilio/audio/" + id + ".wav") : undefined;
   }
 
   /** Twilio signs the exact public URL plus the sorted form fields with the account's auth token. */
@@ -41,35 +76,33 @@ export class TwilioTelephony extends FakeTelephony {
   }
 }
 
-/** [Kannada, English] for each prompt of the call script. Keypad answers only, so nothing is guessed from speech. */
-const spoken: Record<string, [string, string]> = {
-  OPENING_SAFETY_DPDP: ["ನಮಸ್ಕಾರ. ಇದು ಲಿರಾ. ಕುಟುಂಬದ ಜಮೀನು ದಾಖಲೆಯ ಬಗ್ಗೆ ಕರೆ. ಇದು ಮಾಹಿತಿ ಮಾತ್ರ, ಕಾನೂನು ನೋಟಿಸ್ ಅಲ್ಲ. ನೀವು ಒತ್ತುವ ಉತ್ತರಗಳನ್ನು ಪ್ರಕರಣದಲ್ಲಿ ದಾಖಲಿಸಲಾಗುತ್ತದೆ. ಈಗ ಮಾತನಾಡುವುದು ಸುರಕ್ಷಿತವಾಗಿದ್ದರೆ 1 ಒತ್ತಿ. ನಂತರ ಕರೆ ಬೇಕಿದ್ದರೆ 9. ಸಿಬ್ಬಂದಿಯೊಂದಿಗೆ ಮಾತನಾಡಲು 0.",
-    "This is LiRA, calling about a family land record. This is information, not a legal notice. The keys you press are saved in the case file. If it is safe to talk now, press 1. To be called later, press 9. To speak to a person, press 0."],
-  ITEM_ANYONE_MISSING: ["ಹಕ್ಕುದಾರರಾಗಬೇಕಾದ ಯಾರಾದರೂ ಕುಟುಂಬದ ಪಟ್ಟಿಯಿಂದ ಬಿಟ್ಟುಹೋಗಿದ್ದಾರೆಯೇ? ಯಾರೂ ಇಲ್ಲದಿದ್ದರೆ 1. ಯಾರೋ ಬಿಟ್ಟುಹೋಗಿದ್ದರೆ 2. ಪಟ್ಟಿಗೆ ಆಕ್ಷೇಪಣೆ ಇದ್ದರೆ 3.",
-    "Is anyone who should inherit missing from the family list? Press 1 if nobody is missing, 2 if someone is missing, 3 if you dispute the list."],
-  ITEM_ANYONE_WRONG: ["ದಾಖಲೆಯಲ್ಲಿ ಏನಾದರೂ ತಪ್ಪಿದೆಯೇ? ತಪ್ಪಿಲ್ಲದಿದ್ದರೆ 1. ತಪ್ಪಿದ್ದರೆ 2. ಆಕ್ಷೇಪಣೆ ಇದ್ದರೆ 3.",
-    "Is anything in the family details wrong? Press 1 if nothing is wrong, 2 if something is wrong, 3 if you dispute it."],
-  READBACK_CONFIRM: ["ಇದು ಸರಿಯಾಗಿದ್ದರೆ 1 ಒತ್ತಿ. ಮತ್ತೆ ಉತ್ತರಿಸಲು 2.", "If this is right, press 1. To answer again, press 2."],
-  CONSENT_RECORD_RETAIN_ALERT: ["ನಿಮ್ಮ ಉತ್ತರವನ್ನು ಉಳಿಸಿಕೊಂಡು, ದಾಖಲೆ ಬದಲಾದರೆ ನಿಮಗೆ ತಿಳಿಸಬಹುದೇ? ಹೌದಾದರೆ 1, ಬೇಡವಾದರೆ 2.", "May we keep your answer and tell you if this record changes? Press 1 for yes, 2 for no."],
-  CLOSE_RECEIPT_AND_LEGAL_AID: ["ಧನ್ಯವಾದಗಳು. ನಿಮ್ಮ ಉತ್ತರ ದಾಖಲಾಗಿದೆ. ಜಿಲ್ಲಾ ಕಾನೂನು ಸೇವಾ ಪ್ರಾಧಿಕಾರದಿಂದ ಉಚಿತ ಕಾನೂನು ನೆರವು ಸಿಗುತ್ತದೆ.", "Thank you. Your answer is recorded. Free legal aid is available from the District Legal Services Authority."],
-  LATER_GOODBYE: ["ಸರಿ. ಧನ್ಯವಾದಗಳು.", "All right. Thank you."],
-};
-const said = { missing: { "1": ["ಯಾರೂ ಬಿಟ್ಟುಹೋಗಿಲ್ಲ", "nobody is missing"], "2": ["ಯಾರೋ ಬಿಟ್ಟುಹೋಗಿದ್ದಾರೆ", "someone is missing"], "3": ["ಪಟ್ಟಿಗೆ ಆಕ್ಷೇಪಣೆ ಇದೆ", "you dispute the list"] },
-  wrong: { "1": ["ತಪ್ಪಿಲ್ಲ", "nothing is wrong"], "2": ["ತಪ್ಪಿದೆ", "something is wrong"], "3": ["ಆಕ್ಷೇಪಣೆ ಇದೆ", "you dispute the details"] } } as const;
 const xml = (text: string) => text.replace(/[&<>"]/g, mark => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" })[mark]!);
-const say = (kannada: string, english: string) => '<Say voice="Google.kn-IN-Standard-A" language="kn-IN">' + xml(kannada) + '</Say><Say voice="Google.en-IN-Standard-A" language="en-IN">' + xml(english) + "</Say>";
+const say = (voice: string, text: string) => '<Say voice="Google.' + voice + '-Standard-A" language="' + voice + '">' + xml(text) + "</Say>";
 
-/** The instructions for one step. Silence repeats the question once, then ends the call without recording an answer. */
-export function twiml(prompt: string, action: string, answers: TwilioCall["answers"] = {}) {
-  let [kannada, english] = spoken[prompt] ?? spoken.LATER_GOODBYE!;
-  if (prompt === "CLOSE_RECEIPT_AND_LEGAL_AID" || prompt === "LATER_GOODBYE") return "<Response>" + say(kannada, english) + "<Hangup/></Response>";
-  if (prompt === "READBACK_CONFIRM") {
-    const missing = said.missing[answers.missing as "1"], wrong = said.wrong[answers.wrong as "1"];
-    // An heir is only marked heard after hearing their own answers back (V2); without them, stop here.
-    if (!missing || !wrong) return "<Response><Hangup/></Response>";
-    kannada = "ನೀವು ಹೇಳಿದ್ದು: " + missing[0] + ", " + wrong[0] + ". " + kannada;
-    english = "You said: " + missing[1] + ", and " + wrong[1] + ". " + english;
+/** The lines of one step in one language. An heir is only marked heard after hearing their own answers back (V2). */
+function linesFor(prompt: keyof Lines, lines: Lines, answers: TwilioCall["answers"]) {
+  if (prompt !== "READBACK_CONFIRM") return [lines[prompt] as string];
+  const missing = lines.missing[Number(answers.missing) - 1], wrong = lines.wrong[Number(answers.wrong) - 1];
+  return missing && wrong ? [lines.youSaid, missing, wrong, lines.READBACK_CONFIRM] : undefined;
+}
+
+/**
+ * The instructions for one step, spoken from the heir's-language recordings when there are any, otherwise in
+ * Kannada then English. Silence repeats the question once, then ends the call without recording an answer.
+ */
+export function twiml(prompt: string, action: string, answers: TwilioCall["answers"] = {}, phone?: TwilioTelephony, language?: CallLanguage) {
+  const step = (prompt in callScript.en ? prompt : "LATER_GOODBYE") as keyof Lines;
+  const own = language && linesFor(step, callScript[language], answers);
+  const urls = own && phone?.playlist(language, own);
+  let voiced: string;
+  if (urls) voiced = urls.map(url => "<Play>" + xml(url) + "</Play>").join("");
+  else {
+    const kannada = linesFor(step, callScript.kn, answers), english = linesFor(step, callScript.en, answers);
+    // Without both answers there is nothing to read back, so stop here.
+    if (!kannada || !english) return "<Response><Hangup/></Response>";
+    voiced = say("kn-IN", kannada.join(" ")) + say("en-IN", english.join(" "));
   }
-  const ask = '<Gather input="dtmf" numDigits="1" timeout="8" action="' + xml(action) + '">' + say(kannada, english) + "</Gather>";
+  if (step === "CLOSE_RECEIPT_AND_LEGAL_AID" || step === "LATER_GOODBYE") return "<Response>" + voiced + "<Hangup/></Response>";
+  const ask = '<Gather input="dtmf" numDigits="1" timeout="8" action="' + xml(action) + '">' + voiced + "</Gather>";
   return "<Response>" + ask + ask + "<Hangup/></Response>";
 }

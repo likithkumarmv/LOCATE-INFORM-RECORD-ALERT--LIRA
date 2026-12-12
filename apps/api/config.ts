@@ -19,7 +19,7 @@ export interface Config {
   /** Real calls through Bolna, to listed numbers only, never in a mode that holds real applicants. */
   bolna?: { apiKey: string; agentId: string; allowed: string[] };
   /** Real calls through Twilio, under the same limits as Bolna; Twilio calls back on publicUrl. */
-  twilio?: { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string };
+  twilio?: { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; sarvamKey?: string };
   webhookToken: string; ladder: LadderSettings;
   /** `realDataApproved` is true only in AUTHORIZED_DESK with the flag, a processor agreement reference and confirmed data residency. */
   ai: { realDataApproved: boolean; perCase: number; perDay: number; live?: { apiKey: string; agentIds: Partial<Record<AgentKey, string>> } };
@@ -90,7 +90,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       !/^\+[1-9]\d{7,14}$/.test(env.LIRA_TWILIO_FROM ?? "") || !/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(publicUrl) || !allowed.length || allowed.some(item => !item)) {
       fail("Twilio requires a non-production mode, an account SID, auth token, From number, https LIRA_PUBLIC_URL and a list of verified Indian mobile numbers");
     }
-    twilio = { accountSid: env.LIRA_TWILIO_ACCOUNT_SID, authToken: env.LIRA_TWILIO_AUTH_TOKEN!, from: env.LIRA_TWILIO_FROM!, allowed: allowed as string[], publicUrl };
+    twilio = { accountSid: env.LIRA_TWILIO_ACCOUNT_SID, authToken: env.LIRA_TWILIO_AUTH_TOKEN!, from: env.LIRA_TWILIO_FROM!, allowed: allowed as string[], publicUrl, ...(env.LIRA_SARVAM_API_KEY ? { sarvamKey: env.LIRA_SARVAM_API_KEY } : {}) };
   }
   const projectId = env.FIREBASE_PROJECT_ID ?? (mode === "EMULATOR" ? "demo-lira" : "");
   const host = env.LIRA_HOST ?? "127.0.0.1";

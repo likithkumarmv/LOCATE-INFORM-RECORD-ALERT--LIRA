@@ -1,6 +1,6 @@
 # Real calls with Twilio
 
-LiRA rings an heir's phone, asks the questions in Kannada and then English, and records the **keys they press**. Nothing is guessed from speech. An heir counts as heard only after pressing 1 on the read-back of their own answers.
+LiRA rings an heir's phone, asks the questions (in Kannada and then English, or in the heir's own language with Sarvam), and records the **keys they press**. Nothing is guessed from speech. An heir counts as heard only after pressing 1 on the read-back of their own answers.
 
 ## What the free trial allows
 
@@ -30,6 +30,12 @@ Put the SID, token and From number in `backend/.env`, then ring your own verifie
 ```powershell
 node --env-file=.env scripts/test-call.mjs 9XXXXXXXXX
 ```
+
+## The heir's own language (Sarvam, optional)
+
+Set `LIRA_SARVAM_API_KEY` (from [dashboard.sarvam.ai](https://dashboard.sarvam.ai)). Each family member's **language** on the Family tab then decides the voice: Kannada, English, Tamil, Telugu or Marathi. Other languages, or any Sarvam failure, fall back to Kannada then English. Only the fixed script is sent to Sarvam; no names, numbers or case details. The first call in a language takes a few seconds longer while the voice is prepared.
+
+The Tamil, Telugu and Marathi wording has not been checked by a native speaker. Have it checked before real use (`apps/api/adapters/telephony/callScript.ts`).
 
 ## Try it
 

@@ -186,7 +186,8 @@ export class Outreach {
     const token = this.token(loaded, attempt.id);
     const to = await this.keys.open(point.cipher);
     loaded.tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, startedAt: now, script: attempt.script ?? { step: "OPENING", answers: {} } });
-    return async () => { await this.telephony.startCall({ attemptToken: token, to, scriptVersion }); };
+    const language = loaded.person.language;
+    return async () => { await this.telephony.startCall({ attemptToken: token, to, scriptVersion, ...(language ? { language } : {}) }); };
   }
 
   private verify(headers: Record<string, string | string[] | undefined>) {
