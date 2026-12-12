@@ -479,6 +479,8 @@ export async function buildApp(deps: Dependencies) {
   route({ method: "POST", path: org + "/log/witness", summary: "Witness reports an observed head", body: h.witnessInput, response: s.mutation, mutate: true },
     async ({ scope, write, body }) => translog.witness(scope, write, body));
   // v2 M5: readiness gate, two-person decisions, freeze, referrals, submit to VA, evidence pack.
+  route({ method: "GET", path: kase + "/approvals", summary: "Two-person decisions: who proposed what, and whether it was applied", response: h.approvalList },
+    async ({ scope }) => files.approvals(scope));
   route({ method: "GET", path: kase + "/readiness", summary: "COMPLETE or INCOMPLETE, with reasons", response: h.readinessView },
     async ({ scope }) => files.readiness(scope));
   route({ method: "POST", path: kase + "/persons/:personId/not-reached", summary: "Propose or confirm (second person) that a heir was not reached",

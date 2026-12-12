@@ -126,7 +126,7 @@ export class Heirs {
       const flags = await reader.list<Flag>(casePath(scope.org, scope.id) + "/flags", { order: "createdAt", limit: 60 });
       return { revision: result.revision, checkedAt: result.checkedAt, contactList: result.contactList,
         openQuestions: result.openQuestions, routing: result.routing, flags: flags.map(flag => ({ id: flag.id, kind: flag.kind, persons: flag.persons, raisedBy: flag.raisedBy, closed: Boolean(flag.closedBy) })) };
-    });
+    }, readers);
   }
 
   async list(scope: Scope) {

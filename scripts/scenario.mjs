@@ -18,6 +18,7 @@ const run = (...args) => new Promise((resolve, reject) => {
 let api;
 try {
   if (mode !== "replay") await run("fixtures/seed.ts", "--seed");
+  if (mode === "web") await run("apps/desk-web/server.ts");
   if (mode === "rules") await run("--test", "tests/rules.test.ts");
   if (mode === "integration") await run("--test", "tests/integration.test.ts");
   if (mode === "e2e" || mode === "demo" || mode === "replay") {

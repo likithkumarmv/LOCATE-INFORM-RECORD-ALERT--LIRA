@@ -43,7 +43,14 @@ export class Files {
   }
 
   async readiness(scope: Scope) {
-    return this.core.read(scope, async (_row, reader, now) => ({ ...(await this.state(reader, scope.org, scope.id)).result, checkedAt: now }), readers);
+    return this.core.read(scope, async (row, reader, now) => ({ ...(await this.state(reader, scope.org, scope.id)).result, version: row.version, checkedAt: now }), readers);
+  }
+
+  /** V15: what is waiting for a second person, so the desk can show who proposed and hide the button from them. */
+  async approvals(scope: Scope) {
+    return this.core.read(scope, async (_row, reader, now) => ({ checkedAt: now,
+      items: (await reader.list<Approval>(this.path(scope.org, scope.id, "approvals"), { limit: 200 })).map(row =>
+        ({ kind: row.kind, target: row.target, proposedBy: row.proposedBy, proposedAt: row.proposedAt, state: row.state, mine: row.proposedBy === scope.uid })) }), readers);
   }
 
   private bump(ctx: Context, caseId: string, kind: string, target: string, stage?: CaseRecord["stage"]) {
@@ -66,7 +73,8 @@ export class Files {
       const path = this.path(ctx.org, scope.id, "approvals/" + kind + "-" + target);
       const pending = await ctx.tx.get<Approval>(path);
       const detail = await check(ctx);
-      if (!pending || pending.state !== "PENDING") {
+      // A proposal made on facts that have since changed can never be confirmed, so a proposer may replace it.
+      if (!pending || pending.state !== "PENDING" || (roles.propose.includes(ctx.member.role) && digest(detail) !== digest(pending.detail))) {
         if (!roles.propose.includes(ctx.member.role)) throw conflict("NOTHING_PROPOSED");
         ctx.tx.put(path, { id: kind + "-" + target, kind, target, proposedBy: ctx.member.uid, proposedAt: ctx.now, state: "PENDING", detail } satisfies Approval);
         return { id: target, status: kind + "_PROPOSED", version: this.bump(ctx, scope.id, kind + "_PROPOSED", target) };

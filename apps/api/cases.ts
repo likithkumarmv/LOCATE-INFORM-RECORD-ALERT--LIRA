@@ -57,9 +57,11 @@ export class Cases {
 
   async list(identity: Identity, input: PageInput) {
     return this.core.store.transaction(async tx => {
-      await this.core.member(tx, identity, caseRoles);
+      // Central and safety staff may already open any case; listing them gives their review queue something to start from.
+      const member = await this.core.member(tx, identity, [...caseRoles, "CENTRAL_REVIEWER", "SAFETY_LEAD"]);
+      const everyCase = !caseRoles.includes(member.role);
       const page = await this.core.page<CaseRecord>(tx, orgPath(identity.org) + "/cases", input,
-        digest([identity.org, identity.uid, "cases"]), this.core.clock(), [["assigned", "array-contains", identity.uid]], "updatedAt", row => row.updatedAt);
+        digest([identity.org, identity.uid, "cases"]), this.core.clock(), everyCase ? undefined : [["assigned", "array-contains", identity.uid]], "updatedAt", row => row.updatedAt);
       const { rows, ...meta } = page;
       return { ...meta, items: rows.filter(row => row.stage !== "WITHDRAWN").map(summary) };
     });

@@ -77,7 +77,7 @@ export const witnessInput = obj({ witness: code, size: positive, rootHash: hash 
 
 // ---------- M5: readiness, two-person rules, freeze, referrals ----------
 const reason = T.String({ pattern: "^[A-Z0-9_]+(:[A-Za-z0-9_-]+)?$" });
-export const readinessView = obj({ state: enumeration(["COMPLETE", "INCOMPLETE"]), reasons: list(reason, 200), checkedAt: timestamp });
+export const readinessView = obj({ state: enumeration(["COMPLETE", "INCOMPLETE"]), reasons: list(reason, 200), version: positive, checkedAt: timestamp });
 export const closeFlagInput = obj({ reason: code });
 export const identityInput = obj({ tier: enumeration(identityTiers.filter(tier => tier !== "NONE")) });
 export const freezeInput = obj({ reasonCode: code });
@@ -85,6 +85,9 @@ export const referralInput = obj({ personId: id, to: enumeration(["DLSA", "TAHSI
   kind: enumeration(["LEGAL_AID", "OBJECTION_HELP", "MEDIATION", "PERSONAL_LAW_REVIEW"]) });
 export const evidencePack = obj({ head: treeHead, pending: T.Integer({ minimum: 0 }), footer: T.String({ maxLength: 200 }),
   items: list(obj({ statementId: id, version: positive, status: code, leafIndex: T.Integer({ minimum: 0 }), leafHash: hash, proof: list(hash, 64) }), 500) });
+
+export const approvalList = obj({ checkedAt: timestamp, items: list(obj({ kind: code, target: code, proposedBy: code, proposedAt: timestamp,
+  state: enumeration(["PENDING", "APPLIED"]), mine: T.Boolean() }), 200) });
 
 // ---------- M6: alerts ----------
 export const officialAlertInput = obj({ kind: enumeration(["OFFICIAL_NOTICE_DATE", "BHOOMI_OUTCOME", "CHARGE_DETECTED"]),

@@ -1,0 +1,165 @@
+import { useEffect, useState } from "react";
+import { org, rememberCase, request, session, type Approval, type CaseSummary, type Outreach, type Person, type Readiness, type Rules } from "./api";
+import { AlertsTab, AssistTab, ChecksTab, DocumentsTab } from "./case-more";
+import { ContactsTab, OutreachTab, StatementsTab } from "./case-people";
+import { FamilyTab } from "./case-family";
+import { Badge, Button, Card, Check, day, Empty, Field, Form, go, Select, State, useCases, useLoad, useSave, useText } from "./ui";
+
+/** Everything the tabs share. `write` sends the version that was on screen, so a stale page cannot overwrite a newer one. */
+export interface Case {
+  id: string; base: string; summary?: CaseSummary; ready: Readiness; people: Person[]; rules?: Rules; outreach: Outreach[]; approvals: Approval[];
+  tokens: Record<string, string>; busy: boolean; reload: () => void;
+  write: <T = unknown>(path: string, body?: unknown) => Promise<T | undefined>;
+}
+
+const is = (...roles: string[]) => roles.includes(session!.role);
+
+/** Who proposed what, and that a second person is needed (V15). */
+export function Pending({ approvals, tokens }: { approvals: Approval[]; tokens: Record<string, string> }) {
+  const { t } = useText();
+  const open = approvals.filter(row => row.state === "PENDING");
+  if (!open.length) return null;
+  return <Card title={t("pendingTitle")} tone="warn"><div className="stack">{open.map(row => <div key={row.kind + row.target}>
+    <strong>{t(row.kind)}{tokens[row.target] ? " · " + tokens[row.target] : ""}</strong>{" "}<Badge tone="warn">{t("waitingSecond")}</Badge>
+    <div className="muted">{t("proposedBy")}: {row.proposedBy} · {day(row.proposedAt)}{row.mine ? " · " + t("yours") : ""}</div>
+  </div>)}</div></Card>;
+}
+
+function Overview({ kase }: { kase: Case }) {
+  const { t, explain } = useText();
+  const { ready, people, rules, outreach, summary, base, tokens } = kase;
+  const payments = useLoad<{ items: { id: string; amountPaise: string; state: string; waiverReason?: string }[] }>(is("OPERATOR", "REVIEWER", "CENTRAL_REVIEWER") ? base + "/payments" : null);
+  const reached = people.filter(person => person.heardAt).length;
+  const steps = [
+    ["stepFamily", people.length > 0, "family"], ["stepContacts", outreach.length > 0, "contacts"], ["stepRules", Boolean(rules), "family"],
+    ["stepOutreach", reached > 0, "outreach"], ["stepSubmit", ["SUBMITTED_TO_VA", "WATCHING"].includes(summary?.stage ?? ""), "submit"],
+  ] as const;
+  const next = steps.find(([, done]) => !done);
+  return <div className="stack">
+    <Card title={t("journey")}><ol className="steps">{steps.map(([label, done]) => <li key={label} className={done ? "done" : ""}>{t(label)}</li>)}</ol>
+      {next && <div className="row" style={{ marginTop: "1rem" }}><span>{t("nextStep")}: <strong>{t(next[0])}</strong></span><Button onClick={() => go("/case/" + kase.id + "/" + next[2])}>{t("next")} →</Button></div>}
+    </Card>
+    <Pending approvals={kase.approvals} tokens={tokens} />
+    <div className="grid">
+      <Card title={t("readiness")} tone={ready.state === "COMPLETE" ? "ok" : "bad"}>
+        <p><strong>{t(ready.state)}</strong> — {t(ready.state === "COMPLETE" ? "completeNote" : "incompleteNote")}</p>
+        <ul>{ready.reasons.map(reason => <li key={reason}>{explain(reason, tokens)}</li>)}</ul>
+      </Card>
+      <div className="stack">
+        {people.length > 0 && <Card title={t("heard")}><p><strong>{reached} / {people.length}</strong></p>
+          <div className="bar" role="progressbar" aria-valuenow={reached} aria-valuemin={0} aria-valuemax={people.length}><i style={{ width: (reached / people.length) * 100 + "%" }} /></div></Card>}
+        {payments.data && <Card title={t("fee")}><p className="muted">{t("feeNote")}</p>
+          {payments.data.items.map(row => <p key={row.id}><strong>₹{Number(row.amountPaise) / 100}</strong> <Badge tone="ok">{t(row.state)}{row.waiverReason ? " – " + t(row.waiverReason) : ""}</Badge></p>)}
+          {is("OPERATOR") && !payments.data.items.length && <Form busy={kase.busy} submit="createFee" onSubmit={async values => {
+            const made = await kase.write("/payments", { ...(values.bpl ? { bpl: true } : {}), ...(values.heirWatch ? { heirWatch: true } : {}) });
+            payments.reload();
+            return made;
+          }}><Check name="bpl" label="bpl" /><Check name="heirWatch" label="heirWatch" /></Form>}
+        </Card>}
+      </div>
+    </div>
+  </div>;
+}
+
+function Submit({ kase }: { kase: Case }) {
+  const { t, explain } = useText();
+  const { ready, tokens, base, approvals, people, write, busy } = kase;
+  const [note, setNote] = useState("");
+  const pending = approvals.find(row => row.kind === "SUBMIT_TO_VA" && row.state === "PENDING");
+  const frozen = ready.reasons.includes("FROZEN");
+  const referrable = people.map(person => person.id);
+  const [refer, setRefer] = useState("");
+  const [kind, setKind] = useState("LEGAL_AID");
+  const mediationBlocked = people.some(person => person.minor || !person.heardAt);
+  return <div className="stack">
+    <Pending approvals={approvals} tokens={tokens} />
+    <Card title={t("submitTitle")}>
+      <p className="muted">{t("twoPeople")}</p>
+      <p><Badge tone={ready.state === "COMPLETE" ? "ok" : "bad"}>{t(ready.state)}</Badge></p>
+      <details><summary>{t("reasons")} ({ready.reasons.length})</summary><ul>{ready.reasons.map(reason => <li key={reason}>{explain(reason, tokens)}</li>)}</ul></details>
+      <div className="row">
+        {is("OPERATOR") && !pending && <Button disabled={busy || frozen} onClick={() => void write("/submit-to-va")}>{t("proposeSubmit")}</Button>}
+        {is("OPERATOR") && pending && <Button kind="quiet" disabled={busy} onClick={() => void write("/submit-to-va")}>{t("proposeSubmit")}</Button>}
+        {is("REVIEWER") && pending && !pending.mine && <Button disabled={busy || frozen} onClick={() => void write("/submit-to-va")}>{t("confirmSubmit")}</Button>}
+        {!is("ADMIN", "DLSA_PARTNER") && <Button kind="quiet" onClick={async () => {
+          try {
+            const link = document.createElement("a");
+            link.href = URL.createObjectURL(await request<Blob>(base + "/va-packet/pdf"));
+            link.download = "lira-va-file.pdf";
+            link.click();
+            URL.revokeObjectURL(link.href);
+          } catch (error) { setNote(t((error as Error).message)); }
+        }}>↓ {t("vaPdf")}</Button>}
+        {is("CENTRAL_REVIEWER") && <Button kind="quiet" onClick={async () => {
+          try {
+            const pack = await request<{ items: unknown[]; footer: string }>(base + "/evidence-pack");
+            setNote(pack.items.length + " " + t("inLog"));
+          } catch (error) { setNote(t((error as Error).message)); }
+        }}>{t("evidence")}</Button>}
+      </div>
+      {note && <p className="notice" role="status">{note}</p>}
+    </Card>
+    <div className="grid">
+      {is("REVIEWER", "SAFETY_LEAD") && <Card title={frozen ? t("unfreeze") : t("freeze")}>
+        {frozen ? <Button disabled={busy} onClick={() => void write("/unfreeze")}>{t("unfreeze")}</Button>
+          : <Form busy={busy} submit="freeze" onSubmit={values => write("/freeze", { reasonCode: values.reasonCode })}>
+            <Field label="reason"><Select name="reasonCode" options={["HEIR_OBJECTION", "COERCION_CONCERN", "FRAUD_CONCERN"]} /></Field></Form>}
+      </Card>}
+      {is("OPERATOR", "CENTRAL_REVIEWER") && referrable.length > 0 && <Card title={t("referrals")}>
+        {mediationBlocked && <p className="notice notice-warn">{t("mediationBlocked")}</p>}
+        <Form busy={busy} submit="refer" onSubmit={values => write("/referrals", { personId: refer || referrable[0], to: values.to, kind })}>
+          <Field label="person"><Select options={referrable} value={refer || referrable[0]} onChange={setRefer} label={id => tokens[id] ?? id} /></Field>
+          <Field label="referTo"><Select name="to" options={["DLSA", "TAHSILDAR", "RI", "ADVOCATE_PANEL", "ONE_STOP_CENTRE"]} /></Field>
+          <Field label="referKind"><Select value={kind} onChange={setKind} options={["LEGAL_AID", "OBJECTION_HELP", "PERSONAL_LAW_REVIEW", ...(mediationBlocked ? [] : ["MEDIATION"])]} /></Field>
+        </Form>
+      </Card>}
+    </div>
+  </div>;
+}
+
+export function CasePage({ id, tab }: { id: string; tab: string }) {
+  const { t } = useText();
+  const base = org() + "/cases/" + encodeURIComponent(id);
+  const ready = useLoad<Readiness>(base + "/readiness");
+  const list = useCases(!is("ADMIN", "DLSA_PARTNER"));
+  const people = useLoad<{ items: Person[] }>(base + "/persons");
+  const rules = useLoad<Rules>(people.data?.items.length ? base + "/rules" : null);
+  const outreach = useLoad<{ items: Outreach[] }>(base + "/outreach");
+  const approvals = useLoad<{ items: Approval[] }>(base + "/approvals");
+  const reload = () => { ready.reload(); list.reload(); people.reload(); rules.reload(); outreach.reload(); approvals.reload(); };
+  const { save, busy } = useSave(reload);
+  useEffect(() => { if (ready.data) rememberCase(id, ready.data.version); }, [id, ready.data]);
+  if (!ready.data || !people.data) return <State loading={!ready.error} error={ready.error ?? people.error} />;
+
+  const summary = list.data?.find(row => row.id === id);
+  const persons = people.data.items;
+  const kase: Case = {
+    id, base, summary, ready: ready.data, people: persons, rules: rules.data, outreach: outreach.data?.items ?? [], approvals: approvals.data?.items ?? [],
+    tokens: Object.fromEntries(persons.map(person => [person.id, person.displayToken])), busy, reload,
+    write: <T,>(path: string, body: unknown = {}) => save<T>(base + path, body, ready.data!.version),
+  };
+  const tabs = ["overview", "family", "documents", "contacts", "outreach", "statements", "submit", "alerts",
+    ...(summary && summary.goal !== "inherit" ? ["checks"] : []), "assist"].filter(name => name !== "documents" || is("OPERATOR", "REVIEWER"));
+  const current = tabs.includes(tab) ? tab : "overview";
+  const frozen = ready.data.reasons.includes("FROZEN");
+  return <div>
+    <div className="row between">
+      <div>
+        <a href="#/cases">← {t("back")}</a>
+        <h1>{t(summary?.goal ?? "inherit")} · <code>{id.slice(0, 13)}</code></h1>
+        <p className="muted">{summary ? summary.locality + " · " : ""}{t("version")} {ready.data.version} · <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id)}>{t("copy")}</button></p>
+      </div>
+      <div className="row">
+        {summary && <Badge tone="info">{t(summary.stage)}</Badge>}
+        <Badge tone={ready.data.state === "COMPLETE" ? "ok" : "bad"}>{t(ready.data.state)}</Badge>
+      </div>
+    </div>
+    {frozen && <p className="notice notice-bad" role="alert">{t("frozenBanner")}</p>}
+    <nav className="tabs">{tabs.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
+      {t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</nav>
+    {current === "overview" ? <Overview kase={kase} /> : current === "family" ? <FamilyTab kase={kase} /> : current === "documents" ? <DocumentsTab kase={kase} />
+      : current === "contacts" ? <ContactsTab kase={kase} /> : current === "outreach" ? <OutreachTab kase={kase} /> : current === "statements" ? <StatementsTab kase={kase} />
+      : current === "submit" ? <Submit kase={kase} /> : current === "alerts" ? <AlertsTab kase={kase} /> : current === "checks" ? <ChecksTab kase={kase} />
+      : current === "assist" ? <AssistTab kase={kase} /> : <Empty />}
+  </div>;
+}

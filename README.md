@@ -1,5 +1,7 @@
 # LiRA AI backend
 
+Staff web app (source in `frontend`): run `npm run desk:web` and follow [docs/DEMO.md](docs/DEMO.md).
+
 LOCATE INFORM RECORD AND ALERT provides source-linked land-record preparation in Kannada and English. The Fastify and TypeScript backend covers inheritance, sale and borrowing enquiries, reviewed evidence, advisory packets, sandbox acknowledgements and dated follow-up. The demo uses Firebase Auth and Firestore emulators with a fictional Karnataka pilot pack.
 
 ## Local setup

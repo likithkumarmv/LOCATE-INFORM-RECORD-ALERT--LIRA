@@ -1,0 +1,147 @@
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { ApiError, org, request, type CaseSummary, type Page } from "./api";
+import { text } from "./i18n";
+
+export type Lang = "kn" | "en";
+export const LangContext = createContext<Lang>("kn");
+/** `t` translates a key or API code; `explain` also handles "CODE:detail" reasons, mapping person ids to H tokens. */
+export function useText() {
+  const lang = useContext(LangContext);
+  const t = useCallback((key: string) => text[key]?.[lang === "en" ? 0 : 1] ?? key, [lang]);
+  const explain = (code: string, tokens: Record<string, string> = {}) => {
+    const [head = "", ...rest] = code.split(":");
+    const detail = rest.map(part => tokens[part] ?? t(part)).join(", ");
+    return t(head === "FROZEN" ? "FROZEN_REASON" : head) + (detail ? " (" + detail + ")" : "");
+  };
+  return { t, explain, lang };
+}
+
+type Toast = { tone: "info" | "ok" | "bad"; message: string; retry?: () => void };
+export const ToastContext = createContext<(toast: Toast | null) => void>(() => {});
+
+/**
+ * One save: a fixed idempotency key, so "retry" after a dropped connection never creates a second record.
+ * Returns the reply, or undefined when it failed (the form keeps what was typed).
+ */
+export function useSave(reload: () => void = () => {}) {
+  const toast = useContext(ToastContext);
+  const { t } = useText();
+  const [busy, setBusy] = useState(false);
+  const save = async <T,>(path: string, body: unknown, version?: number): Promise<T | undefined> => {
+    const key = crypto.randomUUID();
+    const attempt = async (): Promise<T | undefined> => {
+      setBusy(true);
+      toast({ tone: "info", message: t("saving") });
+      try {
+        const result = await request<T & { status?: string }>(path, { body, version, key });
+        const status = result.status && t(result.status) !== result.status ? " · " + t(result.status) : "";
+        toast({ tone: "ok", message: t("saved") + status });
+        reload();
+        return result;
+      } catch (error) {
+        const { code, status } = error as ApiError;
+        if (status === 0 || status >= 500) toast({ tone: "bad", message: t("notSaved"), retry: () => void attempt() });
+        else toast({ tone: "bad", message: t(code) });
+        if (code === "REVISION_CONFLICT") reload();
+        return undefined;
+      } finally { setBusy(false); }
+    };
+    return attempt();
+  };
+  return { save, busy };
+}
+
+/** Loads a GET and keeps the old data on screen while reloading, so forms below are never remounted. */
+export function useLoad<T>(path: string | null) {
+  const [state, setState] = useState<{ path: string | null; data?: T; error?: ApiError }>({ path });
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!path) return;
+    let live = true;
+    request<T>(path).then(data => { if (live) setState({ path, data }); }, (error: ApiError) => { if (live) setState({ path, error }); });
+    return () => { live = false; };
+  }, [path, tick]);
+  const current = state.path === path ? state : { data: undefined, error: undefined };
+  return { data: current.data, error: current.error, loading: Boolean(path) && !current.data && !current.error, reload: useCallback(() => setTick(value => value + 1), []) };
+}
+
+/** Every case this seat may see, newest first. The API pages oldest first, so all pages are read. */
+export function useCases(enabled = true) {
+  const load = useCallback(async () => {
+    const items: CaseSummary[] = [];
+    let cursor: string | null = null;
+    // shortcut: stops at 500 cases; add newest-first paging to the API when a desk holds more.
+    for (let page = 0; page < 10; page++) {
+      const next: Page<CaseSummary> = await request(org() + "/cases?limit=50" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
+      items.push(...next.items);
+      cursor = next.cursor;
+      if (!cursor) break;
+    }
+    return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, []);
+  const [state, setState] = useState<{ data?: CaseSummary[]; error?: ApiError }>({});
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    let live = true;
+    if (enabled) load().then(data => { if (live) setState({ data }); }, (error: ApiError) => { if (live) setState({ error }); });
+    return () => { live = false; };
+  }, [enabled, load, tick]);
+  return { ...state, loading: enabled && !state.data && !state.error, reload: useCallback(() => setTick(value => value + 1), []) };
+}
+
+export function Card({ title, actions, children, tone }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; tone?: "warn" | "bad" | "ok" }) {
+  return <section className={"card" + (tone ? " card-" + tone : "")}>
+    {(title || actions) && <header className="card-head">{title && <h2>{title}</h2>}<div className="row">{actions}</div></header>}
+    {children}
+  </section>;
+}
+/** Status is always written out; colour only repeats it. */
+export function Badge({ tone = "plain", children }: { tone?: "ok" | "warn" | "bad" | "info" | "plain"; children: ReactNode }) {
+  return <span className={"badge badge-" + tone}>{children}</span>;
+}
+export const toneFor = (status?: string) => status === "HEARD_CONFIRMED" || status === "COMPLETE" || status === "PAID" || status === "CLEAR" ? "ok"
+  : status === "NOT_REACHED_NOT_INFORMED" || status === "INCOMPLETE" || status === "HEARD_DISPUTED" || status === "FROZEN" || status === "RED" ? "bad"
+  : status === "NOT_STARTED" || !status ? "plain" : "warn";
+
+export function Empty({ children }: { children?: ReactNode }) {
+  const { t } = useText();
+  return <p className="empty">{children ?? t("empty")}</p>;
+}
+export function State({ loading, error }: { loading: boolean; error?: ApiError }) {
+  const { t } = useText();
+  if (loading) return <p className="empty" aria-busy="true"><span className="spinner" aria-hidden="true" /> {t("loading")}</p>;
+  return error ? <p className="notice notice-bad">{t(error.code)}</p> : null;
+}
+
+export function Field({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
+  const { t } = useText();
+  return <label className={"field" + (wide ? " field-wide" : "")}><span>{t(label)}</span>{children}</label>;
+}
+export function Select({ name, options, blank, value, onChange, label, required }: {
+  name?: string; options: readonly string[]; blank?: boolean; value?: string; onChange?: (value: string) => void; label?: (value: string) => string; required?: boolean;
+}) {
+  const { t } = useText();
+  return <select name={name} required={required} {...(value === undefined ? {} : { value })} onChange={event => onChange?.(event.target.value)}>
+    {blank && <option value="">—</option>}
+    {options.map(option => <option key={option} value={option}>{(label ?? t)(option)}</option>)}
+  </select>;
+}
+export function Check({ name, label, defaultChecked, required }: { name: string; label: string; defaultChecked?: boolean; required?: boolean }) {
+  const { t } = useText();
+  return <label className="check"><input type="checkbox" name={name} defaultChecked={defaultChecked} required={required} /><span>{t(label)}</span></label>;
+}
+/** A form whose values arrive as an object, blanks left out. It resets only when `onSubmit` reports success. */
+export function Form({ onSubmit, submit, busy, children }: { onSubmit: (values: Record<string, string>) => Promise<unknown> | void; submit: string; busy?: boolean; children?: ReactNode }) {
+  const { t } = useText();
+  const ref = useRef<HTMLFormElement>(null);
+  return <form ref={ref} className="form" onSubmit={async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const values = Object.fromEntries([...new FormData(event.currentTarget)].filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
+    if (await onSubmit(values) !== undefined) ref.current?.reset();
+  }}>{children}<button className="btn" disabled={busy}>{t(submit)}</button></form>;
+}
+export function Button({ onClick, children, kind, disabled }: { onClick: () => void; children: ReactNode; kind?: "quiet" | "danger"; disabled?: boolean }) {
+  return <button type="button" className={"btn" + (kind ? " btn-" + kind : "")} disabled={disabled} onClick={onClick}>{children}</button>;
+}
+export const day = (iso: string) => iso.slice(0, 10) + " " + iso.slice(11, 16);
+export const go = (path: string) => { location.hash = path; };

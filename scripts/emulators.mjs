@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 
 const mode = process.argv[2];
-if (!["rules", "integration", "e2e", "demo", "seed", "replay"].includes(mode)) throw new Error("Unknown emulator command");
+if (!["rules", "integration", "e2e", "demo", "seed", "replay", "web"].includes(mode)) throw new Error("Unknown emulator command");
 if (process.env.LIRA_MODE && process.env.LIRA_MODE !== "EMULATOR" ||
     [process.env.FIREBASE_PROJECT_ID, process.env.GCLOUD_PROJECT, process.env.GOOGLE_CLOUD_PROJECT].some(project => project && project !== "demo-lira") ||
     [process.env.FIRESTORE_EMULATOR_HOST, process.env.FIREBASE_AUTH_EMULATOR_HOST].some(host => host && !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(host)) ||
