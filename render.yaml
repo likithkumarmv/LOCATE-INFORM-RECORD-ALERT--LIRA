@@ -11,12 +11,12 @@ services:
       - { key: LIRA_MODE, value: HOSTED_FIXTURE }
       - { key: GOOGLE_APPLICATION_CREDENTIALS, value: /etc/secrets/firebase-key.json }
       - { key: LIRA_CURSOR_SECRET, generateValue: true }
-      - { key: LIRA_DEMO_PASSWORD, generateValue: true }
       - { key: LIRA_AI_SYNTHETIC_LIVE, value: "true" }
       - { key: LIRA_AI_MAX_CALLS_PER_DAY, value: "100" }
       - { key: FIREBASE_PROJECT_ID, sync: false }
       - { key: LIRA_APPROVED_PROJECT_ID, sync: false }
       - { key: LIRA_FIREBASE_WEB_API_KEY, sync: false }
+      - { key: LIRA_ADMIN_EMAIL, sync: false }
       - { key: LIRA_HOST_ALLOWLIST, sync: false }
       - { key: LIRA_ORIGIN_ALLOWLIST, sync: false }
       - { key: LIRA_BOLNA_API_KEY, sync: false }

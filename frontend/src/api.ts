@@ -12,11 +12,11 @@ export function setSession(next: Session | null) {
 }
 export const org = () => "/v1/orgs/" + (session?.org ?? "lira-demo");
 
-export async function request<T>(path: string, options: { body?: unknown; version?: number; key?: string } = {}): Promise<T> {
+export async function request<T>(path: string, options: { body?: unknown; version?: number; key?: string; method?: "PATCH" } = {}): Promise<T> {
   const post = options.body !== undefined;
   let response: Response;
   try {
-    response = await fetch(path, { method: post ? "POST" : "GET", headers: {
+    response = await fetch(path, { method: options.method ?? (post ? "POST" : "GET"), headers: {
       ...(session ? { authorization: "Bearer " + session.token } : {}),
       ...(post ? { "content-type": "application/json", "idempotency-key": options.key ?? crypto.randomUUID() } : {}),
       ...(options.version ? { "if-match": '"v' + options.version + '"' } : {}),
@@ -30,9 +30,9 @@ export async function request<T>(path: string, options: { body?: unknown; versio
   return ((response.headers.get("content-type") ?? "").includes("json") ? response.json() : response.blob()) as Promise<T>;
 }
 
-export async function signIn(seat: string) {
+export async function signIn(email: string, password: string) {
   setSession(null);
-  const login = await request<{ token: string; org: string }>("/desk/login", { body: { seat } });
+  const login = await request<{ token: string; org: string }>("/desk/login", { body: { email, password } });
   setSession({ ...login, role: "OPERATOR", uid: "" });
   const me = await request<{ role: Role; uid: string }>(org() + "/me");
   setSession({ ...login, role: me.role, uid: me.uid });

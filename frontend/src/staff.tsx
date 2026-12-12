@@ -100,12 +100,33 @@ export function AdminPage() {
   const audit = useLoad<Page<{ id: string; kind: string; actor: string; occurredAt: string; target?: string }>>(org() + "/audit?limit=25");
   const head = useLoad<{ size: number; rootHash: string; at: string }>(org() + "/log/heads/latest");
   const { save, busy } = useSave(() => { audit.reload(); head.reload(); });
+  const staff = useLoad<{ items: { uid: string; role: string; active: boolean; email: string }[] }>("/desk/staff");
+  const [role, setRole] = useState("OPERATOR");
   const recent = recentCases();
+  const workers = (staff.data?.items ?? []).filter(row => row.active && ["OPERATOR", "REVIEWER"].includes(row.role));
   const [id, setId] = useState(Object.keys(recent).at(-1) ?? "");
   return <div className="stack"><h1>{t("navAdmin")}</h1>
+    <Card title={t("staffTitle")}><p className="muted">{t("staffNote")}</p>
+      <Form busy={busy} submit="addStaff" onSubmit={async values => {
+        const made = await save("/desk/staff", { email: values.email, role });
+        if (made) staff.reload();
+        return made;
+      }}>
+        <Field label="email"><input type="email" name="email" required /></Field>
+        <Field label="staffRole"><Select value={role} onChange={setRole} options={["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD", "ADMIN", "DLSA_PARTNER"]} /></Field>
+      </Form>
+      <State loading={staff.loading} error={staff.error} />
+      {staff.data && <div className="table"><table><thead><tr><th>{t("email")}</th><th>{t("staffRole")}</th><th>{t("accessColumn")}</th><th /></tr></thead>
+        <tbody>{staff.data.items.map(row => <tr key={row.uid}><td>{row.email || row.uid}</td><td>{t(row.role)}</td>
+          <td><Badge tone={row.active ? "ok" : "bad"}>{t(row.active ? "activeStaff" : "blocked")}</Badge></td>
+          <td>{row.uid !== session!.uid && row.role !== "ADMIN" && <Button kind={row.active ? "danger" : "quiet"} disabled={busy} onClick={() => void (async () => {
+            try { await request(org() + "/members/" + row.uid, { method: "PATCH", body: { active: !row.active } }); } finally { staff.reload(); }
+          })()}>{t(row.active ? "deactivate" : "reactivate")}</Button>}</td></tr>)}</tbody></table></div>}
+    </Card>
     <div className="grid">
       <Card title={t("assignTitle")}><p className="muted">{t("assignNote")}</p>
-        <Form busy={busy} submit="assign" onSubmit={values => save(org() + "/cases/" + encodeURIComponent(id.trim()) + "/assign", { staff: ["demo-operator", "demo-reviewer"] }, Number(values.version))}>
+        <Form busy={busy} submit="assign" onSubmit={values => save(org() + "/cases/" + encodeURIComponent(id.trim()) + "/assign", { staff: workers.filter(row => values["to-" + row.uid]).map(row => row.uid) }, Number(values.version))}>
+          <fieldset><legend>{t("assignTo")}</legend>{workers.map(row => <label key={row.uid} className="check"><input type="checkbox" name={"to-" + row.uid} defaultChecked /><span>{row.email || row.uid} · {t(row.role)}</span></label>)}</fieldset>
           <Field label="caseId" wide><input value={id} onChange={event => setId(event.target.value)} list="recent" required /></Field>
           <datalist id="recent">{Object.keys(recent).map(item => <option key={item} value={item} />)}</datalist>
           <Field label="version"><input key={id} type="number" name="version" min={1} defaultValue={recent[id] ?? 1} required /></Field>

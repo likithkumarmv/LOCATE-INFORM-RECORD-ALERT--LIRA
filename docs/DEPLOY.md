@@ -38,7 +38,7 @@ GOOGLE_APPLICATION_CREDENTIALS=C:/path/outside/the/repo/firebase-key.json
 FIREBASE_PROJECT_ID=your-project-id
 LIRA_APPROVED_PROJECT_ID=your-project-id
 LIRA_FIREBASE_WEB_API_KEY=your-web-api-key
-LIRA_DEMO_PASSWORD=choose-a-long-password-of-your-own
+LIRA_ADMIN_EMAIL=you@example.com
 LIRA_CURSOR_SECRET=any-random-text-of-40-characters-or-more
 LIRA_HOST_ALLOWLIST=127.0.0.1:4310
 LIRA_ORIGIN_ALLOWLIST=https://127.0.0.1:4310
@@ -56,7 +56,9 @@ LIRA_BOLNA_ALLOWED_NUMBERS=9XXXXXXXXX,8XXXXXXXXX
 npm run desk:cloud
 ```
 
-Open http://127.0.0.1:4310. The first start writes the policy packs and staff seats; the case list starts empty.
+Open http://127.0.0.1:4310. The first start writes the policy packs, creates one admin account for `LIRA_ADMIN_EMAIL` and emails that address a password link. Open the link (check spam), choose a password, then sign in. The case list starts empty.
+
+**Adding staff.** Sign in as the admin, open **Admin → Staff accounts**, enter an email and a role. The person gets the same kind of link. You need one **Operator** and a different person as **Reviewer** before a file can be submitted, then assign both to the case on the same page. Gmail "plus" addresses (`you+reviewer@gmail.com`) let you try every role with one inbox.
 
 ## 4. Online (Render free web service)
 
@@ -69,4 +71,4 @@ A free service sleeps when idle and takes about a minute to wake: open the link 
 
 ## What the public link allows
 
-Anyone with the link can sign in to any demo desk. That is intended for judging, and is safe only because every record is fictional. Lyzr calls are capped by `LIRA_AI_MAX_CALLS_PER_DAY` (100 in `render.yaml`). Real applicants need the legal approvals the API enforces; do not enter real data.
+Anyone with the link sees the sign-in screen and the public pages. Only people an admin has added can open a desk; there are no shared accounts. Judges need their own account: add their email on the Admin page. Lyzr calls are capped by `LIRA_AI_MAX_CALLS_PER_DAY` (100 in `render.yaml`). Real applicants need the legal approvals the API enforces; do not enter real data.

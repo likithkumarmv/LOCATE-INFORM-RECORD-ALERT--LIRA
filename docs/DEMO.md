@@ -12,6 +12,8 @@ npm run desk:web
 
 This installs and builds the app, then starts everything with an empty case list. Open <http://127.0.0.1:4310>. The page starts in Kannada; the button at the top switches to English. Data is erased when you stop it (Ctrl+C).
 
+**Signing in locally.** Each role has a local account: `demo-operator@lira.invalid`, and the same with `reviewer`, `central`, `safety`, `admin` and `partner`. Their shared local password is `demoPassword` in [fixtures/seed.ts](../fixtures/seed.ts). These accounts exist only in the local emulator. Each "**Role**:" step below means: sign in as that account.
+
 To change the screens with live reload, keep the command above running and run `npm run dev` in `frontend` (<http://127.0.0.1:5173>).
 
 ## Demo script (about 4 minutes)

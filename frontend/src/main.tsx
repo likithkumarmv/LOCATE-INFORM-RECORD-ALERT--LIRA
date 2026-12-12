@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { session, setSession, signIn, type Role } from "./api";
+import { request, session, setSession, signIn, type Role } from "./api";
 import { CasePage } from "./case";
 import { CasesPage } from "./cases";
 import { Public } from "./public";
@@ -21,15 +21,22 @@ const nav: { path: string; label: string; roles: Role[] }[] = [
   { path: "report", label: "navReport", roles: ["CENTRAL_REVIEWER", "SAFETY_LEAD", "ADMIN"] },
   { path: "scripts", label: "navScripts", roles: ["CENTRAL_REVIEWER", "REVIEWER"] },
 ];
-const seats: [string, Role][] = [["operator", "OPERATOR"], ["reviewer", "REVIEWER"], ["central", "CENTRAL_REVIEWER"], ["safety", "SAFETY_LEAD"], ["admin", "ADMIN"], ["partner", "DLSA_PARTNER"]];
-const roleIcon: Record<Role, string> = { OPERATOR: "cases", REVIEWER: "review", CENTRAL_REVIEWER: "report", SAFETY_LEAD: "rights", ADMIN: "admin", DLSA_PARTNER: "partner" };
 const idleMs = 10 * 60_000;
 
-/** The product in one screen, then a desk for each role. */
+/** The product in one screen, then staff sign-in. The role comes from the account, never from a choice on screen. */
 function SignIn({ onDone, language }: { onDone: () => void; language: React.ReactNode }) {
   const { t } = useText();
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState<{ tone: string; text: string } | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [shown, setShown] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true); setNote(null);
+    try { await action(); }
+    catch (failure) { setNote({ tone: "bad", text: (failure as Error).message }); }
+    finally { setBusy(false); }
+  };
   return <main className="signin" id="content">
     <section className="signin-brand">
       <Brand />
@@ -45,9 +52,17 @@ function SignIn({ onDone, language }: { onDone: () => void; language: React.Reac
       <div className="signin-box">
         <h2>{t("signInAs")}</h2>
         <p className="muted">{t("environment")}</p>
-        {error && <p className="notice notice-bad" role="alert">{t(error)}</p>}
-        <div className="roles">{seats.map(([seat, role]) => <button key={seat} className="role" disabled={Boolean(busy)} onClick={() => { setBusy(seat); setError(""); signIn(seat).then(onDone, (failure: Error) => { setError(failure.message); setBusy(""); }); }}>
-          <Icon name={roleIcon[role]} /><span><strong>{t(role)}</strong><span className="muted">{t("role" + role)}</span></span>{busy === seat ? <span className="spinner" /> : <Icon name="arrow" />}</button>)}</div>
+        {note && <p className={"notice notice-" + note.tone} role="alert">{t(note.text)}</p>}
+        <form className="stack" onSubmit={event => { event.preventDefault(); void run(async () => { await signIn(email, password); onDone(); }); }}>
+          <label className="field"><span>{t("email")}</span><input type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} /></label>
+          <label className="field"><span>{t("password")}</span><input type={shown ? "text" : "password"} autoComplete="current-password" required value={password} onChange={event => setPassword(event.target.value)} /></label>
+          <label className="check"><input type="checkbox" checked={shown} onChange={event => setShown(event.target.checked)} /><span>{t("showPassword")}</span></label>
+          <button className="btn" disabled={busy}>{busy && <span className="spinner" />}{t("signIn")}</button>
+          <button type="button" className="btn btn-quiet" disabled={busy || !email} onClick={() => void run(async () => {
+            await request("/desk/reset", { body: { email } });
+            setNote({ tone: "ok", text: "resetSent" });
+          })}>{t("forgot")}</button>
+        </form>
       </div>
     </section>
   </main>;

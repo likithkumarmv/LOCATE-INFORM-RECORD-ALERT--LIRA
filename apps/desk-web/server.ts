@@ -17,21 +17,35 @@ import { MemoryTaskQueue } from "../api/adapters/tasks.js";
 import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telephony/bolna.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
 import { MockPhone, type Persona } from "../mock-phone/index.js";
-import { signIn } from "../desk-cli/client.js";
-import { demoEmail, demoOrg, demoPassword, seed } from "../../fixtures/seed.js";
+import { demoOrg, demoPassword, seed } from "../../fixtures/seed.js";
+import { firebaseAccounts, type Accounts } from "./accounts.js";
 
-export const seats = ["operator", "reviewer", "central", "safety", "admin", "partner"] as const;
-export type Seat = typeof seats[number];
+export const staffRoles = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD", "ADMIN", "DLSA_PARTNER"] as const;
+type StaffRole = typeof staffRoles[number];
+const address = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
 const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
 /** The built staff app (frontend/dist in this repository). */
 const site = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 /** How a fictional phone behaves, chosen by the last digit so the demo operator can pick the story. */
 const personaFor = (number: string): Persona => number.endsWith("3") ? "NO_ANSWER" : number.endsWith("4") ? "SAYS_MISSING" : number.endsWith("5") ? "DISPUTES" : "CONFIRMS";
 
-export interface DeskDeps { config: Config; store: Store; auth: TokenAuth; login: (seat: Seat) => Promise<string> }
+export interface DeskDeps { config: Config; store: Store; auth: TokenAuth; accounts: Accounts }
+
+/** Creates (or re-roles) a staff member and emails them a link to choose their password. */
+export async function addStaff(store: Store, accounts: Accounts, email: string, role: StaffRole, by: string) {
+  const known = await accounts.uidFor(email);
+  if (known && await store.get(orgPath(demoOrg) + "/members/" + known)) throw new LiRAError(409, "STAFF_EXISTS");
+  const uid = await accounts.claim(email), at = new Date().toISOString();
+  await store.transaction(async tx => {
+    tx.put(orgPath(demoOrg) + "/members/" + uid, { uid, role, active: true });
+    tx.put(orgPath(demoOrg) + "/audit/staff-" + uid, { id: "staff-" + uid, kind: "STAFF_ADDED", actor: by, occurredAt: at, target: uid });
+  });
+  await accounts.sendReset(email);
+  return uid;
+}
 
 const demoOnly = "The web desk is a demo: emulator or a fixture-only hosted project";
-export async function createDesk({ config, store, auth, login }: DeskDeps) {
+export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   if (config.mode !== "EMULATOR" && config.mode !== "HOSTED_FIXTURE") throw new Error(demoOnly);
   const hosted = config.mode === "HOSTED_FIXTURE";
   // The fake phones call the API in-process as localhost:80; browsers never reach the API except through the routes below.
@@ -106,6 +120,23 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
     return Buffer.concat(chunks);
   };
 
+  const parsed = async (request: IncomingMessage) => {
+    try { return JSON.parse((await body(request)).toString() || "{}") as Record<string, unknown>; }
+    catch { throw new LiRAError(400, "INVALID_REQUEST"); }
+  };
+  const emailFrom = (value: unknown) => {
+    const email = String(value ?? "").trim().toLowerCase();
+    if (!address.test(email)) throw new LiRAError(400, "INVALID_REQUEST");
+    return email;
+  };
+  /** The staff screen: only an active admin of this organisation. */
+  async function admin(request: IncomingMessage) {
+    const uid = await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
+    const member = await store.get<{ role: string; active: boolean }>(orgPath(demoOrg) + "/members/" + uid);
+    if (!member?.active || member.role !== "ADMIN") throw new LiRAError(403, "FORBIDDEN");
+    return uid;
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse) {
     // Loopback names only, so a hostile web page cannot reach the desk through DNS rebinding or a cross-site post.
     const host = request.headers.host ?? "";
@@ -114,17 +145,35 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
       return json(response, 403, { error: { code: "INVALID_INGRESS" } });
     }
     const url = new URL(request.url ?? "/", "http://desk.invalid");
-    const method = request.method === "POST" ? "POST" : "GET";
-    if (method === "GET" && !url.pathname.startsWith("/v1/")) {
+    const method = request.method === "POST" || request.method === "PATCH" ? request.method : "GET";
+    if (method === "GET" && !url.pathname.startsWith("/v1/") && !url.pathname.startsWith("/desk/")) {
       const path = resolve(site, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
       const type = mime[extname(path)];
       const file = type && path.startsWith(resolve(site) + sep) ? await readFile(path).catch(() => undefined) : undefined;
       return file ? reply(response, 200, type!, file) : json(response, 404, { error: { code: "NOT_FOUND" } });
     }
     if (method === "POST" && url.pathname === "/desk/login") {
-      const seat = (JSON.parse((await body(request)).toString() || "{}") as { seat?: Seat }).seat;
-      if (!seat || !seats.includes(seat)) return json(response, 400, { error: { code: "INVALID_REQUEST" } });
-      return json(response, 200, { token: await login(seat), org: demoOrg, calling: bolna ? "live" : "simulated" });
+      const given = await parsed(request);
+      const password = String(given.password ?? "");
+      if (!password || password.length > 200) throw new LiRAError(401, "SIGN_IN_FAILED");
+      return json(response, 200, { token: await accounts.signIn(emailFrom(given.email), password), org: demoOrg, calling: bolna ? "live" : "simulated" });
+    }
+    if (method === "POST" && url.pathname === "/desk/reset") {
+      // The same answer whether or not the address has an account.
+      await accounts.sendReset(emailFrom((await parsed(request)).email));
+      return json(response, 200, { ok: true });
+    }
+    if (url.pathname === "/desk/staff" && method === "GET") {
+      await admin(request);
+      const members = await store.list<{ uid: string; role: string; active: boolean }>(orgPath(demoOrg) + "/members", { limit: 100 });
+      return json(response, 200, { items: await Promise.all(members.filter(row => (staffRoles as readonly string[]).includes(row.role))
+        .map(async row => ({ uid: row.uid, role: row.role, active: row.active, email: await accounts.email(row.uid) }))) });
+    }
+    if (url.pathname === "/desk/staff" && method === "POST") {
+      const by = await admin(request);
+      const given = await parsed(request);
+      if (!(staffRoles as readonly string[]).includes(String(given.role))) throw new LiRAError(400, "INVALID_REQUEST");
+      return json(response, 200, { uid: await addStaff(store, accounts, emailFrom(given.email), given.role as StaffRole, by) });
     }
     if (method === "POST" && (url.pathname === "/desk/calls" || url.pathname === "/desk/calls/sync")) {
       await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
@@ -137,7 +186,7 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
       const value = request.headers[name];
       if (typeof value === "string") headers[name] = value;
     }
-    const result = await app.inject({ method, url: url.pathname + url.search, headers, ...(method === "POST" ? { payload: await body(request) } : {}) });
+    const result = await app.inject({ method, url: url.pathname + url.search, headers, ...(method !== "GET" ? { payload: await body(request) } : {}) });
     reply(response, result.statusCode, String(result.headers["content-type"] ?? "application/json"), result.rawPayload);
   }
 
@@ -150,37 +199,33 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
   return { server, close: async () => { server.closeAllConnections(); server.close(); await app.close(); } };
 }
 
-/** Password sign-in against the real Identity Toolkit, from the server only: the browser never sees the password or the key. */
-async function cloudSignIn(key: string, email: string, password: string) {
-  const response = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + encodeURIComponent(key), {
-    method: "POST", headers: { "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000),
-    body: JSON.stringify({ email, password, returnSecureToken: true }) });
-  if (!response.ok) throw new LiRAError(503, "AUTHORITY_UNAVAILABLE");
-  return (await response.json() as { idToken: string }).idToken;
-}
-
 if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
   const config = loadConfig();
   const hosted = config.mode === "HOSTED_FIXTURE";
   if (!hosted && config.mode !== "EMULATOR") throw new Error(demoOnly);
-  const key = process.env.LIRA_FIREBASE_WEB_API_KEY ?? "", password = hosted ? process.env.LIRA_DEMO_PASSWORD ?? "" : demoPassword;
-  if (hosted && (!key || password.length < 16 || password === demoPassword)) throw new Error("Set LIRA_FIREBASE_WEB_API_KEY and your own LIRA_DEMO_PASSWORD (16 characters or more)");
+  const key = process.env.LIRA_FIREBASE_WEB_API_KEY ?? "", firstAdmin = (process.env.LIRA_ADMIN_EMAIL ?? "").trim().toLowerCase();
+  if (hosted && (!key || !address.test(firstAdmin))) throw new Error("Set LIRA_FIREBASE_WEB_API_KEY and LIRA_ADMIN_EMAIL");
   const firebase = firebaseServices(config.projectId, !hosted);
-  // The emulator is seeded by `npm run desk:web`; an online project is seeded here. Seeding never overwrites a case.
-  if (hosted) await seed(firebase.store, firebase.auth, new Date().toISOString(), password, false);
-  // Three seats the v1 seed does not create.
-  for (const [seat, role] of [["central", "CENTRAL_REVIEWER"], ["safety", "SAFETY_LEAD"], ["partner", "DLSA_PARTNER"]] as const) {
-    const uid = "demo-" + seat, user = { email: uid + "@lira.invalid", emailVerified: true, password };
-    await firebase.auth.createUser({ uid, ...user }).catch(() => firebase.auth.updateUser(uid, user));
-    await firebase.store.transaction(async tx => { tx.put(orgPath(demoOrg) + "/members/" + uid, { uid, role, active: true }); });
+  const accounts = firebaseAccounts(firebase.auth, key, hosted ? undefined : process.env.FIREBASE_AUTH_EMULATOR_HOST);
+  if (hosted) {
+    // Policy packs only: an online project has no shared accounts and no sample cases. The first admin adds everyone else.
+    await seed(firebase.store, firebase.auth, new Date().toISOString(), null, false);
+    await addStaff(firebase.store, accounts, firstAdmin, "ADMIN", "setup").catch(error => {
+      if (!(error instanceof LiRAError && error.code === "STAFF_EXISTS")) throw error;
+    });
+  } else {
+    // Three local accounts the v1 seed does not create; `npm run desk:web` seeds the rest first.
+    for (const [seat, role] of [["central", "CENTRAL_REVIEWER"], ["safety", "SAFETY_LEAD"], ["partner", "DLSA_PARTNER"]] as const) {
+      const uid = "demo-" + seat, user = { email: uid + "@lira.invalid", emailVerified: true, password: demoPassword };
+      await firebase.auth.createUser({ uid, ...user }).catch(() => firebase.auth.updateUser(uid, user));
+      await firebase.store.transaction(async tx => { tx.put(orgPath(demoOrg) + "/members/" + uid, { uid, role, active: true }); });
+    }
   }
-  const email = (seat: Seat) => seat === "central" || seat === "safety" || seat === "partner" ? "demo-" + seat + "@lira.invalid" : demoEmail(seat);
-  const desk = await createDesk({ config, store: firebase.store, auth: firebase.tokenAuth,
-    login: seat => hosted ? cloudSignIn(key, email(seat), password) : signIn(process.env.FIREBASE_AUTH_EMULATOR_HOST!, email(seat), password) });
+  const desk = await createDesk({ config, store: firebase.store, auth: firebase.tokenAuth, accounts });
   const port = Number(process.env.PORT ?? process.env.LIRA_DESK_WEB_PORT ?? "4310");
   // Open to the network only when a public host name is allowed.
   const online = hosted && !config.hosts.every(loopbackHost);
-  desk.server.listen(port, online ? "0.0.0.0" : "127.0.0.1", () => console.log("\nLiRA staff desk (fictional data only)" + (online ? " on port " + port : ": http://127.0.0.1:" + port) + "\nPress Ctrl+C to stop."));
+  desk.server.listen(port, online ? "0.0.0.0" : "127.0.0.1", () => console.log("\nLiRA staff desk on " + (online ? "port " + port : "http://127.0.0.1:" + port) + "\nPress Ctrl+C to stop."));
   const stop = () => { void desk.close().then(() => deleteApp(firebase.app)); };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);

@@ -23,16 +23,17 @@ export const demoActors = {
 export type Person = keyof typeof demoActors;
 export const demoEmail = (actor: Person) => demoActors[actor].uid + "@lira.invalid";
 
-export async function seed(store: FirestoreStore, auth: Auth, now: string, password = demoPassword, sampleCases = true) {
+export async function seed(store: FirestoreStore, auth: Auth, now: string, password: string | null = demoPassword, sampleCases = true) {
   const day = now.slice(0, 10);
   const earlier = new Date(Date.parse(now) - 86_400_000).toISOString().slice(0, 10);
   const later = new Date(Date.parse(now) + 365 * 86_400_000).toISOString().slice(0, 10);
   const pack = fixturePack(earlier, later);
   const expired = { ...pack, locality: "ka-closed", version: "ka-closed-v1", validUntil: "2023-01-03", validFrom: "2022-01-04", checkedOn: "2022-12-01" };
   const base = orgPath(demoOrg);
-  for (const actor of Object.keys(demoActors) as Person[]) {
+  // No password, no shared accounts.
+  for (const actor of password === null ? [] : Object.keys(demoActors) as Person[]) {
     const info = demoActors[actor];
-    const update = { email: demoEmail(actor), emailVerified: true, password, disabled: false };
+    const update = { email: demoEmail(actor), emailVerified: true, password: password!, disabled: false };
     try { await auth.createUser({ uid: info.uid, ...update }); }
     catch (error) {
       if ((error as { code?: string }).code !== "auth/uid-already-exists") throw error;

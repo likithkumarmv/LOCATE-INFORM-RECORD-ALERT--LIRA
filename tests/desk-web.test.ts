@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { test } from "node:test";
 import type { AddressInfo } from "node:net";
-import { createDesk, seats, type Seat } from "../apps/desk-web/server.js";
+import { createDesk } from "../apps/desk-web/server.js";
+import type { Accounts } from "../apps/desk-web/accounts.js";
 import { AiGateway, LyzrAgentTransport } from "../apps/api/ai/gateway.js";
 import { BolnaTelephony, callSteps } from "../apps/api/adapters/telephony/bolna.js";
 import type { Core } from "../apps/api/core.js";
@@ -13,6 +14,17 @@ import { LiRAError } from "../packages/contracts/errors.js";
 import { MemoryStore } from "../packages/firebase/store.js";
 import { fixturePack } from "../packs/karnataka.js";
 
+const seats = ["operator", "reviewer", "central", "safety", "admin", "partner"] as const;
+type Seat = typeof seats[number];
+const people = new Map<string, string>(); // email → uid
+const resets: string[] = [];
+const accounts: Accounts = {
+  async signIn(email, password) { if (password !== "right-password") throw new LiRAError(401, "SIGN_IN_FAILED"); return token(email.split("@")[0]!); },
+  async sendReset(email) { resets.push(email); },
+  async claim(email) { if (!people.has(email)) people.set(email, "uid-" + people.size); return people.get(email)!; },
+  async uidFor(email) { return people.get(email); },
+  async email(uid) { return [...people].find(entry => entry[1] === uid)?.[0] ?? ""; },
+};
 const roles: Record<Seat, string> = { operator: "OPERATOR", reviewer: "REVIEWER", central: "CENTRAL_REVIEWER", safety: "SAFETY_LEAD", admin: "ADMIN", partner: "DLSA_PARTNER" };
 const token = (seat: string) => "synthetic-" + seat + "-token-aaaaaaaaaaaaaaaaaaaa";
 const config = loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099" });
@@ -25,7 +37,7 @@ test("web desk: the heir journey, role limits and no full phone numbers", async 
     tx.put(orgPath("lira-demo") + "/packs/ka-demo", { id: "ka-demo", version: "ka-fictional-v1" });
     tx.put(orgPath("lira-demo") + "/packs/ka-demo/versions/ka-fictional-v1", fixturePack(day(-1), day(365)));
   });
-  const desk = await createDesk({ config, store, login: async seat => token(seat),
+  const desk = await createDesk({ config, store, accounts,
     auth: { async verify(value) { const seat = seats.find(item => token(item) === value); if (!seat) throw new LiRAError(401, "UNAUTHENTICATED"); return "demo-" + seat; } } });
   await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + (desk.server.address() as AddressInfo).port;
@@ -107,13 +119,13 @@ const hostedEnv = { LIRA_MODE: "HOSTED_FIXTURE", FIREBASE_PROJECT_ID: "lira-test
 const lyzrEnv = { LIRA_AI_SYNTHETIC_LIVE: "true", LIRA_LYZR_API_KEY: "test-key-not-real", LIRA_LYZR_AGENT_OBJECTOR: "a".repeat(24), LIRA_LYZR_AGENT_STAFF_EXPLAINER: "b".repeat(24) };
 
 test("web desk online: only its own host, and live agents only on fictional data", async () => {
-  const desk = await createDesk({ config: loadConfig(hostedEnv), store: new MemoryStore(), login: async seat => token(seat),
+  const desk = await createDesk({ config: loadConfig(hostedEnv), store: new MemoryStore(), accounts,
     auth: { async verify() { return "demo-operator"; } } });
   await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
   const port = (desk.server.address() as AddressInfo).port;
   const status = (headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
     httpRequest({ port, host: "127.0.0.1", method: "POST", path: "/desk/login", headers }, response => { response.resume(); resolve(response.statusCode!); })
-      .on("error", reject).end(JSON.stringify({ seat: "operator" }));
+      .on("error", reject).end(JSON.stringify({ email: "operator@example.org", password: "right-password" }));
   });
   try {
     assert.equal(await status({ host: "lira.example", origin: "https://lira.example" }), 200);
@@ -168,7 +180,7 @@ test("web desk with Bolna: a real call's answers reach the case", async () => {
     if (url.endsWith("/call")) { dialled.push(String(init!.body)); return new Response(JSON.stringify({ execution_id: "exec-" + dialled.length })); }
     return new Response(JSON.stringify({ status: "completed", extracted_data: { safe_to_talk: "yes", anyone_missing: "no", anyone_wrong: "no", confirmed: "yes", consent: "yes" } }));
   }) as typeof fetch;
-  const desk = await createDesk({ store, login: async seat => token(seat), auth: { async verify() { return "demo-operator"; } },
+  const desk = await createDesk({ store, accounts, auth: { async verify() { return "demo-operator"; } },
     config: loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
       LIRA_BOLNA_API_KEY: "test", LIRA_BOLNA_AGENT_ID: "agent-000001", LIRA_BOLNA_ALLOWED_NUMBERS: "9845000001" }) });
   await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
@@ -197,4 +209,27 @@ test("web desk with Bolna: a real call's answers reach the case", async () => {
     const heard = (await call(path + "/persons") as { items: { heardAt?: string; contactStatus: string }[] }).items[0]!;
     assert(heard.heardAt, heard.contactStatus);
   } finally { globalThis.fetch = real; await desk.close(); }
+});
+
+test("web desk: admins add staff, others cannot, and a wrong password is refused", async () => {
+  const store = new MemoryStore();
+  await store.transaction(async tx => {
+    for (const [uid, role] of [["demo-admin", "ADMIN"], ["demo-operator", "OPERATOR"]] as const) tx.put(orgPath("lira-demo") + "/members/" + uid, { uid, role, active: true });
+  });
+  const desk = await createDesk({ config, store, accounts, auth: { async verify(value) { const seat = seats.find(item => token(item) === value); if (!seat) throw new LiRAError(401, "UNAUTHENTICATED"); return "demo-" + seat; } } });
+  await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + (desk.server.address() as AddressInfo).port;
+  const send = (path: string, body?: object, seat?: Seat) => fetch(origin + path, { method: body ? "POST" : "GET",
+    headers: { ...(seat ? { authorization: "Bearer " + token(seat) } : {}), ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  try {
+    assert.equal((await send("/desk/login", { email: "admin@example.org", password: "wrong" })).status, 401);
+    assert.equal((await send("/desk/staff", undefined, "operator")).status, 403);
+    assert.equal((await send("/desk/staff", { email: "x@example.org", role: "ADMIN" }, "operator")).status, 403);
+    assert.equal((await send("/desk/staff", { email: "x@example.org", role: "PACK_PUBLISHER" }, "admin")).status, 400);
+    assert.equal((await send("/desk/staff", { email: "New@Example.org", role: "REVIEWER" }, "admin")).status, 200);
+    assert.equal((await send("/desk/staff", { email: "new@example.org", role: "ADMIN" }, "admin")).status, 409);
+    assert(resets.includes("new@example.org"));
+    const listed = await (await send("/desk/staff", undefined, "admin")).json() as { items: { email: string; role: string }[] };
+    assert(listed.items.some(row => row.email === "new@example.org" && row.role === "REVIEWER"));
+  } finally { await desk.close(); }
 });
