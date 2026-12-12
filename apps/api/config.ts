@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Contact, Help } from "../../packages/contracts/model.js";
 import type { AgentKey } from "../../packages/contracts/aiSchemas.js";
+import type { UpgradeAgentKey } from "../../packages/contracts/upgradeAgents.js";
 import { normalizeNumber } from "../../packages/domain/numberProvenance.js";
 import { dateIsReal } from "../../packages/domain/policy.js";
 
@@ -15,6 +16,7 @@ export interface Config {
   hosts: string[]; origins: string[]; cursorSecret: string;
   raw: boolean; reports: boolean; numeric: boolean; sandbox: boolean; gemini: boolean;
   geminiKey?: string; geminiModel?: string; desk?: DeskApproval;
+  ocr?: { apiKey: string; model: string }; upi?: { vpa: string; payee: string }; requireRetainer?: boolean; superflow?: { url: string; secret: string }; callbackSecret?: string; cronSecret?: string;
   lyzr?: { apiKey: string; agentId: string; callLimit: number };
   /** Real calls through Bolna, to listed numbers only, never in a mode that holds real applicants. */
   bolna?: { apiKey: string; agentId: string; allowed: string[] };
@@ -22,7 +24,7 @@ export interface Config {
   twilio?: { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; sarvamKey?: string };
   webhookToken: string; ladder: LadderSettings;
   /** `realDataApproved` is true only in AUTHORIZED_DESK with the flag, a processor agreement reference and confirmed data residency. */
-  ai: { realDataApproved: boolean; perCase: number; perDay: number; live?: { apiKey: string; agentIds: Partial<Record<AgentKey, string>> } };
+  ai: { realDataApproved: boolean; perCase: number; perDay: number; kbVersion?: string; live?: { apiKey: string; agentIds: Partial<Record<AgentKey | UpgradeAgentKey, string>> } };
   /** B02 fixed desk fee (paise) and the secret that signs payment webhooks. */
   payments: { feePaise: string; webhookSecret: string };
   /** Which adapters are real. Everything is FAKE unless its gate passed at startup. */
@@ -146,8 +148,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // Live Lyzr agents on fictional data only: never in a mode that holds real applicants.
   let live: Config["ai"]["live"];
   if (flag("LIRA_AI_SYNTHETIC_LIVE")) {
-    const agentIds: Partial<Record<AgentKey, string>> = {};
-    for (const key of ["objector", "staff_explainer", "script_checker", "doc_reader_assist", "referral_drafter"] as const) {
+    const agentIds: Partial<Record<AgentKey | UpgradeAgentKey, string>> = {};
+    for (const key of ["objector", "staff_explainer", "script_checker", "doc_reader_assist", "referral_drafter", "doc_crosschecker", "gap_audit", "voice_triage", "bank_objector", "price_narrator", "resolution_guide"] as const) {
       const value = env["LIRA_LYZR_AGENT_" + key.toUpperCase()];
       if (value) agentIds[key] = value;
     }
@@ -209,9 +211,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookToken = env.LIRA_WEBHOOK_PATH_TOKEN ?? (mode === "EMULATOR" ? "emulator-webhook-token-0000000000000000" : randomBytes(32).toString("hex"));
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
-    mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), ...(twilio ? { twilio } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
+    mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), ...(twilio ? { twilio } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, kbVersion: env.LIRA_LYZR_KB_VERSION ?? "v2_2026_12", ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
     ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
+    // Upgrade settings. OCR sends a record image outside, so it stays off wherever real applicants are held.
+    ocr: env.LIRA_OCR_GEMINI_KEY && !realData(mode) ? { apiKey: env.LIRA_OCR_GEMINI_KEY, model: env.LIRA_OCR_MODEL ?? "gemini-2.5-flash-lite" } : undefined,
+    upi: /^[\w.-]{2,64}@[A-Za-z]{2,32}$/.test(env.LIRA_UPI_VPA ?? "") ? { vpa: env.LIRA_UPI_VPA!, payee: env.LIRA_UPI_PAYEE_NAME ?? "LiRA Land Desk" } : undefined,
+    requireRetainer: env.LIRA_REQUIRE_RETAINER === "true",
+    superflow: /^https:\/\//.test(env.LIRA_SUPERFLOW_WEBHOOK_URL ?? "") && (env.LIRA_SUPERFLOW_SECRET ?? "").length >= 16 ? { url: env.LIRA_SUPERFLOW_WEBHOOK_URL!, secret: env.LIRA_SUPERFLOW_SECRET! } : undefined,
+    callbackSecret: (env.LIRA_LYZR_CALLBACK_SECRET ?? "").length >= 16 ? env.LIRA_LYZR_CALLBACK_SECRET : undefined,
+    cronSecret: (env.LIRA_CRON_SECRET ?? "").length >= 16 ? env.LIRA_CRON_SECRET : undefined,
     raw, reports: flag("ENABLE_REPORT_RELEASE", true), numeric: flag("ENABLE_VALUATION_NUMBERS", true),
     sandbox: flag("ENABLE_SANDBOX", !realData(mode)) && !realData(mode),
     gemini, geminiKey: gemini ? env.GEMINI_API_KEY : undefined, geminiModel: gemini ? env.GEMINI_MODEL : undefined,

@@ -1,6 +1,6 @@
 /** Talks to the desk server, which forwards /v1 to the LiRA API. The token lives in this tab only. */
 export type Role = "OPERATOR" | "REVIEWER" | "CENTRAL_REVIEWER" | "SAFETY_LEAD" | "ADMIN" | "DLSA_PARTNER";
-export interface Session { token: string; org: string; role: Role; uid: string }
+export interface Session { token: string; org: string; role: Role; uid: string; calling?: "live" | "simulated"; practice?: boolean }
 export class ApiError extends Error { constructor(readonly code: string, readonly status: number) { super(code); } }
 
 const stored = sessionStorage.getItem("session");
@@ -57,5 +57,5 @@ export interface Rules { contactList: { personId: string; token: string }[]; ope
 export interface Attempt { id: string; channel: string; outcome: string; scheduledAt: string }
 export interface Outreach { personId: string; token: string; protected: boolean; contactStatus?: string; heard?: boolean; attempts?: Attempt[] }
 export interface Approval { kind: string; target: string; proposedBy: string; proposedAt: string; state: string; mine: boolean }
-export interface Statement { id: string; version: number; channel: string; status: string; againstInterest: boolean; noLegalEffectNote: boolean; answers: { itemCode: string; mode: string; value: string }[]; identityTierAtTime: string; leafHash: string; createdAt: string }
+export interface Statement { id: string; version: number; channel: string; status: string; againstInterest: boolean; noLegalEffectNote: boolean; answers: { itemCode: string; mode: string; value: string }[]; identityTierAtTime: string; leafHash: string; createdAt: string; awaitingSecondPerson?: boolean }
 export interface Mutation { id: string; status: string; version?: number; count?: number }

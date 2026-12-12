@@ -55,7 +55,7 @@ export const outreachView = obj({ checkedAt: timestamp, items: list(obj({ person
 export const visitInput = obj({ found: T.Boolean(), geoHash: T.String({ pattern: "^[0-9b-hjkmnp-z]{5,9}$" }), photoSha256: T.String({ pattern: "^[a-f0-9]{64}$" }), heirCodeOk: T.Boolean() });
 const attemptToken = T.String({ pattern: "^[A-Za-z0-9_-]{16,128}$" });
 export const gatherInput = obj({ attemptToken, digits: optional(T.String({ pattern: "^[0-9*#]{1,4}$" })), spoken: optional(T.Boolean()) });
-export const gatherReply = obj({ prompt: code, done: T.Boolean() });
+export const gatherReply = obj({ prompt: code, done: T.Boolean(), answers: optional(obj({ missing: code, wrong: code })) });
 export const statusInput = obj({ attemptToken, status: enumeration(["completed", "no-answer", "busy", "failed"]) });
 export const smsStatusInput = obj({ attemptToken, status: enumeration(["delivered", "undelivered"]) });
 export const inboundInput = obj({ from: T.String({ minLength: 6, maxLength: 20, pattern: "^[0-9+()\\s.-]+$" }), org: id, kind: enumeration(["MISSED_CALL", "OPT_OUT"]) });
@@ -63,11 +63,11 @@ export const taskInput = obj({ kind: enumeration(["LADDER", "CALLBACK"]), org: i
 export const ok = obj({ ok: T.Boolean() });
 
 const answer = obj({ itemCode: enumeration(["ANYONE_MISSING", "ANYONE_WRONG", "RELINQUISH_WISH"]), value: enumeration(answerValues) });
-export const inPersonInput = obj({ personId: id, answers: list(answer, 3), heirCodeOk: T.Boolean(), referee: T.Boolean(), consent: T.Boolean() });
+export const inPersonInput = obj({ personId: id, answers: list(answer, 3), heirCodeOk: T.Boolean(), referee: T.Boolean(), refereeName: optional(T.String({ minLength: 2, maxLength: 80 })), consent: T.Boolean() });
 export const spokenReviewInput = obj({ answers: list(answer, 3) });
 export const statementList = obj({ checkedAt: timestamp, items: list(obj({ id, version: positive, channel: code, status: code, againstInterest: T.Boolean(),
   noLegalEffectNote: T.Boolean(), answers: list(obj({ itemCode: code, mode: code, value: code }), 3), identityTierAtTime: code,
-  leafIndex: T.Integer({ minimum: 0 }), leafHash: T.String({ pattern: "^[a-f0-9]{64}$" }), createdAt: timestamp }), 100) });
+  leafIndex: T.Integer({ minimum: 0 }), leafHash: T.String({ pattern: "^[a-f0-9]{64}$" }), createdAt: timestamp, awaitingSecondPerson: optional(T.Boolean()) }), 100) });
 export const readbackInput = obj({ from: T.String({ minLength: 6, maxLength: 20, pattern: "^[0-9+()\\s.-]+$" }), org: id, code: T.String({ minLength: 10, maxLength: 14, pattern: "^[0-9A-Za-z*~$=-]+$" }) });
 export const readbackReply = obj({ found: T.Boolean(), recordedAt: optional(timestamp), status: optional(code), items: optional(list(obj({ itemCode: code, value: code }), 3)) });
 const hash = T.String({ pattern: "^[a-f0-9]{64}$" });

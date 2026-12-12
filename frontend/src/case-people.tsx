@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState } from "react";
+import { TryCall } from "./trycall";
 import { Icon } from "./art";
 import { org, request, session, type Person, type Statement } from "./api";
 import type { Case } from "./case";
@@ -103,6 +104,11 @@ export function OutreachTab({ kase }: { kase: Case }) {
   const toast = useContext(ToastContext);
   const [running, setRunning] = useState(false);
   const [ringing, setRinging] = useState<Ringing[]>([]);
+  const [keypad, setKeypad] = useState("");
+  const pressKey = async (digits: string) => {
+    const reply = await request<{ prompt: string }>(kase.base + "/simulate-step", { body: { attemptToken: keypad, digits } }).catch(() => undefined);
+    return reply?.prompt;
+  };
   const operator = is("OPERATOR");
   // While a real phone is ringing, ask for the result every few seconds; the case refreshes when a call ends.
   const reload = useRef(kase.reload);
@@ -124,7 +130,7 @@ export function OutreachTab({ kase }: { kase: Case }) {
   return <div className="stack">
     {operator && <Card><div className="row">
       <Button disabled={kase.busy || !kase.rules} onClick={() => void kase.write("/outreach/start")}>{t("startOutreach")}</Button>
-      <Button kind="quiet" disabled={running || waiting || !kase.outreach.length} onClick={async () => {
+      <Button kind="quiet" disabled={running || waiting || !kase.outreach.length || (!session!.practice && session!.calling !== "live")} onClick={async () => {
         setRunning(true);
         try {
           const made = await request<{ calls: number; live: number }>("/desk/calls", { body: {} });
@@ -135,14 +141,20 @@ export function OutreachTab({ kase }: { kase: Case }) {
         finally { setRunning(false); }
       }}>{running ? <span className="spinner" /> : <Icon name="phone" />}{t("playCalls")}</Button>
       {!kase.rules && <span className="muted">{t("RULES_REQUIRED")}</span>}
+      {!session!.practice && session!.calling !== "live" && <span className="muted">{t("NO_PHONE_PROVIDER")}</span>}
     </div></Card>}
     {waiting && <div className="live" role="status"><span className="pulse" aria-hidden="true" /><strong>{t("callsLive")}</strong>
       {ringing.map((call, index) => <Badge key={index} tone="info">{call.hint} {t("call_" + call.status)}</Badge>)}</div>}
+    {keypad && <TryCall live={pressKey} close={() => { setKeypad(""); kase.reload(); }} />}
     {!kase.outreach.length && <Empty />}
     <div className="grid">{kase.outreach.map(row => {
       const attempts = [...(row.attempts ?? [])].sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
       const used = (channel: string) => attempts.filter(item => item.channel === channel).length;
       return <article key={row.personId} className="person">
+        {session!.practice && operator && row.attempts && !row.heard && <Button kind="quiet" disabled={kase.busy} onClick={async () => {
+          const made = await kase.write<{ attemptToken: string }>("/persons/" + row.personId + "/simulate-call");
+          if (made) setKeypad(made.attemptToken);
+        }}><Icon name="phone" />{t("keypadCall")}</Button>}
         <div className="row between"><span className="avatar">{row.token}</span><Badge tone={toneFor(row.contactStatus)}>{row.contactStatus ? t(row.contactStatus) : t("protected")}</Badge></div>
         {row.attempts ? <>
           {!row.heard && <p className="muted">{t("preconsent")}: {t("smsUsed")} {Math.min(1, used("SMS_HEADSUP"))}/1 · {t("callsUsed")} {Math.min(2, used("PUSH_CALL"))}/2</p>}
@@ -165,6 +177,8 @@ function Statements({ kase, person }: { kase: Case; person: Person }) {
       <div className="row between"><strong>v{row.version} · {t(row.channel)}</strong><Badge tone={row.status === "RECORDED" ? "ok" : "warn"}>{t(row.status)}</Badge></div>
       <div className="muted">{day(row.createdAt)} · {t(row.identityTierAtTime)}</div>
       {row.answers.map(answer => <div key={answer.itemCode}>{t(answer.itemCode)} <strong>{t(answer.value)}</strong></div>)}
+      {row.awaitingSecondPerson && <div className="row"><Badge tone="warn">{t("AWAITING_SECOND_PERSON")}</Badge>
+        {is("REVIEWER", "CENTRAL_REVIEWER") && <Button disabled={kase.busy} onClick={async () => { await kase.write("/statements/" + row.id + "/confirm-visit"); list.reload(); }}>{t("confirmVisit")}</Button>}</div>}
       {row.noLegalEffectNote && <p className="notice notice-warn">{t("noLegalEffect")}</p>}
       {row.againstInterest && <p className="notice notice-warn">{t("againstInterest")}</p>}
       <div className="muted">{t("logHash")}: <code>{row.leafHash.slice(0, 24)}…</code></div>
@@ -177,6 +191,7 @@ function Statements({ kase, person }: { kase: Case; person: Person }) {
     </div>)}
     {is("OPERATOR") && !person.dnc && <details><summary>{t("inPersonTitle")}</summary><Form busy={kase.busy} submit="save" onSubmit={async values => {
       const result = await kase.write("/statements/in-person", { personId: person.id, heirCodeOk: "heirCodeOk" in values, referee: "referee" in values, consent: "consent" in values,
+        ...(values.refereeName ? { refereeName: values.refereeName } : {}),
         answers: [{ itemCode: "ANYONE_MISSING", value: values.missing }, { itemCode: "ANYONE_WRONG", value: values.wrong }, { itemCode: "RELINQUISH_WISH", value: values.wish }] });
       list.reload();
       return result;
@@ -184,6 +199,7 @@ function Statements({ kase, person }: { kase: Case; person: Person }) {
       <label className="field field-wide"><span>{t("ANYONE_MISSING")}</span><Select name="missing" options={["NONE", "MISSING_PERSON", "DISPUTE"]} /></label>
       <label className="field field-wide"><span>{t("ANYONE_WRONG")}</span><Select name="wrong" options={["NONE", "WRONG", "DISPUTE"]} /></label>
       <label className="field field-wide"><span>{t("RELINQUISH_WISH")}</span><Select name="wish" options={["NO", "YES"]} /></label>
+      <label className="field field-wide"><span>{t("refereeName")}</span><input name="refereeName" minLength={2} maxLength={80} /></label>
       <Check name="heirCodeOk" label="heirCodeOk" /><Check name="referee" label="referee" /><Check name="consent" label="consentGiven" />
     </Form></details>}
   </Card>;

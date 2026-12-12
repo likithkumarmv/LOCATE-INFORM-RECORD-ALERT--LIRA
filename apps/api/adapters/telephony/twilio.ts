@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { callLanguage, callScript, clips, type CallLanguage, type Lines } from "./callScript.js";
 import { FakeTelephony } from "./fake.js";
@@ -46,6 +47,9 @@ export class TwilioTelephony extends FakeTelephony {
     for (const text of clips(callScript[language])) {
       const id = this.clipId(language, text);
       if (this.recordings.has(id)) continue;
+      // Lines recorded once by scripts/generate-sarvam-audio.ts cost nothing again.
+      const saved = new URL("../../../desk-web/audio/" + id + ".wav", import.meta.url);
+      if (existsSync(saved)) { this.recordings.set(id, readFileSync(saved)); continue; }
       try {
         const response = await this.request("https://api.sarvam.ai/text-to-speech", {
           method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
@@ -80,10 +84,10 @@ const xml = (text: string) => text.replace(/[&<>"]/g, mark => ({ "&": "&amp;", "
 const say = (voice: string, text: string) => '<Say voice="Google.' + voice + '-Standard-A" language="' + voice + '">' + xml(text) + "</Say>";
 
 /** The lines of one step in one language. An heir is only marked heard after hearing their own answers back (V2). */
-function linesFor(prompt: keyof Lines, lines: Lines, answers: TwilioCall["answers"]) {
-  if (prompt !== "READBACK_CONFIRM") return [lines[prompt] as string];
+function linesFor(prompt: keyof Lines | "STATUS_BACK", lines: Lines, answers: TwilioCall["answers"]) {
+  if (prompt !== "READBACK_CONFIRM" && prompt !== "STATUS_BACK") return [lines[prompt] as string];
   const missing = lines.missing[Number(answers.missing) - 1], wrong = lines.wrong[Number(answers.wrong) - 1];
-  return missing && wrong ? [lines.youSaid, missing, wrong, lines.READBACK_CONFIRM] : undefined;
+  return missing && wrong ? [lines.youSaid, missing, wrong, prompt === "STATUS_BACK" ? lines.CLOSE_RECEIPT_AND_LEGAL_AID : lines.READBACK_CONFIRM] : undefined;
 }
 
 /**
@@ -91,7 +95,7 @@ function linesFor(prompt: keyof Lines, lines: Lines, answers: TwilioCall["answer
  * Kannada then English. Silence repeats the question once, then ends the call without recording an answer.
  */
 export function twiml(prompt: string, action: string, answers: TwilioCall["answers"] = {}, phone?: TwilioTelephony, language?: CallLanguage) {
-  const step = (prompt in callScript.en ? prompt : "LATER_GOODBYE") as keyof Lines;
+  const step = (prompt === "STATUS_BACK" || prompt in callScript.en ? prompt : "LATER_GOODBYE") as keyof Lines | "STATUS_BACK";
   const own = language && linesFor(step, callScript[language], answers);
   const urls = own && phone?.playlist(language, own);
   let voiced: string;
@@ -102,7 +106,7 @@ export function twiml(prompt: string, action: string, answers: TwilioCall["answe
     if (!kannada || !english) return "<Response><Hangup/></Response>";
     voiced = say("kn-IN", kannada.join(" ")) + say("en-IN", english.join(" "));
   }
-  if (step === "CLOSE_RECEIPT_AND_LEGAL_AID" || step === "LATER_GOODBYE") return "<Response>" + voiced + "<Hangup/></Response>";
+  if (step === "CLOSE_RECEIPT_AND_LEGAL_AID" || step === "LATER_GOODBYE" || step === "STATUS_BACK") return "<Response>" + voiced + "<Hangup/></Response>";
   const ask = '<Gather input="dtmf" numDigits="1" timeout="8" action="' + xml(action) + '">' + voiced + "</Gather>";
   return "<Response>" + ask + ask + "<Hangup/></Response>";
 }

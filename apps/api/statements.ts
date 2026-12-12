@@ -94,7 +94,7 @@ export class Statements {
   }
 
   /** In-person readback (spec 6.1); identity is Tier B with the heir's own code or a referee. */
-  async inPerson(scope: Scope, request: WriteInput, input: { personId: string; answers: { itemCode: string; value: AnswerValue }[]; heirCodeOk: boolean; referee: boolean; consent: boolean }) {
+  async inPerson(scope: Scope, request: WriteInput, input: { personId: string; answers: { itemCode: string; value: AnswerValue }[]; heirCodeOk: boolean; referee: boolean; refereeName?: string; consent: boolean }) {
     return this.core.write(scope, request, { roles: ["OPERATOR"], match: true, open: true, case: scope.id }, async ctx => {
       const person = await ctx.tx.get<Person>(personPath(ctx.org, scope.id, input.personId));
       if (!person) throw hidden();
@@ -102,11 +102,42 @@ export class Statements {
       // Each submission is its own contact; a repeat on the same day still cannot confirm V5 (day rule in judge).
       const { statement, outcome } = await this.record(ctx.tx, { org: ctx.org, caseId: scope.id, person, channel: "IN_PERSON", contactRef: "visit-" + this.core.ids(),
         answers: input.answers.map(answer => ({ ...answer, mode: "IN_PERSON" as const })), identityTier, now: ctx.now });
-      const consent = input.consent ? await this.consent(ctx.tx, { org: ctx.org, caseId: scope.id, person, via: "IN_PERSON", now: ctx.now }) : undefined;
-      ctx.tx.put(personPath(ctx.org, scope.id, person.id), { ...person, heardAt: person.heardAt ?? ctx.now, contactStatus: outcome.contactStatus,
-        identityTier: identityTier === "NONE" ? person.identityTier : identityTier, ...(consent ? { consentId: consent.id } : {}), version: person.version + 1 });
+      // "All is fine" is the answer worth faking, so it needs proof of who spoke and a second staff member.
+      // A dispute only ever holds the file back, so it counts at once.
+      const clean = outcome.contactStatus === "HEARD_CONFIRMED";
+      if (clean && !input.heirCodeOk && !(input.referee && input.refereeName?.trim())) throw block("IDENTITY_PROOF_REQUIRED");
+      if (clean) {
+        ctx.tx.create(casePath(ctx.org, scope.id) + "/visitChecks/" + statement.id, { id: statement.id, personId: person.id, recordedBy: ctx.member.uid, consent: input.consent,
+          identityTier, ...(input.refereeName ? { refereeName: input.refereeName.trim() } : {}), at: ctx.now });
+        ctx.tx.put(personPath(ctx.org, scope.id, person.id), { ...person, contactStatus: "PENDING_PRIVATE_CONFIRMATION", version: person.version + 1 });
+      } else {
+        const consent = input.consent ? await this.consent(ctx.tx, { org: ctx.org, caseId: scope.id, person, via: "IN_PERSON", now: ctx.now }) : undefined;
+        ctx.tx.put(personPath(ctx.org, scope.id, person.id), { ...person, heardAt: person.heardAt ?? ctx.now, contactStatus: outcome.contactStatus,
+          identityTier: identityTier === "NONE" ? person.identityTier : identityTier, ...(consent ? { consentId: consent.id } : {}), version: person.version + 1 });
+      }
       this.core.audit(ctx, "IN_PERSON_STATEMENT_RECORDED", statement.id);
-      return { id: statement.id, status: statement.status, version: await this.bump(ctx.tx, ctx.org, scope.id, ctx.now) };
+      return { id: statement.id, status: clean ? "AWAITING_SECOND_PERSON" : statement.status, version: await this.bump(ctx.tx, ctx.org, scope.id, ctx.now) };
+    });
+  }
+
+  /** The second staff member checks the visit; only then does the heir count as heard. */
+  async confirmVisit(scope: Scope, request: WriteInput, statementId: string) {
+    return this.core.write(scope, request, { roles: ["REVIEWER", "CENTRAL_REVIEWER"], match: true, open: true, case: scope.id }, async ctx => {
+      const path = casePath(ctx.org, scope.id) + "/visitChecks/" + statementId;
+      const check = await ctx.tx.get<{ personId: string; recordedBy: string; consent: boolean; identityTier: IdentityTier; confirmedBy?: string }>(path);
+      const statement = await ctx.tx.get<Statement>(statementsPath(ctx.org, scope.id) + "/" + statementId);
+      if (!check || !statement) throw hidden();
+      if (check.confirmedBy) throw conflict("ALREADY_APPLIED");
+      if (check.recordedBy === ctx.member.uid) throw block("SECOND_PERSON_REQUIRED");
+      const versions = await ctx.tx.list<Statement>(statementsPath(ctx.org, scope.id), { filters: [["personId", "==", check.personId]], limit: 100 });
+      if (versions.some(row => row.version > statement.version)) throw conflict("STATEMENT_SUPERSEDED");
+      const person = (await ctx.tx.get<Person>(personPath(ctx.org, scope.id, check.personId)))!;
+      const consent = check.consent ? await this.consent(ctx.tx, { org: ctx.org, caseId: scope.id, person, via: "IN_PERSON", now: ctx.now }) : undefined;
+      ctx.tx.put(personPath(ctx.org, scope.id, person.id), { ...person, heardAt: person.heardAt ?? ctx.now, contactStatus: "HEARD_CONFIRMED",
+        identityTier: check.identityTier === "NONE" ? person.identityTier : check.identityTier, ...(consent ? { consentId: consent.id } : {}), version: person.version + 1 });
+      ctx.tx.put(path, { ...check, confirmedBy: ctx.member.uid, confirmedAt: ctx.now });
+      this.core.audit(ctx, "IN_PERSON_CONFIRMED", statementId);
+      return { id: statementId, status: "HEARD_CONFIRMED", version: await this.bump(ctx.tx, ctx.org, scope.id, ctx.now) };
     });
   }
 
@@ -117,7 +148,8 @@ export class Statements {
       if (person.protected && !seesProtected(member.role)) return { checkedAt: now, items: [] };
       const rows = (await reader.list<Statement>(statementsPath(scope.org, scope.id), { filters: [["personId", "==", personId]], limit: 100 }))
         .sort((a, b) => a.version - b.version);
-      return { checkedAt: now, items: rows.map(row => ({ id: row.id, version: row.version, channel: row.channel, status: row.status,
+      const waiting = new Set((await reader.list<{ id: string; confirmedBy?: string }>(casePath(scope.org, scope.id) + "/visitChecks", { limit: 100 })).filter(row => !row.confirmedBy).map(row => row.id));
+      return { checkedAt: now, items: rows.map(row => ({ awaitingSecondPerson: waiting.has(row.id), id: row.id, version: row.version, channel: row.channel, status: row.status,
         againstInterest: row.againstInterest, noLegalEffectNote: Boolean(row.noLegalEffectNote), answers: row.answers.map(answer => ({ itemCode: answer.itemCode, mode: answer.mode, value: answer.value })),
         identityTierAtTime: row.identityTierAtTime, leafIndex: row.leafIndex, leafHash: row.leafHash, createdAt: row.createdAt })) };
     }, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD"]);

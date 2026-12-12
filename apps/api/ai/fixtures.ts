@@ -1,7 +1,8 @@
 import type { AgentKey } from "../../../packages/contracts/aiSchemas.js";
+import { upgradeFixtures, type UpgradeAgentKey } from "../../../packages/contracts/upgradeAgents.js";
 import { scriptLint } from "../../../packages/domain/scriptLint.js";
 
-export interface AgentRequest { agentKey: AgentKey; agentId: string; userId: string; sessionId: string; message: string }
+export interface AgentRequest { agentKey: AgentKey | UpgradeAgentKey; agentId: string; userId: string; sessionId: string; message: string }
 export interface AgentTransport { readonly kind: "FIXTURE" | "LYZR"; chat(request: AgentRequest, signal: AbortSignal): Promise<string> }
 
 type Obj = Record<string, unknown>;
@@ -52,5 +53,5 @@ const answers: Record<AgentKey, (input: Obj) => unknown> = {
 
 export class FixtureAgentTransport implements AgentTransport {
   readonly kind = "FIXTURE" as const;
-  async chat(request: AgentRequest) { return JSON.stringify(answers[request.agentKey](JSON.parse(request.message) as Obj)); }
+  async chat(request: AgentRequest) { return JSON.stringify(({ ...answers, ...upgradeFixtures })[request.agentKey](JSON.parse(request.message) as Obj)); }
 }

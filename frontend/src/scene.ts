@@ -5,8 +5,10 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import type { Node } from "./family";
+import { createNature, type Daytime, type Field } from "./nature";
 
-const tones = { ok: 0x3fa9ff, warn: 0xffb02e, bad: 0xff4058, plain: 0x8d9ac4 };
+/** Colours that stand clear of green fields: water, sunflower, poppy, cream. */
+const tones = { ok: 0x2fc8ff, warn: 0xffc21a, bad: 0xff3d24, plain: 0xfff1cc };
 
 /** Camera stops of the scroll story: azimuth, elevation, distance, look height, sideways shift (negative puts the land on the right). */
 const stops = [
@@ -20,6 +22,9 @@ const stops = [
 export interface Scene {
   setNodes: (nodes: Node[]) => void;
   setSelected: (id: string) => void;
+  /** Colours the family's plot: shares of the parcel, each with its colour. */
+  setParcel: (parts: { share: number; colour: number }[]) => void;
+  setDaytime: (name: Daytime) => void;
   dispose: () => void;
 }
 
@@ -47,7 +52,7 @@ const threadShader = {
       float run = fract(vT * 1.4 - uTime * uSpeed + vSeed);
       float pulse = smoothstep(0.86, 1.0, run);
       float ends = smoothstep(0.0, 0.08, vT) * 0.8 + 0.2;
-      gl_FragColor = vec4(uColor * (0.6 + pulse * 2.6), (0.24 + pulse * 0.76) * ends * uAlpha);
+      gl_FragColor = vec4(uColor * (1.05 + pulse * 2.0), min(1.0, (0.62 + pulse * 0.38) * ends * uAlpha));
     }`,
 };
 
@@ -56,6 +61,7 @@ export function createScene(host: HTMLElement, options: {
   progress?: { current: number };
   /** Called every frame with each person's place on screen, so HTML labels can follow. */
   place: (id: string, x: number, y: number, visible: boolean) => void;
+  daytime?: Daytime;
 }): Scene {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6));
@@ -66,15 +72,11 @@ export function createScene(host: HTMLElement, options: {
   const random = seeded(11);
 
   const scene = new THREE.Scene();
-  scene.background = canvasTexture(8, 512, pen => {
-    const sky = pen.createLinearGradient(0, 0, 0, 512);
-    [[0, "#01030a"], [0.34, "#071129"], [0.5, "#1b2a52"], [0.58, "#7a3a2c"], [0.66, "#1a1424"], [1, "#04050c"]].forEach(([at, colour]) => sky.addColorStop(at as number, colour as string));
-    pen.fillStyle = sky; pen.fillRect(0, 0, 8, 512);
-  });
-  scene.fog = new THREE.Fog(0x0a0f22, 40, 100);
+  scene.fog = new THREE.Fog(0x2f3a34, 40, 100);
   const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 220);
 
-  scene.add(new THREE.HemisphereLight(0x94b0f0, 0x241608, 2.1));
+  const hemi = new THREE.HemisphereLight(0x9fc0d8, 0x2b2410, 2.1);
+  scene.add(hemi);
   const sun = new THREE.DirectionalLight(0xffab63, 2.6);
   sun.position.set(-20, 9, -14);
   scene.add(sun);
@@ -91,7 +93,7 @@ export function createScene(host: HTMLElement, options: {
   furrows.wrapS = furrows.wrapT = THREE.RepeatWrapping;
   furrows.repeat.set(2, 2);
 
-  const soils = [0x7a4a26, 0x8f6130, 0x4b3227, 0x5d4a3a, 0xa1762f, 0x26345a, 0x6a3a2a];
+  const soils = [0x4f8a3a, 0x6aa343, 0x3d7a46, 0xc9a227, 0x8a5a34, 0x6e4a2e, 0x9a8a46];
   const skins = soils.map(colour => new THREE.MeshStandardMaterial({ color: colour, map: furrows, roughness: 0.95 }));
   const unit = new THREE.BoxGeometry(1, 1, 1);
   const bunds: number[] = [];
@@ -99,6 +101,7 @@ export function createScene(host: HTMLElement, options: {
     const corners = [[x - w / 2, z - d / 2], [x + w / 2, z - d / 2], [x + w / 2, z + d / 2], [x - w / 2, z + d / 2]] as const;
     corners.forEach((a, index) => { const b = corners[(index + 1) % 4]!; into.push(a[0], y, a[1], b[0], y, b[1]); });
   };
+  const fields: Field[] = [];
   const split = (x: number, z: number, w: number, d: number) => {
     if (Math.max(w, d) > 7.5 || (Math.max(w, d) > 5 && random() > 0.55)) {
       const at = 0.35 + random() * 0.3;
@@ -108,14 +111,17 @@ export function createScene(host: HTMLElement, options: {
     }
     if (Math.abs(x) < 3 + w / 2 && Math.abs(z) < 3 + d / 2) return;
     const height = 0.16 + random() * 0.34;
-    const plot = new THREE.Mesh(unit, skins[Math.floor(random() * skins.length)]!);
+    const kind = Math.floor(random() * skins.length);
+    const plot = new THREE.Mesh(unit, skins[kind]!);
     plot.scale.set(w - 0.28, height, d - 0.28);
     plot.position.set(x, height / 2, z);
     scene.add(plot);
+    // Crops stand only on the green and mustard fields.
+    fields.push({ mesh: plot, top: height, green: kind < 4 && Math.hypot(x, z) < 30 });
     outline(x, z, w - 0.28, d - 0.28, height + 0.01, bunds);
   };
   split(0, 0, 76, 76);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x0c0d16, roughness: 1 }));
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x24381f, roughness: 1 }));
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
   const lines = (points: number[], colour: number, opacity: number) => {
@@ -125,17 +131,17 @@ export function createScene(host: HTMLElement, options: {
     scene.add(line);
     return line;
   };
-  lines(bunds, 0xffc58a, 0.16);
+  lines(bunds, 0xe8e2a8, 0.2);
 
   // The family's own plot, with its survey line and boundary stones.
-  const home = new THREE.Mesh(unit, new THREE.MeshStandardMaterial({ color: 0xc4852f, map: furrows, roughness: 0.8, emissive: 0x6a2e05, emissiveIntensity: 0.3 }));
+  const home = new THREE.Mesh(unit, new THREE.MeshStandardMaterial({ color: 0xb98a3a, map: furrows, roughness: 0.8, emissive: 0x4a3a08, emissiveIntensity: 0.3 }));
   home.scale.set(5.6, 0.7, 5.6);
   home.position.y = 0.35;
   scene.add(home);
   const survey: number[] = [];
   outline(0, 0, 5.75, 5.75, 0.73, survey);
   outline(0, 0, 6.5, 6.5, 0.2, survey);
-  const boundary = lines(survey, 0xffc061, 1);
+  const boundary = lines(survey, 0xf4e285, 1);
   const stone = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffd9a0, emissiveIntensity: 1.1 });
   for (const x of [-2.87, 2.87]) for (const z of [-2.87, 2.87]) {
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 0.55, 8), stone);
@@ -155,25 +161,12 @@ export function createScene(host: HTMLElement, options: {
   house.position.set(-1.1, 0.7, -1.1);
   scene.add(house);
 
-  // Palms along the bunds.
-  const count = 150;
-  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05, 0.09, 1, 5), new THREE.MeshStandardMaterial({ color: 0x2a1c12 }), count);
-  const crowns = new THREE.InstancedMesh(new THREE.ConeGeometry(0.62, 0.34, 7), new THREE.MeshStandardMaterial({ color: 0x17294a, roughness: 1, flatShading: true }), count);
-  const dummy = new THREE.Object3D();
-  for (let index = 0; index < count; index++) {
-    const angle = random() * Math.PI * 2, reach = 13 + random() * 24, tall = 1 + random() * 1.3;
-    const x = Math.cos(angle) * reach, z = Math.sin(angle) * reach;
-    dummy.position.set(x, tall / 2, z); dummy.scale.set(1, tall, 1); dummy.updateMatrix(); trunks.setMatrixAt(index, dummy.matrix);
-    dummy.position.set(x, tall + 0.12, z); dummy.scale.set(1, 1, 1); dummy.updateMatrix(); crowns.setMatrixAt(index, dummy.matrix);
-  }
-  scene.add(trunks, crowns);
-
   // Fireflies and dust in the evening air.
   const dust = new Float32Array(700 * 3);
   for (let index = 0; index < 700; index++) dust.set([(random() - 0.5) * 60, random() * 16, (random() - 0.5) * 60], index * 3);
   const dustGeometry = new THREE.BufferGeometry();
   dustGeometry.setAttribute("position", new THREE.BufferAttribute(dust, 3));
-  const motes = new THREE.Points(dustGeometry, new THREE.PointsMaterial({ color: 0xffc98a, size: 0.09, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
+  const motes = new THREE.Points(dustGeometry, new THREE.PointsMaterial({ color: 0xe4ff9a, size: 0.11, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
   scene.add(motes);
 
   // People: a beacon where each one stands and a sheaf of threads from the land.
@@ -230,7 +223,7 @@ export function createScene(host: HTMLElement, options: {
       geometry.setAttribute("aT", new THREE.Float32BufferAttribute(along, 1));
       geometry.setAttribute("aSeed", new THREE.Float32BufferAttribute(seeds, 1));
       const thread = new THREE.ShaderMaterial({
-        ...threadShader, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+        ...threadShader, transparent: true, depthWrite: false,
         uniforms: {
           uTime: { value: 0 }, uColor: { value: colour }, uGrow: { value: grown.get(node.id) ?? 0 },
           uSpeed: { value: node.calling ? 1.1 : node.tone === "ok" ? 0.32 : node.tone === "plain" ? 0.12 : 0.22 },
@@ -248,6 +241,14 @@ export function createScene(host: HTMLElement, options: {
   const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.78, 0.55, 0.72);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
+
+  const nature = createNature({ scene, renderer, hemi, sun, bloom, motes: motes.material as THREE.PointsMaterial, fields, random, first: options.daytime ?? "dusk", cloudy: Boolean(options.progress) });
+  const ray = new THREE.Raycaster();
+  const aim = (event: PointerEvent) => {
+    const box = host.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2((event.clientX - box.left) / box.width * 2 - 1, -(event.clientY - box.top) / box.height * 2 + 1), camera);
+    return ray;
+  };
 
   let width = 1, height = 1;
   const resize = () => {
@@ -268,12 +269,13 @@ export function createScene(host: HTMLElement, options: {
     const box = host.getBoundingClientRect();
     pointer.x = (event.clientX - box.left) / box.width - 0.5;
     pointer.y = (event.clientY - box.top) / box.height - 0.5;
-    if (!turn.held) return;
+    // Over the land itself (not over words or buttons), the field below answers.
+    if (!turn.held) { canvas.style.cursor = event.target === canvas && nature.hover(aim(event)) ? "pointer" : ""; return; }
     turn.az -= (event.clientX - turn.x) * 0.006;
     turn.el = Math.max(-0.35, Math.min(0.75, turn.el + (event.clientY - turn.y) * 0.004));
     turn.x = event.clientX; turn.y = event.clientY;
   };
-  const down = (event: PointerEvent) => { turn.held = true; turn.x = event.clientX; turn.y = event.clientY; canvas.setPointerCapture(event.pointerId); };
+  const down = (event: PointerEvent) => { turn.held = true; turn.x = event.clientX; turn.y = event.clientY; nature.press(aim(event)); canvas.setPointerCapture(event.pointerId); };
   const up = () => { turn.held = false; };
   addEventListener("pointermove", move, { passive: true });
   canvas.addEventListener("pointerdown", down);
@@ -336,20 +338,40 @@ export function createScene(host: HTMLElement, options: {
     boundary.material.opacity = 0.75 + Math.sin(time * 2) * 0.25;
     motes.rotation.y = time * 0.02;
     motes.position.y = Math.sin(time * 0.4) * 0.4;
+    nature.frame(time, delta, calm);
     composer.render();
   };
   frame = requestAnimationFrame(draw);
 
+  const bands = new THREE.Group();
+  scene.add(bands);
+  const setParcel = (parts: { share: number; colour: number }[]) => {
+    for (const band of [...bands.children] as THREE.Mesh[]) { (band.material as THREE.Material).dispose(); bands.remove(band); }
+    let from = -2.8;
+    for (const part of parts) {
+      const width = 5.6 * part.share;
+      const band = new THREE.Mesh(unit, new THREE.MeshStandardMaterial({ color: part.colour, emissive: part.colour, emissiveIntensity: 0.55, transparent: true, opacity: 0.9 }));
+      band.scale.set(Math.max(0.05, width - 0.08), 0.12, 5.5);
+      band.position.set(from + width / 2, 0.76, 0);
+      bands.add(band);
+      from += width;
+    }
+    house.visible = !parts.length;
+  };
+
   return {
     setNodes,
+    setParcel,
     setSelected: id => { selected = id; },
+    setDaytime: name => nature.set(name),
     dispose() {
       cancelAnimationFrame(frame);
       sizes.disconnect(); watcher.disconnect();
       removeEventListener("pointermove", move);
       clear();
+      nature.dispose();
       release(scene);
-      furrows.dispose(); (scene.background as THREE.Texture).dispose(); bloom.dispose(); composer.dispose();
+      furrows.dispose(); bloom.dispose(); composer.dispose();
       renderer.dispose(); renderer.forceContextLoss();
       canvas.remove();
     },

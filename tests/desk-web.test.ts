@@ -316,3 +316,18 @@ test("Twilio with Sarvam speaks the heir's language, and falls back if Sarvam fa
   await phone.startCall({ attemptToken: "b", to: "+919845000001", scriptVersion: "v", language: "te" });
   assert.match(twiml("ITEM_ANYONE_MISSING", "https://desk.example.test/next", {}, phone, "te"), /<Say voice="Google.kn-IN/);
 });
+
+test("online with no phone provider, nothing answers for a heir", async () => {
+  const desk = await createDesk({ config: loadConfig(hostedEnv), store: new MemoryStore(), accounts, auth: { async verify() { return "demo-operator"; } } });
+  const port = await new Promise<number>(resolve => desk.server.listen(0, "127.0.0.1", () => resolve((desk.server.address() as { port: number }).port)));
+  try {
+    const answer = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const request = httpRequest({ host: "127.0.0.1", port, path: "/desk/calls", method: "POST", headers: { host: loadConfig(hostedEnv).hosts[0]!, authorization: "Bearer x" } }, response => {
+        let body = ""; response.on("data", chunk => body += chunk); response.on("end", () => resolve({ status: response.statusCode!, body }));
+      });
+      request.on("error", reject); request.end("{}");
+    });
+    assert.equal(answer.status, 422, answer.body);
+    assert.match(answer.body, /NO_PHONE_PROVIDER/);
+  } finally { await desk.close(); }
+});

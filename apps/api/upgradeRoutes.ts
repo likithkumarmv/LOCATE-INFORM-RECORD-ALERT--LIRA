@@ -1,0 +1,98 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { Type as T, type TSchema } from "@sinclair/typebox";
+import * as s from "../../packages/contracts/schema.js";
+import { block, LiRAError } from "../../packages/contracts/errors.js";
+import { docTypes } from "../../packages/domain/v2/documents.js";
+import { packTypes, type Upgrades } from "./upgrades.js";
+import type { Config } from "./config.js";
+import type { Outreach } from "./outreach.js";
+import type { Ai } from "./ai.js";
+import { upgradeAgentKeys } from "../../packages/contracts/upgradeAgents.js";
+
+const org = "/v1/orgs/:orgId";
+const kase = org + "/cases/:caseId";
+const any = T.Unknown();
+const closed = <P extends Record<string, TSchema>>(props: P) => T.Object(props, { additionalProperties: false });
+const choice = <const Z extends readonly string[]>(values: Z) => T.Union(values.map(value => T.Literal(value))) as unknown as TSchema & { static: Z[number] };
+const count = (max: number) => T.Integer({ minimum: 0, maximum: max });
+const text = (max: number) => T.String({ minLength: 1, maxLength: max });
+const extent = closed({ acres: count(10_000), guntas: count(39), annas: count(15) });
+const parcel = { district: text(60), taluk: text(60), hobli: text(60), village: text(60), surveyNumber: text(20), hissaNumber: text(20) };
+const image = { base64: T.String({ minLength: 16, maxLength: 2_800_000, pattern: "^[A-Za-z0-9+/=]+$" }), mime: choice(["image/png", "image/jpeg"] as const) };
+
+export const upgradeBodies = {
+  profile: closed({ landRegistryType: choice(["BHOOMI_RTC", "ESWATHU_GP", "EAASTHI_URBAN"] as const), ulpin: s.optional(T.String({ pattern: "^[A-Za-z0-9]{14}$" })),
+    fruitsFarmerId: s.optional(text(30)), agricultural: T.Boolean(), forgerySuspected: T.Boolean(), notarisedRelinquishment: T.Boolean(), willShareOverOneThird: T.Boolean(), deceasedUnmutated: T.Boolean() }),
+  spatial: closed({ rtcGross: extent, akarbandGross: extent, kharabAGuntas: count(400_000), kharabBGuntas: count(400_000), hissaDemarcated: T.Boolean(), multiOwner: T.Boolean(),
+    soilClass: choice(["DRY", "WET", "GARDEN"] as const), irrigation: choice(["CANAL_PERENNIAL", "BOREWELL", "TANK", "RAINFED"] as const),
+    roadAccess: choice(["NH", "SH", "VILLAGE_TAR", "CART_TRACK", "LANDLOCKED"] as const), ptclGrantFlag: T.Boolean(), col11EncumbranceInr: count(2_000_000_000), col12CultivatorMismatch: T.Boolean(),
+    eswathuForm: s.optional(choice(["FORM_9_11A", "FORM_11B", "NA_AGRICULTURAL"] as const)),
+    dishaankGpsPin: s.optional(closed({ lat: T.Number({ minimum: -90, maximum: 90 }), lng: T.Number({ minimum: -180, maximum: 180 }), accuracyMeters: T.Number({ minimum: 0, maximum: 100_000 }) })),
+    parcel: s.optional(closed(parcel)) }),
+  price: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }), guidanceSource: text(160), localCompRatio: T.Union([T.Number({ minimum: 0.1, maximum: 10 }), T.Null()]), nComps: count(500) }),
+  ocr: closed(image),
+  document: closed({ docType: choice(docTypes), sha256: s.sha, aadhaarMaskingConfirmed: T.Literal(true), ocrProvider: choice(["GEMINI_VISION_FREE", "MOCK_PRACTICE", "TYPED_BY_STAFF"] as const),
+    fields: closed({ membersOnDocument: s.optional(count(60)), unlistedMembers: s.optional(count(60)), kharabBGuntas: s.optional(count(400_000)), col10: s.optional(choice(["NONE", "PTCL_GRANT", "DARKHAST"] as const)),
+      col11Liability: s.optional(T.Boolean()), col11CourtStay: s.optional(T.Boolean()), col12Mismatch: s.optional(T.Boolean()) }), note: s.optional(T.String({ maxLength: 600 })) }),
+  outcome: closed({ mrNumber: text(40), officialDatePrinted: text(40), officialHeirTokens: T.Array(T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), { maxItems: 40, uniqueItems: true }) }),
+  intent: closed({ tier: choice(["TIER_1A_299", "TIER_1B_499", "TIER_2_BANK_999", "TIER_3_B2G_120"] as const), stage: choice(["RETAINER", "DELIVERY_BALANCE"] as const) }),
+  confirm: closed({ txId: s.id, utr: T.String({ pattern: "^[A-Za-z0-9]{8,40}$" }) }),
+  audit: closed({ outcome: choice(["CLEARED", "FROZEN_FRAUD_INVESTIGATION"] as const) }),
+  watch: closed({ org: s.id, ...parcel, phone: T.String({ minLength: 10, maxLength: 16, pattern: "^[0-9+\\s-]+$" }), preferredLanguage: choice(["kn", "en", "ta", "te", "mr"] as const),
+    relationshipClaimed: choice(["DAUGHTER", "SON", "SPOUSE", "MOTHER", "GRANDCHILD", "OTHER"] as const), consent: T.Literal(true) }),
+  superflow: closed({ org: s.id, caseId: s.id, decision: choice(["APPROVED", "REJECTED"] as const), executionId: text(80) }),
+  fraud: closed({ org: s.id, caseId: s.id, executionId: text(80) }),
+};
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- the app's route helper is generic over its schemas; each body is validated against the schema given here.
+type Route = (definition: any, handler: (context: any) => Promise<unknown>) => void;
+
+export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: Config, limit: (key: string, maximum: number) => void, outreach: Outreach, ai: Ai) {
+  const b = upgradeBodies;
+  const post = (path: string, summary: string, body: TSchema, handler: (context: any) => Promise<unknown>, extra: object = {}) => // eslint-disable-line @typescript-eslint/no-explicit-any
+    route({ method: "POST", path, summary, body, response: any, mutate: true, match: true, ...extra }, handler);
+  route({ method: "GET", path: kase + "/upgrades", summary: "Land, documents, price, legal gates and holds", response: any }, async ({ scope }) => upgrades.view(scope));
+  post(kase + "/land-profile", "Record land registry facts and legal cautions", b.profile, async ({ scope, write, body }) => upgrades.profile(scope, write, body));
+  post(kase + "/spatial", "Record RTC and Akarband extents and check the watchlist", b.spatial, async ({ scope, write, body }) => upgrades.spatial(scope, write, body));
+  post(kase + "/price", "Record the guidance value and local sales used for price readiness", b.price, async ({ scope, write, body }) => upgrades.price(scope, write, body));
+  route({ method: "POST", path: kase + "/documents/ocr", summary: "Read the text of a masked record image; nothing is stored", body: b.ocr, response: any, large: true },
+    async ({ scope, body }) => upgrades.ocr(scope, body));
+  post(kase + "/documents", "Keep the confirmed values of a record and its differences from the declared family", b.document, async ({ scope, write, body }) => upgrades.document(scope, write, body), { status: 201 });
+  post(kase + "/holds/:holdId/release", "Central or safety staff release a hold", s.empty, async ({ scope, write, params }) => upgrades.releaseHold(scope, write, params.holdId));
+  route({ method: "GET", path: kase + "/safety-alerts", summary: "Silent duress alerts for central and safety staff", response: any }, async ({ scope }) => upgrades.safetyAlerts(scope));
+  for (const type of packTypes) route({ method: "POST", path: kase + "/dossiers/" + type.toLowerCase().replaceAll("_", "-"), summary: "Seal a printable " + type + " dossier", body: s.empty, response: any, mutate: true },
+    async ({ scope, write }) => upgrades.dossier(scope, write, type));
+  post(kase + "/official-outcome", "Compare the official owners with the listed heirs", b.outcome, async ({ scope, write, body }) => upgrades.officialOutcome(scope, write, body), { status: 201 });
+  route({ method: "GET", path: kase + "/money", summary: "Payment records, neutral fund and operator pay", response: any }, async ({ scope }) => upgrades.money(scope));
+  post(kase + "/payments/upi-intent", "Make a UPI link for a tier", b.intent, async ({ scope, write, body }) => upgrades.upiIntent(scope, write, body), { status: 201 });
+  post(kase + "/payments/confirm", "Report, then independently confirm, a bank reference", b.confirm, async ({ scope, write, body }) => upgrades.confirmPayment(scope, write, body));
+  post(kase + "/payments/neutral-override", "Let outreach run on the neutral fund", s.empty, async ({ scope, write }) => upgrades.neutralOverride(scope, write));
+  post(kase + "/payouts/:payoutId/audit", "Central audit of an operator payout", b.audit, async ({ scope, write, params, body }) => upgrades.auditPayout(scope, write, params.payoutId, body.outcome));
+  post(kase + "/fraud-flag", "Operator reports forgery or a bribe attempt", s.empty, async ({ scope, write }) => upgrades.flagFraud(scope, write));
+
+  post(kase + "/persons/:personId/simulate-call", "Start a keypad call in the desk (fictional data only)", s.empty,
+    async ({ scope, write, params }) => outreach.simulate(scope, write, params.personId), { status: 201 });
+  route({ method: "POST", path: kase + "/simulate-step", summary: "Press a key in a desk call", body: closed({ attemptToken: s.str(200), digits: T.String({ pattern: "^[0-9*]$" }) }), response: any },
+    async ({ scope, body }) => outreach.simulateStep(scope, body));
+
+  post(kase + "/agents", "Ask an upgrade agent for a suggestion", closed({ agent: choice(upgradeAgentKeys),
+    transcript: s.optional(closed({ heirToken: T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), language: choice(["kn", "en", "ta", "te", "mr"] as const), sttTranscript: text(1500) })) }),
+    async ({ scope, write, body }) => ai.suggestUpgrade(scope, write, body.agent, body.transcript), { status: 201 });
+
+  route({ method: "POST", path: "/v1/public/watchlist", public: true, summary: "Watch a survey number without signing in", body: b.watch, response: any },
+    async ({ request, body }) => { limit("watch:" + request.ip, 6); const { org: orgId, ...rest } = body; return upgrades.watch(orgId, rest); });
+  route({ method: "GET", path: "/v1/public/verify/:hash", public: true, summary: "Check a sealed dossier; no personal data", response: any },
+    async ({ params }) => upgrades.verify(params.hash));
+
+  const secret = (given: unknown, expected: string | undefined) => {
+    if (!expected) throw block("WEBHOOK_NOT_CONFIGURED");
+    const hash = (value: string) => createHash("sha256").update(value).digest();
+    if (!timingSafeEqual(hash(String(given ?? "")), hash(expected))) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+  };
+  for (const [path, body] of [["superflow-resolved", b.superflow], ["superflow-fraud-hold", b.fraud]] as const) {
+    route({ method: "POST", path: "/v1/webhooks/lyzr/" + path, public: true, summary: "Lyzr SuperFlow " + path, body, response: any }, async ({ request, body: given }) => {
+      secret(request.headers["x-lyzr-callback-secret"], config.callbackSecret);
+      return upgrades.superflow(given.org, given.caseId, given.decision ?? "FRAUD_HOLD", given.executionId);
+    });
+  }
+}

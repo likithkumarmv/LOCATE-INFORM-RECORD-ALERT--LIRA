@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 /**
  * Staff web desk, demo only: serves the pages, forwards staff API calls to the real API in-process, and plays the fake phones.
  * Fictional data only. Local (emulator, loopback): npm run desk:web. Online (your Firebase project): see docs/DEPLOY.md.
@@ -13,7 +14,7 @@ import { LiRAError } from "../../packages/contracts/errors.js";
 import { buildApp } from "../api/app.js";
 import { loadConfig, loopbackHost, type Config } from "../api/config.js";
 import { orgPath } from "../api/core.js";
-import { MemoryTaskQueue } from "../api/adapters/tasks.js";
+import { StoreTaskQueue } from "../api/adapters/tasks.js";
 import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telephony/bolna.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
 import { TwilioTelephony, twiml } from "../api/adapters/telephony/twilio.js";
@@ -54,25 +55,36 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   const bolna = config.bolna ? new BolnaTelephony(config.webhookToken, config.bolna) : undefined;
   const twilio = config.twilio ? new TwilioTelephony(config.webhookToken, config.twilio) : undefined;
   const real = twilio ?? bolna;
-  const telephony = real ?? new FakeTelephony(config.webhookToken), tasks = new MemoryTaskQueue();
+  const telephony = real ?? new FakeTelephony(config.webhookToken), tasks = new StoreTaskQueue(store);
   // The demo clock starts at 10:30 IST today (inside the calling window) and only jumps forward.
   let skew = Date.parse(new Date().toISOString().slice(0, 10) + "T05:00:00.000Z") - Date.now();
   const clock = () => new Date(Date.now() + skew).toISOString();
   const app = await buildApp({ config: inner, store, auth, telephony, tasks, clock, rate: 2000 });
   const phone = new MockPhone(app, telephony, config.webhookToken, new Proxy({}, { get: (_target, number) => personaFor(String(number)) }));
 
+  /** Runs what is due now; a step that fails is put back for the next tick. */
+  async function runDue() {
+    // Queuing calls nobody can place would use up a heir's two calls; leave the steps waiting instead.
+    if (!canCall) return 0;
+    let ran = 0;
+    for (const task of await tasks.take(clock())) {
+      const done = await app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
+      if (done.statusCode >= 300) await tasks.enqueue(task); else ran++;
+    }
+    return ran;
+  }
+  const practice = config.mode === "EMULATOR", canCall = practice || Boolean(real);
   async function playCalls() {
+    if (!canCall) throw new LiRAError(422, "NO_PHONE_PROVIDER");
     const before = { calls: telephony.calls.length, sms: telephony.sms.length };
     const end = Date.parse(clock()) + 3 * 86_400_000;
     for (let step = 0; step < 500; step++) {
-      const next = tasks.pending().filter(task => Date.parse(task.at) <= end).sort((a, b) => a.at.localeCompare(b.at))[0];
+      const next = (await tasks.pending()).filter(task => Date.parse(task.at) <= end).sort((a, b) => a.at.localeCompare(b.at))[0];
       // Never jump the clock while a real phone is ringing, or the ladder would ring it again.
       if (!next || (real?.live.length && next.at > clock())) break;
       skew = Math.max(skew, Date.parse(next.at) - Date.now());
-      for (const task of tasks.take(clock())) {
-        await app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
-      }
-      await phone.run();
+      await runDue();
+      if (practice) await phone.run();
     }
     // Counts only: numbers never leave the server.
     return { calls: telephony.calls.length - before.calls, sms: telephony.sms.length - before.sms, live: real?.live.length ?? 0 };
@@ -128,7 +140,8 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     }
     const result = await hook("gather", { attemptToken, ...(digits === undefined ? {} : { digits }) });
     if (result.statusCode >= 300) throw new LiRAError(404, "NOT_FOUND");
-    const { prompt } = result.json() as { prompt: string };
+    const { prompt, answers } = result.json() as { prompt: string; answers?: { missing: string; wrong: string } };
+    if (call && answers) call.answers = answers;
     if (call) call.prompt = prompt;
     const action = config.twilio!.publicUrl + "/desk/twilio/gather?call=" + encodeURIComponent(attemptToken);
     return reply(response, 200, "text/xml; charset=utf-8", twiml(prompt, action, call?.answers, phone, call?.language));
@@ -145,7 +158,8 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     let size = 0;
     for await (const chunk of request) {
       size += (chunk as Buffer).length;
-      if (size > 128 * 1024) throw new LiRAError(413, "SOURCE_TOO_LARGE");
+      // Record images for reading are the one large body.
+      if (size > 3 * 1024 * 1024) throw new LiRAError(413, "SOURCE_TOO_LARGE");
       chunks.push(chunk as Buffer);
     }
     return Buffer.concat(chunks);
@@ -172,6 +186,13 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     // Before the browser checks: Twilio is not a browser, and every one of these requests must be signed.
     const callback = /^\/desk\/twilio\/(voice|gather|status)\?/.exec(request.url ?? "");
     if (twilio && callback && request.method === "POST") return twilioHook(twilio, callback[1]!, request, response);
+    if (twilio && request.url === "/desk/twilio/inbound" && request.method === "POST") {
+      const form = new URLSearchParams((await body(request)).toString());
+      if (!twilio.signed(request.url, form, String(request.headers["x-twilio-signature"] ?? ""))) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+      // A missed call costs the caller nothing: refuse it and ring them back.
+      await hook("inbound", { from: form.get("From") ?? "", org: demoOrg, kind: "MISSED_CALL" });
+      return reply(response, 200, "text/xml; charset=utf-8", "<Response><Reject/></Response>");
+    }
     // Twilio fetches the recordings without signing; they hold only the fixed script.
     const clip = twilio?.recording(/^\/desk\/twilio\/audio\/([0-9a-f]{32})\.wav$/.exec(request.url ?? "")?.[1] ?? "");
     if (clip && request.method === "GET") return reply(response, 200, "audio/wav", clip);
@@ -193,7 +214,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       const given = await parsed(request);
       const password = String(given.password ?? "");
       if (!password || password.length > 200) throw new LiRAError(401, "SIGN_IN_FAILED");
-      return json(response, 200, { token: await accounts.signIn(emailFrom(given.email), password), org: demoOrg, calling: real ? "live" : "simulated" });
+      return json(response, 200, { token: await accounts.signIn(emailFrom(given.email), password), org: demoOrg, calling: real ? "live" : "simulated", practice: config.mode === "EMULATOR" });
     }
     if (method === "POST" && url.pathname === "/desk/reset") {
       // The same answer whether or not the address has an account.
@@ -216,10 +237,18 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
       return json(response, 200, url.pathname === "/desk/calls" ? await playCalls() : await syncCalls());
     }
+    if (url.pathname === "/v1/internal/cron/tick" && request.method === "POST") {
+      const given = Buffer.from(String(request.headers["x-cron-secret"] ?? "")), expected = Buffer.from(config.cronSecret ?? "");
+      if (!expected.length || given.length !== expected.length || !timingSafeEqual(given, expected)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+      return json(response, 200, { ran: await runDue() });
+    }
+    if (url.pathname === "/v1/health/live" || url.pathname === "/api/health") return json(response, 200, { status: "ok", mode: config.mode, timestamp: new Date().toISOString() });
+    // Lyzr calls back with its own secret, checked by the API.
+    const lyzrHook = /^\/v1\/webhooks\/lyzr\/superflow-(resolved|fraud-hold)$/.test(url.pathname) && request.method === "POST";
     // Only staff and public routes: webhooks and internal task delivery are not reachable from the browser.
-    if (!url.pathname.startsWith("/v1/orgs/") && !url.pathname.startsWith("/v1/public/")) return json(response, 404, { error: { code: "NOT_FOUND" } });
+    if (!lyzrHook && !url.pathname.startsWith("/v1/orgs/") && !url.pathname.startsWith("/v1/public/")) return json(response, 404, { error: { code: "NOT_FOUND" } });
     const headers: Record<string, string> = { host: hosted ? config.hosts[0]! : "127.0.0.1" };
-    for (const name of ["authorization", "content-type", "idempotency-key", "if-match"] as const) {
+    for (const name of ["authorization", "content-type", "idempotency-key", "if-match", "x-lyzr-callback-secret"] as const) {
       const value = request.headers[name];
       if (typeof value === "string") headers[name] = value;
     }

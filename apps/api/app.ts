@@ -46,6 +46,8 @@ import { sellChecks } from "../../packages/domain/sellChecks.js";
 import { Effects } from "./effects.js";
 import { Ops } from "./ops.js";
 import { Workers } from "./workers.js";
+import { Upgrades } from "./upgrades.js";
+import { registerUpgradeRoutes } from "./upgradeRoutes.js";
 
 const org = "/v1/orgs/:orgId";
 const kase = org + "/cases/:caseId";
@@ -63,7 +65,7 @@ interface Dependencies {
 type Handler<B, Q> = (ctx: { body: B; query: Q; params: Record<string, string>; scope: Scope; request: FastifyRequest; reply: FastifyReply; write: WriteInput }) => Promise<unknown>;
 interface RouteDefinition<B extends TSchema, Q extends TSchema> {
   method: HTTPMethods; path: string; summary: string; body?: B; query?: Q; response: TSchema;
-  status?: number; public?: boolean; mutate?: boolean; match?: boolean; upload?: boolean; pdf?: boolean;
+  status?: number; public?: boolean; mutate?: boolean; match?: boolean; upload?: boolean; pdf?: boolean; large?: boolean;
 }
 
 export async function buildApp(deps: Dependencies) {
@@ -107,13 +109,14 @@ export async function buildApp(deps: Dependencies) {
   const alerts = new Alerts(core, outreach, translog, statements);
   const files = new Files(core, translog, statements, outreach, deps.printer ?? new ChromiumPrinter());
   const gateway = new AiGateway(core, deps.agents ?? (config.ai.live ? new LyzrAgentTransport(config.ai.live.apiKey) : new FixtureAgentTransport()), config.ai.live?.agentIds);
-  const ai = new Ai(core, gateway, files);
   const scripts = new Scripts(core, gateway);
   const privacy = new Privacy(core);
   const payments = new Payments(core, deps.payments ?? new FakePayments());
   const ledger = new Ledger(core);
   const ops = new Ops(core, outreach, deps.backupSecret);
   const workers = new Workers(core, cases, deps.extractor ?? new LocalExtractor(), deps.model);
+  const upgrades = new Upgrades(core, files, outreach, statements, translog, keys, telephony);
+  const ai = new Ai(core, gateway, files, upgrades);
   app.addHook("onClose", async () => { await workers.close(); });
 
   const actor = new WeakMap<FastifyRequest, string>();
@@ -191,7 +194,7 @@ export async function buildApp(deps: Dependencies) {
 
   function route<B extends TSchema = typeof s.empty, Q extends TSchema = typeof s.empty>(definition: RouteDefinition<B, Q>, handler: Handler<Static<B>, Static<Q>>) {
     const keys = [...definition.path.matchAll(/:([A-Za-z]+)/g)].map(match => match[1]!);
-    const paramSchema = s.obj(Object.fromEntries(keys.map(key => [key, key === "version" ? s.code : s.id])));
+    const paramSchema = s.obj(Object.fromEntries(keys.map(key => [key, key === "version" ? s.code : key === "hash" ? s.sha : s.id])));
     const headers = T.Object({
       ...(definition.mutate ? { "idempotency-key": T.String({ pattern: idKey.source }) } : {}),
       ...(definition.match ? { "if-match": T.String({ pattern: matchKey.source }) } : {}),
@@ -200,6 +203,8 @@ export async function buildApp(deps: Dependencies) {
     const status = definition.status ?? 200;
     app.route({
       method: definition.method, url: definition.path,
+      // Only the masked-image reader takes a body larger than the usual 128 KB.
+      ...(definition.large ? { bodyLimit: 3 * 1024 * 1024 } : {}),
       schema: { summary: definition.summary, security: definition.public ? [] : [{ StaffToken: [] }],
         params: paramSchema, querystring: definition.query ?? s.empty, headers,
         ...(body ? { body } : {}),
@@ -447,7 +452,7 @@ export async function buildApp(deps: Dependencies) {
     response: s.mutation, mutate: true, match: true }, async ({ scope, write, params }) => contacts.optOut(scope, write, params.personId!));
   // v2 M3: outreach ladder, in-person visits, provider webhooks (public, token-verified) and internal task delivery.
   route({ method: "POST", path: kase + "/outreach/start", summary: "Start the outreach ladder for everyone on the contact list", body: s.empty,
-    response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => outreach.start(scope, write));
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => { await upgrades.assertOutreachAllowed(scope); return outreach.start(scope, write); });
   route({ method: "GET", path: kase + "/outreach", summary: "Ladder state per person, without numbers", response: h.outreachView },
     async ({ scope }) => outreach.view(scope));
   route({ method: "POST", path: kase + "/attempts/:attemptId/visit", summary: "Record an in-person visit", body: h.visitInput,
@@ -465,6 +470,8 @@ export async function buildApp(deps: Dependencies) {
   // v2 M4: statements, read-back and the transparency log.
   route({ method: "POST", path: kase + "/statements/in-person", summary: "Record an in-person readback statement", body: h.inPersonInput,
     response: s.mutation, mutate: true, match: true, status: 201 }, async ({ scope, write, body }) => statements.inPerson(scope, write, body));
+  route({ method: "POST", path: kase + "/statements/:statementId/confirm-visit", summary: "A second staff member confirms an in-person statement", body: s.empty,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, params }) => statements.confirmVisit(scope, write, params.statementId!));
   route({ method: "POST", path: kase + "/statements/:statementId/spoken-review", summary: "Human review of spoken answers", body: h.spokenReviewInput,
     response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => statements.spokenReview(scope, write, params.statementId!, body));
   route({ method: "GET", path: kase + "/persons/:personId/statements", summary: "List statement versions", response: h.statementList },
@@ -490,7 +497,15 @@ export async function buildApp(deps: Dependencies) {
   route({ method: "POST", path: kase + "/flags/:flagId/close", summary: "Propose or confirm (second person) closing a flag",
     body: h.closeFlagInput, response: s.mutation, mutate: true, match: true }, async ({ scope, write, params, body }) => files.closeFlag(scope, write, params.flagId!, body.reason));
   route({ method: "POST", path: kase + "/submit-to-va", summary: "Operator proposes, a reviewer confirms; every heir is told at once",
-    body: s.empty, response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => files.submitToVa(scope, write));
+    body: s.empty, response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => {
+    const receipt = await files.submitToVa(scope, write);
+    if (receipt.status === "SUBMIT_TO_VA_PROPOSED") await upgrades.superflowTrigger(scope);
+    if (receipt.status === "SUBMIT_TO_VA_APPLIED") {
+      const proposed = (await files.approvals(scope)).items.find(item => item.kind === "SUBMIT_TO_VA");
+      if (proposed) await upgrades.creditStipend(scope.org, scope.id, proposed.proposedBy);
+    }
+    return receipt;
+  });
   route({ method: "POST", path: kase + "/freeze", summary: "Stop the file (reviewer, DLSA or safety lead)", body: h.freezeInput,
     response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) => files.freeze(scope, write, body.reasonCode));
   route({ method: "POST", path: kase + "/unfreeze", summary: "Lift a freeze", body: s.empty, response: s.mutation, mutate: true, match: true },
@@ -582,6 +597,7 @@ export async function buildApp(deps: Dependencies) {
   route({ method: "POST", path: kase + "/retention/restore", summary: "Restore approved metadata to existing closed case", mutate: true, match: true,
     body: s.obj({ capsule: T.String({ minLength: 40, maxLength: 3000, pattern: "^[A-Za-z0-9_-]+$" }) }), response: s.mutation },
   async ({ scope, write, body }) => ops.restore(scope, write, scope.id, body.capsule));
+  registerUpgradeRoutes(route, upgrades, config, limit, outreach, ai);
   await app.ready();
   return app;
 }

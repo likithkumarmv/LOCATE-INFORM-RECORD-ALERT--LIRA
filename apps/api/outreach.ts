@@ -205,6 +205,50 @@ export class Outreach {
   /** DTMF script (spec 5.2): safety opening, two facts-only items with readback, then consent. Press 9 records nothing (S04). */
   async gather(headers: Record<string, string | string[] | undefined>, body: { attemptToken: string; digits?: string; spoken?: boolean }) {
     this.verify(headers);
+    return this.step(body);
+  }
+
+  /** The keypad in the desk: the same state machine as a phone call. Practice mode only: anywhere else, staff pressing keys would forge a heir's answer. */
+  async simulate(scope: Scope, request: WriteInput, personId: string) {
+    if (this.core.config.mode !== "EMULATOR") throw block("SIMULATOR_NOT_ALLOWED");
+    let token = "";
+    const receipt = await this.core.write(scope, request, { roles: ["OPERATOR"], match: true, open: true, case: scope.id }, async ctx => {
+      const loaded = await this.load(ctx.tx, ctx.org, scope.id, personId);
+      if (loaded.person.dnc) throw block("HEIR_DECLINED_CONTACT");
+      const row = this.attempt(loaded, "CALLBACK", ctx.now, { simulated: true, script: { step: "OPENING", answers: {} } });
+      token = this.token(loaded, row.id);
+      this.savePerson(loaded);
+      const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
+      ctx.tx.put(casePath(ctx.org, scope.id), next);
+      this.core.audit(ctx, "SIMULATED_CALL_STARTED", personId);
+      return { id: row.id, status: "SIMULATED_CALL", version: next.version };
+    });
+    return { ...receipt, attemptToken: token, prompt: prompts.OPENING };
+  }
+
+  async simulateStep(scope: Scope, body: { attemptToken: string; digits: string }) {
+    if (this.core.config.mode !== "EMULATOR") throw block("SIMULATOR_NOT_ALLOWED");
+    await this.core.read(scope, async (_row, reader) => {
+      const row = await reader.get<TokenRow>(tokenPath(body.attemptToken));
+      const attempt = row && row.caseId === scope.id ? await reader.get<ContactAttempt>(this.attemptPath(scope.org, scope.id, row.attemptId)) : undefined;
+      if (!attempt?.simulated) throw hidden();
+    }, ["OPERATOR"]);
+    return this.step(body);
+  }
+
+  /** Withdrawal is as easy as consent: the number is deleted and blocked everywhere for 90 days. */
+  private async withdraw(tx: Transaction, org: string, lookup: string, points: ContactPoint[], now: string) {
+    tx.put(orgPath(org) + "/dnc/" + lookup, { id: lookup, until: new Date(Date.parse(now) + dncDays * 86_400_000).toISOString(), at: now });
+    for (const point of points) {
+      tx.put(orgPath(org) + "/contactVault/" + point.id, { ...point, cipher: "", hint: "", counts: false, blocked: true, blockReason: "DNC" });
+      const person = await tx.get<Person>(this.personPath(org, point.caseId, point.personId));
+      if (person && !person.dnc) tx.put(this.personPath(org, point.caseId, point.personId),
+        { ...person, dnc: true, contactStatus: "DECLINED_CONTACT", version: person.version + 1 });
+      this.audit(tx, org, point.caseId, "CONTACT_DECLINED_BY_HEIR", point.personId, now);
+    }
+  }
+
+  private async step(body: { attemptToken: string; digits?: string; spoken?: boolean }) {
     let receipt: (() => Promise<void>) | undefined;
     const reply = await this.core.store.transaction(async tx => {
       receipt = undefined;
@@ -214,6 +258,22 @@ export class Outreach {
       const save = (next: ContactAttempt) => tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), next);
       const reply = (step: keyof typeof prompts) => ({ prompt: prompts[step], done: step === "DONE" });
       if (script.step === "DONE" || (body.digits === undefined && !body.spoken)) return reply(script.step);
+      if (body.digits === "*") {
+        // Someone is pressing the caller. Record nothing they were made to say, protect them, and sound exactly like a normal ending.
+        save({ ...attempt, outcome: "ANSWERED_ABANDONED", endedAt: now, script: { step: "DONE", answers: {} } });
+        const id = this.core.ids();
+        tx.create(casePath(loaded.org, loaded.caseId) + "/safetyAlerts/" + id, { id, personId: loaded.person.id, at: now });
+        loaded.person = { ...loaded.person, protected: true, channelPlan: "IN_PERSON_DAY0", duressAt: now };
+        this.savePerson(loaded);
+        return reply("DONE");
+      }
+      if (body.digits === "8") {
+        save({ ...attempt, outcome: "ANSWERED_ABANDONED", endedAt: now, script: { step: "DONE", answers: {} } });
+        const own = loaded.points.filter(point => point.lookupHmac);
+        if (own.length) for (const point of own) await this.withdraw(tx, loaded.org, point.lookupHmac, [point], now);
+        else tx.put(this.personPath(loaded.org, loaded.caseId, loaded.person.id), { ...loaded.person, dnc: true, contactStatus: "DECLINED_CONTACT", version: loaded.person.version + 1 });
+        return { prompt: "LATER_GOODBYE", done: true };
+      }
       if (body.spoken && (script.step === "MISSING" || script.step === "WRONG")) {
         // A spoken answer is held for human review (R02); "NONE" is only a placeholder until then.
         const step = script.step === "MISSING" ? "WRONG" as const : "READBACK" as const;
@@ -232,7 +292,20 @@ export class Outreach {
           return { prompt: "LATER_GOODBYE", done: true };
         }
         if (digits !== "1") return reply("OPENING");
-        save({ ...attempt, script: { ...script, step: "MISSING" } });
+        // The notice was heard and accepted before any question about the family.
+        const dpdp = { noticeVersion: "dpdp-ivr-v2", language: loaded.person.language ?? "kn", at: now, purposeCodes: ["FAMILY_COMPLETENESS", "STATEMENT_RECORD"] };
+        const consented = { ...loaded.person, dpdpConsentAt: loaded.person.dpdpConsentAt ?? now };
+        if (attempt.channel === "CALLBACK" && loaded.person.heardAt) {
+          // A heir who calls back hears their own last answers again, on their own number.
+          const last = (await tx.list<Statement>(casePath(loaded.org, loaded.caseId) + "/statements", { filters: [["personId", "==", loaded.person.id]], limit: 100 }))
+            .sort((a, b) => a.version - b.version).at(-1);
+          const key = (code: string) => String({ NONE: 1, MISSING_PERSON: 2, WRONG: 2, DISPUTE: 3 }[last?.answers.find(item => item.itemCode === code)?.value as "NONE"] ?? 1);
+          save({ ...attempt, dpdp, endedAt: now, script: { step: "DONE", answers: {} } });
+          return { prompt: "STATUS_BACK", done: true, answers: { missing: key("ANYONE_MISSING"), wrong: key("ANYONE_WRONG") } };
+        }
+        save({ ...attempt, dpdp, script: { ...script, step: "MISSING" } });
+        loaded.person = consented;
+        this.savePerson(loaded);
         return reply("MISSING");
       }
       if (script.step === "MISSING" || script.step === "WRONG") {
@@ -314,14 +387,7 @@ export class Outreach {
       const now = this.core.clock();
       const points = await tx.list<ContactPoint>(orgPath(body.org) + "/contactVault", { filters: [["lookupHmac", "==", lookup]], limit: 50 });
       if (body.kind === "OPT_OUT") {
-        tx.put(orgPath(body.org) + "/dnc/" + lookup, { id: lookup, until: new Date(Date.parse(now) + dncDays * 86_400_000).toISOString(), at: now });
-        for (const point of points) {
-          tx.put(orgPath(body.org) + "/contactVault/" + point.id, { ...point, cipher: "", hint: "", counts: false, blocked: true, blockReason: "DNC" });
-          const person = await tx.get<Person>(this.personPath(body.org, point.caseId, point.personId));
-          if (person && !person.dnc) tx.put(this.personPath(body.org, point.caseId, point.personId),
-            { ...person, dnc: true, contactStatus: "DECLINED_CONTACT", version: person.version + 1 });
-          this.audit(tx, body.org, point.caseId, "CONTACT_DECLINED_BY_HEIR", point.personId, now);
-        }
+        await this.withdraw(tx, body.org, lookup, points, now);
         return;
       }
       for (const point of points.filter(row => !row.blocked && row.cipher)) {

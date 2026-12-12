@@ -28,18 +28,22 @@ export class Files {
   private path(org: string, caseId: string, rest: string) { return casePath(org, caseId) + "/" + rest; }
 
   async state(reader: Reader, org: string, caseId: string) {
-    const [people, rules, flags, freezes, statements] = await Promise.all([
+    const [people, rules, flags, freezes, statements, holds] = await Promise.all([
       reader.list<Person>(this.path(org, caseId, "persons"), { limit: 41 }),
       reader.get<Rules>(this.path(org, caseId, "heirs/rules")),
       reader.list<Flag>(this.path(org, caseId, "flags"), { limit: 100 }),
       reader.list<Freeze>(this.path(org, caseId, "freezes"), { limit: 100 }),
       reader.list<Statement>(this.path(org, caseId, "statements"), { limit: 500 }),
+      reader.list<{ code: string; releasedAt?: string }>(this.path(org, caseId, "holds"), { limit: 60 }),
     ]);
     const confirmedAt: Record<string, string> = {};
     for (const row of statements.filter(item => item.status === "RECORDED").sort((a, b) => a.version - b.version)) {
       if (people.find(person => person.id === row.personId)?.contactStatus === "HEARD_CONFIRMED") confirmedAt[row.personId] = row.createdAt;
     }
-    return { people, rules, flags, freezes, statements, result: readiness({ people, rules: rules ?? undefined, flags, freezes, confirmedAt }) };
+    const result = readiness({ people, rules: rules ?? undefined, flags, freezes, confirmedAt });
+    // An open hold (watchlist match, fraud report) keeps the file from reading as complete.
+    const held = [...new Set(holds.filter(row => !row.releasedAt).map(row => "HOLD:" + row.code))];
+    return { people, rules, flags, freezes, statements, result: held.length ? { state: "INCOMPLETE" as const, reasons: [...result.reasons, ...held] } : result };
   }
 
   async readiness(scope: Scope) {
@@ -191,7 +195,9 @@ export class Files {
       const listed = new Set(state.rules?.contactList.map(item => item.personId) ?? []);
       const blockedReason: Referral["blockedReason"] = input.kind !== "MEDIATION" ? undefined
         : state.people.some(person => person.minor) ? "MINOR_INVOLVED"
-        : state.people.some(person => listed.has(person.id) && unreached(person)) ? "UNREACHED_HEIR" : undefined;
+        : state.people.some(person => listed.has(person.id) && unreached(person)) ? "UNREACHED_HEIR"
+        : (await ctx.tx.get<{ forgerySuspected?: boolean }>(this.path(ctx.org, scope.id, "v2/profile")))?.forgerySuspected ? "FORGERY_SUSPECTED"
+        : state.people.some(person => person.protected) ? "HEIR_PROTECTED" : undefined;
       const referral: Referral = { id: this.core.ids(), ...input, consentId: row.consentId, state: blockedReason ? "BLOCKED" : "OFFERED", ...(blockedReason ? { blockedReason } : {}) };
       ctx.tx.create(this.path(ctx.org, scope.id, "referrals/" + referral.id), referral);
       const status = blockedReason ? "REFERRAL_BLOCKED_" + blockedReason : "REFERRAL_OFFERED";

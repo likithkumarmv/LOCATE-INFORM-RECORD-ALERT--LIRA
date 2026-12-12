@@ -69,22 +69,24 @@ function Shell({ route, tools, onSignOut }: { route: string[]; tools: React.Reac
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
   }, []);
-  return <div className="main">
+  return <div className="main shell">
     <a className="skip" href="#content" onClick={event => { event.preventDefault(); document.getElementById("content")?.focus(); }}>{t("skip")}</a>
-    <header className="top">
+    <aside className="side">
       <Brand />
-      <nav className="pills main-nav" aria-label={t("appName")}>
+      <button type="button" className="searchbtn" aria-label={t("quickFind")} onClick={() => setFinding(true)}><Icon name="search" /><span>{t("findShort")}</span><kbd>Ctrl K</kbd></button>
+      <nav className="side-nav" aria-label={t("appName")}>
         {items.map(item => <a key={item.path} href={"#/" + item.path} aria-current={section === item.path || (section === "case" && item.path === "cases") ? "page" : undefined}><Icon name={item.path} />{t(item.label)}</a>)}
         <a href="#/public"><Icon name="public" />{t("publicPages")}</a>
       </nav>
-      <span className="grow" />
-      <button type="button" className="searchbtn" aria-label={t("quickFind")} onClick={() => setFinding(true)}><Icon name="search" /><kbd>Ctrl K</kbd></button>
-      {tools}
-      <div className="user"><i aria-hidden="true">{t(role).slice(0, 1)}</i><span>{t(role)}</span></div>
-      <button type="button" className="iconbtn" aria-label={t("signOut")} title={t("signOut")} onClick={onSignOut}><Icon name="out" /></button>
-    </header>
-    <main className="content" id="content" tabIndex={-1}>{allowed && page}</main>
-    <footer className="foot">{t("footer")}<div className="env"><i />{t("environment")}</div></footer>
+      <div className="side-foot">
+        <div className="user"><i aria-hidden="true">{t(role).slice(0, 1)}</i><span>{t(role)}<small>{t("pilotVillage")}</small></span></div>
+        <div className="row">{tools}<button type="button" className="iconbtn" aria-label={t("signOut")} title={t("signOut")} onClick={onSignOut}><Icon name="out" /></button></div>
+      </div>
+    </aside>
+    <div className="stage">
+      <main className="content" id="content" tabIndex={-1}>{allowed && page}</main>
+      <footer className="foot">{t("footer")}<div className="env"><i />{t("environment")}</div></footer>
+    </div>
     {finding && <Palette pages={items} close={() => setFinding(false)} />}
   </div>;
 }

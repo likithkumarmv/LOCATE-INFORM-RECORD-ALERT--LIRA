@@ -44,3 +44,21 @@ export function transition(update: () => void, from?: { x: number; y: number }) 
   // A second change before this one paints skips it; that is fine.
   void page.startViewTransition(update).ready.catch(() => undefined);
 }
+
+const hues = ["#f0cb5c", "#5fb058", "#e0764f", "#cfa66b", "#57bcc9", "#ffffff"];
+/** A burst of colour from one point, for the moments worth it: every heir heard, a finished call, a saved step. */
+export function celebrate(x: number, y: number, count = 60) {
+  if (calm.matches) return;
+  // Inside an open dialog the burst must live in it, or the dialog's top layer hides it.
+  const home = document.querySelector("dialog[open]") ?? document.body;
+  for (let index = 0; index < count; index++) {
+    const bit = document.createElement("i");
+    bit.className = "confetti";
+    bit.style.cssText = "left:" + x + "px;top:" + y + "px;background:" + hues[index % hues.length];
+    home.append(bit);
+    const angle = Math.random() * Math.PI * 2, far = 80 + Math.random() * 260;
+    bit.animate([{ transform: "translate(0,0) rotate(0)", opacity: 1 },
+      { transform: "translate(" + Math.cos(angle) * far + "px," + (Math.sin(angle) * far + 180) + "px) rotate(" + (Math.random() * 720 - 360) + "deg)", opacity: 0 }],
+      { duration: 900 + Math.random() * 700, easing: "cubic-bezier(.15,.7,.3,1)" }).onfinish = () => bit.remove();
+  }
+}

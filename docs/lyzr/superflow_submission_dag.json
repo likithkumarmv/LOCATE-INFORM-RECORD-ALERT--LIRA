@@ -1,0 +1,13 @@
+{
+  "note": "A build sheet for the Lyzr SuperFlow canvas, not an importable export. Recreate these nodes in the Studio.",
+  "name": "lira_governed_submission_superflow",
+  "nodes": [
+    { "id": 1, "type": "webhook_trigger", "header": "x-webhook-secret = LIRA_SUPERFLOW_SECRET", "payload": ["caseId", "org", "readinessState", "reasons", "heirSummary", "gates"] },
+    { "id": 2, "type": "agent", "agent": "lira_vao_bank_objector" },
+    { "id": 3, "type": "agent", "agent": "lira_bilingual_explainer_resolution" },
+    { "id": 4, "type": "if", "condition": "vaoAudit.predictedOutcome == 'FRAUD_HOLD'", "true": { "type": "http", "method": "POST", "url": "{PUBLIC_URL}/v1/webhooks/lyzr/superflow-fraud-hold", "headers": { "x-lyzr-callback-secret": "LIRA_LYZR_CALLBACK_SECRET" }, "body": { "org": "{org}", "caseId": "{caseId}", "executionId": "{execution_id}" } } },
+    { "id": 5, "type": "wait_for_approval", "fields": [ { "name": "reviewer_uid", "type": "text", "required": "both" }, { "name": "dual_control_attestation", "type": "boolean" }, { "name": "official_bhoomi_date_printed", "type": "text" }, { "name": "reviewer_notes", "type": "text", "required": "reject" } ] },
+    { "id": 6, "type": "http", "method": "POST", "url": "{PUBLIC_URL}/v1/webhooks/lyzr/superflow-resolved", "headers": { "x-lyzr-callback-secret": "LIRA_LYZR_CALLBACK_SECRET" }, "body": { "org": "{org}", "caseId": "{caseId}", "decision": "APPROVED or REJECTED", "executionId": "{execution_id}" } }
+  ],
+  "rule": "LiRA records the flow's decision. A file is submitted only when a signed-in reviewer confirms it in LiRA."
+}

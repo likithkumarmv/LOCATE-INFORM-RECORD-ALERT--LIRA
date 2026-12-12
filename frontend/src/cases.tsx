@@ -4,7 +4,7 @@ import { Land } from "./land";
 import { transition } from "./motion";
 import { org, session, type CaseSummary, type Mutation, type Person, type Readiness } from "./api";
 import { Heirs, Icon } from "./art";
-import { Badge, Button, Check, Count, Empty, Field, Form, go, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
+import { Badge, Button, Check, Count, Empty, Field, Form, go, PageHead, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
 
 const lanes = ["DRAFT", "FAMILY", "OUTREACH", "SUBMIT", "FROZEN"] as const;
 const laneOf = (stage: string) => stage === "FROZEN" ? "FROZEN" : stage === "DRAFT" ? "DRAFT" : stage === "OUTREACH" ? "OUTREACH" : ["SUBMITTED_TO_VA", "WATCHING"].includes(stage) ? "SUBMIT" : "FAMILY";
@@ -28,7 +28,7 @@ function CaseStatus({ id }: { id: string }) {
 
 function CaseCard({ row, detail, delay, point }: { row: CaseSummary; detail: boolean; delay: number; point: (id: string) => void }) {
   const { t } = useText();
-  return <a className="casecard tilt" href={"#/case/" + row.id} onPointerEnter={() => point(row.id)} onPointerLeave={() => point("")} onFocus={() => point(row.id)} onBlur={() => point("")} style={{ animationDelay: Math.min(delay, 12) * 45 + "ms" }}>
+  return <a className={"casecard tilt stage-" + laneOf(row.stage)} href={"#/case/" + row.id} onPointerEnter={() => point(row.id)} onPointerLeave={() => point("")} onFocus={() => point(row.id)} onBlur={() => point("")} style={{ animationDelay: Math.min(delay, 12) * 45 + "ms" }}>
     <div className="head"><div><h3>{t("file_" + row.goal)}</h3><code>{row.id.slice(0, 8)}</code></div><Badge tone={row.stage === "FROZEN" ? "bad" : "info"}>{t(row.stage)}</Badge></div>
     {/* shortcut: status reads for the first 12 cards only; add a summary endpoint when real volumes need it. */}
     {detail && <CaseStatus id={row.id} />}
@@ -84,15 +84,16 @@ export function CasesPage() {
   const shown = rows.filter(groups[filter]!).filter(row => (row.id + " " + t("file_" + row.goal) + " " + t(row.stage)).toLowerCase().includes(query.toLowerCase()));
   if (!newest) shown.reverse();
   return <div className="stack">
-    <div className="row between"><h1>{t("navCases")}</h1>
-      <div className="row"><Button kind="quiet" onClick={list.reload}>{t("refresh")}</Button>{session!.role === "OPERATOR" && <Button onClick={() => setCreating(true)}><Icon name="plus" />{t("newCase")}</Button>}</div></div>
+    <PageHead icon={<Icon name="cases" size={26} />} title={t("navCases")} note={t("casesNote")}>
+      <Button kind="quiet" onClick={list.reload}>{t("refresh")}</Button>{session!.role === "OPERATOR" && <Button onClick={() => setCreating(true)}><Icon name="plus" />{t("newCase")}</Button>}</PageHead>
     {creating && <Intake close={() => setCreating(false)} />}
     {list.data && <div className="realm night">
       <Land selected={pointed} center={t("pilotVillage")} onSelect={id => go("/case/" + id)} nodes={shown.slice(0, 12).map(row => ({ id: row.id, token: row.id.slice(0, 4), kin: row.stage, status: t(row.stage),
         tone: row.stage === "FROZEN" ? "bad" as const : row.stage === "OUTREACH" ? "warn" as const : row.stage === "DRAFT" ? "plain" as const : "ok" as const }))} />
       <p className="hint">{t("landHint")}</p>
     </div>}
-    <div className="orbs">{Object.keys(groups).map(key => <button key={key} type="button" className="orb tilt" aria-pressed={filter === key} onClick={() => transition(() => flushSync(() => setFilter(key)))}>
+    <div className="orbs">{Object.keys(groups).map(key => <button key={key} type="button" className={"orb tilt orb-" + key} aria-pressed={filter === key} onClick={() => transition(() => flushSync(() => setFilter(key)))}>
+      <Icon name={key === "allCases" ? "cases" : key === "inOutreach" ? "outreach" : key === "submitted" ? "submit" : "rights"} size={30} />
       <span className="muted">{t(key === "allCases" ? "total" : key)}</span><strong><Count to={rows.filter(groups[key]!).length} /></strong></button>)}</div>
     <div className="toolbar"><input type="search" aria-label={t("search")} placeholder={t("search")} value={query} onChange={event => setQuery(event.target.value)} />
       <span className="muted">{shown.length}</span><span className="grow" />

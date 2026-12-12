@@ -6,6 +6,7 @@ import { redactForAi } from "../../../packages/domain/aiRedact.js";
 import { Core, orgPath } from "../core.js";
 import type { AgentRequest, AgentTransport } from "./fixtures.js";
 import { agentKeys, bannedOutput, inputs, outputs, type AgentKey, type AgentOutput } from "../../../packages/contracts/aiSchemas.js";
+import { inventedFigures, upgradeAgentKeys, upgradeOutputs, type UpgradeAgentKey } from "../../../packages/contracts/upgradeAgents.js";
 
 const endpoint = "https://agent-prod.studio.lyzr.ai/v3/inference/chat/";
 const maxResponseBytes = 32 * 1024;
@@ -57,6 +58,41 @@ export class AiGateway {
       tx.put(orgPath(org) + "/aiBudgets/case-" + caseId, { id: "case-" + caseId, count: (perCase?.count ?? 0) + 1 });
       tx.put(orgPath(org) + "/aiBudgets/day-" + day, { id: "day-" + day, count: (perDay?.count ?? 0) + 1 });
     });
+  }
+
+  /**
+   * The six upgrade agents: same gate, redaction and budget, plus a cache keyed on exactly what was sent, so asking the
+   * same question twice spends no credit.
+   */
+  async upgrade(agentKey: UpgradeAgentKey, scope: { org: string; caseId: string }, payload: unknown) {
+    if (!(upgradeAgentKeys as readonly string[]).includes(agentKey)) throw new LiRAError(422, "AGENT_NOT_ALLOWED");
+    this.gate();
+    const agentId = (this.agentIds as Partial<Record<string, string>>)[agentKey];
+    if (this.transport.kind === "LYZR" && !agentId) throw block("AI_AGENT_NOT_CONFIGURED");
+    const safe = redactForAi(payload);
+    const message = JSON.stringify(safe);
+    const inputSha = sha(message);
+    const cachePath = orgPath(scope.org) + "/aiCache/" + sha([agentKey, this.core.config.ai.kbVersion ?? "v1", this.transport.kind, message].join("|"));
+    const cached = await this.core.store.get<{ output: unknown; outputSha: string }>(cachePath);
+    if (cached) return { agentKey, valid: true, output: cached.output, inputSha, outputSha: cached.outputSha, cached: true };
+    await this.reserve(scope.org, scope.caseId);
+    let raw: string;
+    try {
+      raw = await this.transport.chat({ agentKey, agentId: agentId ?? "fixture-" + agentKey, userId: "lira-" + this.core.config.mode, sessionId: randomUUID(), message }, AbortSignal.timeout(30_000));
+    } catch (error) {
+      if (error instanceof LiRAError) throw error;
+      throw new LiRAError(503, "AI_PROVIDER_UNAVAILABLE");
+    }
+    let output: unknown = null;
+    try { output = JSON.parse(raw); } catch { /* invalid JSON is recorded as an invalid answer */ }
+    const valid = output !== null && Value.Check(upgradeOutputs[agentKey], output) && !bannedOutput.test(raw) && !(agentKey === "price_narrator" && inventedFigures(raw, safe));
+    const outputSha = sha(raw);
+    await this.core.store.transaction(async tx => {
+      const id = this.core.ids();
+      tx.create(orgPath(scope.org) + "/aiCalls/" + id, { id, agentKey, inputSha, outputSha, valid, at: this.core.clock(), mode: this.core.config.mode });
+      if (valid) tx.put(cachePath, { id: cachePath.split("/").at(-1), agentKey, output, outputSha, at: this.core.clock() });
+    });
+    return { agentKey, valid, output: valid ? output : null, inputSha, outputSha, cached: false };
   }
 
   async call<K extends AgentKey>(agentKey: K, scope: { org: string; caseId: string }, payload: unknown): Promise<AiResult<K>> {

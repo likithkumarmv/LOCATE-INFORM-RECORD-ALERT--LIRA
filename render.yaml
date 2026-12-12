@@ -32,3 +32,16 @@ services:
       - { key: LIRA_LYZR_AGENT_OBJECTOR, sync: false }
       - { key: LIRA_LYZR_AGENT_STAFF_EXPLAINER, sync: false }
       - { key: LIRA_LYZR_AGENT_SCRIPT_CHECKER, sync: false }
+      - { key: LIRA_CRON_SECRET, generateValue: true }
+      - { key: LIRA_LYZR_CALLBACK_SECRET, generateValue: true }
+      - { key: LIRA_SUPERFLOW_SECRET, generateValue: true }
+      - { key: LIRA_SUPERFLOW_WEBHOOK_URL, sync: false }
+      - { key: LIRA_UPI_VPA, sync: false }
+      - { key: LIRA_UPI_PAYEE_NAME, sync: false }
+      - { key: LIRA_OCR_GEMINI_KEY, sync: false }
+      - { key: LIRA_LYZR_AGENT_DOC_CROSSCHECKER, sync: false }
+      - { key: LIRA_LYZR_AGENT_GAP_AUDIT, sync: false }
+      - { key: LIRA_LYZR_AGENT_VOICE_TRIAGE, sync: false }
+      - { key: LIRA_LYZR_AGENT_BANK_OBJECTOR, sync: false }
+      - { key: LIRA_LYZR_AGENT_PRICE_NARRATOR, sync: false }
+      - { key: LIRA_LYZR_AGENT_RESOLUTION_GUIDE, sync: false }

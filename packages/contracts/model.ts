@@ -150,6 +150,8 @@ export interface Person {
   dnc: boolean;
   flags: PersonFlag[];
   siblingList?: { labels: string[]; recordedAt: string; recordedBy: string };
+  /** Spoken-consent time, and a silent duress signal that only central and safety staff may learn of. */
+  dpdpConsentAt?: string; duressAt?: string;
   ownPhone: boolean; elderly: boolean;
   ladder?: { startedAt: string; alternateRequestedAt?: string; handedOffAt?: string; spentPaise: number };
   version: number;
@@ -195,6 +197,7 @@ export interface ContactAttempt {
   scheduledAt: string; startedAt?: string; endedAt?: string; providerRefHash?: string; outcome: AttemptOutcome;
   visit?: { operatorUid: string; geoHash: string; photoSha256: string; heirCodeOk: boolean };
   contactPointId?: string; costPaise: number;
+  dpdp?: { noticeVersion: string; language: string; at: string; purposeCodes: string[] }; simulated?: boolean;
   script?: { step: ScriptStep; answers: Partial<Record<"MISSING" | "WRONG", AnswerValue>>; spoken?: ("MISSING" | "WRONG")[]; consent?: boolean; statementId?: string };
 }
 export const scriptSteps = ["OPENING", "MISSING", "WRONG", "READBACK", "CONSENT", "DONE"] as const;
@@ -223,7 +226,7 @@ export interface ConsentArtefact {
 }
 
 // ---------- Transparency log ----------
-export const leafKinds = ["STATEMENT", "CONSENT", "FREEZE", "FILE_SUBMITTED", "OUTCOME_DIFF", "CORRECTION"] as const;
+export const leafKinds = ["STATEMENT", "CONSENT", "FREEZE", "FILE_SUBMITTED", "OUTCOME_DIFF", "CORRECTION", "SEAL"] as const;
 export type LeafKind = typeof leafKinds[number];
 export interface LogLeaf { index: number; leafHash: string; kind: LeafKind; caseIdHash: string; at: string }
 export interface TreeHead { size: number; rootHash: string; at: string; kmsKeyVersion: string; signature: string }
@@ -249,7 +252,7 @@ export interface Flag {
 export interface Referral {
   id: string; personId: string; to: "DLSA" | "TAHSILDAR" | "RI" | "ADVOCATE_PANEL" | "ONE_STOP_CENTRE";
   kind: "LEGAL_AID" | "OBJECTION_HELP" | "MEDIATION" | "PERSONAL_LAW_REVIEW"; consentId: string;
-  state: "OFFERED" | "ACCEPTED" | "DONE" | "BLOCKED"; blockedReason?: "UNREACHED_HEIR" | "MINOR_INVOLVED";
+  state: "OFFERED" | "ACCEPTED" | "DONE" | "BLOCKED"; blockedReason?: "UNREACHED_HEIR" | "MINOR_INVOLVED" | "FORGERY_SUSPECTED" | "HEIR_PROTECTED";
 }
 export interface Payment {
   id: string; caseId: string; layer: "B02_DESK"; amountPaise: string; provider: "RAZORPAY" | "FAKE"; providerRefHash: string;

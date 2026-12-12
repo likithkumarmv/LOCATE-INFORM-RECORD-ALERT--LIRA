@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AgentAnswer, MoreAgents } from "./upgrade";
 import { session, type Mutation } from "./api";
 import type { Case } from "./case";
 import { Badge, Button, Card, Check, day, Empty, Field, Form, Select, State, toneFor, useLoad, useText } from "./ui";
@@ -138,9 +139,10 @@ export function AssistTab({ kase }: { kase: Case }) {
       {is("REVIEWER", "CENTRAL_REVIEWER") && <Button disabled={kase.busy} onClick={() => void send("/ai-suggestions", { agent: "objector" })}>{t("askObjector")}</Button>}
       <Button kind="quiet" disabled={kase.busy} onClick={() => void send("/ai-suggestions", { agent: "staff_explainer" })}>{t("askExplainer")}</Button>
     </div>}
+    <MoreAgents kase={kase} reload={list.reload} />
     <State loading={list.loading} error={list.error} />
     {list.data?.items.map(row => <Card key={row.id} title={t("agent_" + row.agentKey)} tone={row.status === "SUGGESTED" ? "warn" : undefined} actions={<Badge tone={row.status === "ACCEPTED" ? "ok" : "warn"}>{t(row.status)}</Badge>}>
-      <Suggestion output={row.output} tokens={kase.tokens} />
+      {["objector", "staff_explainer"].includes(row.agentKey) || !row.output ? <Suggestion output={row.output} tokens={kase.tokens} /> : <AgentAnswer value={row.output} />}
       {row.status === "SUGGESTED" && is("REVIEWER", "CENTRAL_REVIEWER") && <div className="row">
         <Button disabled={kase.busy} onClick={() => void send("/ai-suggestions/" + row.id + "/decision", { accept: true })}>{t("accept")}</Button>
         <Button kind="danger" disabled={kase.busy} onClick={() => void send("/ai-suggestions/" + row.id + "/decision", { accept: false })}>{t("reject")}</Button>

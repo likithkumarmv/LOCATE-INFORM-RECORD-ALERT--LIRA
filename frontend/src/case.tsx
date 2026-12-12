@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { org, rememberCase, request, session, type Approval, type CaseSummary, type Outreach, type Person, type Readiness, type Rules } from "./api";
 import { Heirs, Icon } from "./art";
 import type { Node } from "./family";
@@ -6,7 +6,8 @@ import { Land } from "./land";
 import { AlertsTab, AssistTab, ChecksTab, DocumentsTab } from "./case-more";
 import { ContactsTab, OutreachTab, StatementsTab } from "./case-people";
 import { FamilyTab } from "./case-family";
-import { Badge, Button, Card, Check, day, Empty, Field, Form, go, Select, State, toneFor, useCases, useLoad, useSave, useText } from "./ui";
+import { DossiersTab, LandTab, MoneyTab, RecordsTab } from "./upgrade";
+import { Badge, Button, Card, Check, day, Empty, Field, Form, go, Select, State, ToastContext, toneFor, useCases, useLoad, useSave, useText } from "./ui";
 
 /** Everything the tabs share. `write` sends the version that was on screen, so a stale page cannot overwrite a newer one. */
 export interface Case {
@@ -154,6 +155,7 @@ function Submit({ kase }: { kase: Case }) {
 
 export function CasePage({ id, tab }: { id: string; tab: string }) {
   const { t } = useText();
+  const toast = useContext(ToastContext);
   const base = org() + "/cases/" + encodeURIComponent(id);
   const ready = useLoad<Readiness>(base + "/readiness");
   const list = useCases(!is("ADMIN", "DLSA_PARTNER"));
@@ -174,7 +176,7 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
     write: <T,>(path: string, body: unknown = {}) => save<T>(base + path, body, ready.data!.version),
   };
   const tabs = ["overview", "family", "documents", "contacts", "outreach", "statements", "submit", "alerts",
-    ...(summary && summary.goal !== "inherit" ? ["checks"] : []), "assist"].filter(name => name !== "documents" || is("OPERATOR", "REVIEWER"));
+    ...(summary && summary.goal !== "inherit" ? ["checks"] : []), "land", "records", "money", "dossiers", "assist"].filter(name => !["documents", "records"].includes(name) || is("OPERATOR", "REVIEWER"));
   const current = tabs.includes(tab) ? tab : "overview";
   const frozen = ready.data.reasons.includes("FROZEN");
   const heard = persons.filter(person => person.heardAt).length;
@@ -182,7 +184,7 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
     <header className="casehead">
       <div>
         <div className="crumbs"><a href="#/cases">{t("navCases")}</a><span>/</span><span>{id.slice(0, 8)}</span>
-          <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id)}>{t("copy")}</button></div>
+          <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id).then(() => toast({ tone: "ok", message: t("copied") }))}>{t("copy")}</button></div>
         <h1>{t("file_" + (summary?.goal ?? "inherit"))}</h1>
       </div>
       <div className="stats">
@@ -193,11 +195,12 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
       </div>
     </header>
     {frozen && <p className="notice notice-bad" role="alert">{t("frozenBanner")}</p>}
-    <nav className="pills tabs">{tabs.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
-      {t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</nav>
+    <nav className="pills tabs rainbow">{tabs.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
+      <Icon name={name} />{t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</nav>
     {current === "overview" ? <Overview kase={kase} /> : current === "family" ? <FamilyTab kase={kase} /> : current === "documents" ? <DocumentsTab kase={kase} />
       : current === "contacts" ? <ContactsTab kase={kase} /> : current === "outreach" ? <OutreachTab kase={kase} /> : current === "statements" ? <StatementsTab kase={kase} />
       : current === "submit" ? <Submit kase={kase} /> : current === "alerts" ? <AlertsTab kase={kase} /> : current === "checks" ? <ChecksTab kase={kase} />
-      : current === "assist" ? <AssistTab kase={kase} /> : <Empty />}
+      : current === "assist" ? <AssistTab kase={kase} /> : current === "land" ? <LandTab kase={kase} /> : current === "records" ? <RecordsTab kase={kase} />
+      : current === "money" ? <MoneyTab kase={kase} /> : current === "dossiers" ? <DossiersTab kase={kase} /> : <Empty />}
   </div>;
 }

@@ -4,6 +4,8 @@ import { Brand, Icon } from "./art";
 import type { Node } from "./family";
 import { Land } from "./land";
 import { useText } from "./ui";
+import { TryCall } from "./trycall";
+import { celebrate } from "./motion";
 
 /** A made-up family: it shows what LiRA does, and the page says so. */
 const family = ["H1", "H2", "H3", "H4", "H5"].map((token, index) => ({ id: token, token, kin: index === 0 ? "SPOUSE" : "CHILD", ...(index === 4 ? { via: "H4" } : {}) }));
@@ -61,7 +63,14 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
   const sections = useRef<(HTMLElement | null)[]>([]);
   const [chapter, setChapter] = useState(0);
   const [chosen, setChosen] = useState("");
-  const [gate, setGate] = useState(false);
+  // Public pages link to #/signin, which opens the sign-in box straight away.
+  const [gate, setGate] = useState(location.hash === "#/signin");
+  const [trying, setTrying] = useState(false);
+  useEffect(() => {
+    const open = () => { if (location.hash === "#/signin") setGate(true); };
+    addEventListener("hashchange", open);
+    return () => removeEventListener("hashchange", open);
+  }, []);
   const [marks, setMarks] = useState<Look[] | null>(null);
 
   useEffect(() => {
@@ -80,6 +89,8 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
   const picked = nodes.find(node => node.id === chosen);
   const heardCount = nodes.filter(node => node.tone === "ok").length;
   const busy = Boolean(marks?.some(mark => mark.calling));
+  const all = Boolean(marks) && heardCount === family.length;
+  useEffect(() => { if (all) celebrate(innerWidth / 2, innerHeight * .55); }, [all]);
   // Press to play what LiRA does: ring each heir; one does not answer until someone visits.
   const timers = useRef<number[]>([]);
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -99,11 +110,13 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
   const section = (index: number) => ({ ref: (element: HTMLElement | null) => { sections.current[index] = element; }, className: "scene-" + index + (chapter === index ? " on" : "") });
 
   return <main className="landing night" id="content">
-    <Land className="sky3d" nodes={nodes} center={t("landCentre")} selected={chosen} onSelect={id => setChosen(id === chosen ? "" : id)} progress={progress} />
+    <Land className="sky3d" nodes={nodes} center={t("landCentre")} selected={chosen} onSelect={id => setChosen(id === chosen ? "" : id)} progress={progress}
+      mood={(["dusk", "day", "dawn", "day", "night"] as const)[chapter]} />
     <div className="veil" data-side={chapter === 4 ? "mid" : chapter % 2 ? "right" : "left"} />
     <header className="land-top">
       <Brand />
-      <nav aria-label={t("appName")}>{[1, 2, 3].map(index => <button key={index} type="button" aria-current={chapter === index ? "step" : undefined} onClick={() => go(index)}>{t(names[index]!)}</button>)}</nav>
+      <nav aria-label={t("appName")}>{[1, 2, 3].map(index => <button key={index} type="button" aria-current={chapter === index ? "step" : undefined} onClick={() => go(index)}>{t(names[index]!)}</button>)}
+        <button type="button" onClick={() => setTrying(true)}>{t("tryCall")}</button></nav>
       <span className="grow" />
       <a href="#/public">{t("publicPages")}</a>
       {language}
@@ -117,6 +130,8 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
         <button type="button" className="btn" onClick={() => setGate(true)}>{t("staffSignIn")}<Icon name="arrow" /></button>
         <button type="button" className="btn btn-quiet" onClick={() => go(1)}>{t("howWorks")}</button>
       </div>
+      {/* Narrow screens have no top menu, so the same choice sits here as a plain link. */}
+      <button type="button" className="trylink" onClick={() => setTrying(true)}><Icon name="phone" />{t("tryCall")}</button>
     </section>
     {[1, 2, 3].map(index => <section key={index} {...section(index)}>
       <b className="count" aria-hidden="true">{index}</b>
@@ -145,6 +160,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
           {picked.tone !== "ok" && !picked.calling && chapter < 3 && <button type="button" className="mini" onClick={() => { const index = family.findIndex(person => person.id === picked.id); setMarks(current => current ?? chapters[chapter]!); set(index, calling); later(1500, () => set(index, heard)); }}>{t("callOne")}</button>}</>
         : <span>{t("sampleHint")}</span>}
     </div>
-    {gate && <SignIn close={() => setGate(false)} onDone={onDone} />}
+    {trying && <TryCall close={() => setTrying(false)} />}
+    {gate && <SignIn close={() => { setGate(false); if (location.hash === "#/signin") history.replaceState(null, "", "#/"); }} onDone={onDone} />}
   </main>;
 }
