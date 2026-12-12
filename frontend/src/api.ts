@@ -24,6 +24,7 @@ export async function request<T>(path: string, options: { body?: unknown; versio
   } catch { throw new ApiError("OFFLINE", 0); }
   if (!response.ok) {
     const error = await response.json().catch(() => ({})) as { error?: { code?: string } };
+    if (response.status === 401) dispatchEvent(new Event("lira:expired"));
     throw new ApiError(error.error?.code ?? "INTERNAL_ERROR", response.status);
   }
   return ((response.headers.get("content-type") ?? "").includes("json") ? response.json() : response.blob()) as Promise<T>;

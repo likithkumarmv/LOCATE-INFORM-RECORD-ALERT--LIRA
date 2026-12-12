@@ -1,0 +1,69 @@
+# Put LiRA online (free tiers, fictional data only)
+
+One Render web service runs the pages and the API. Data and sign-in are in your own Firebase project. Suggestions come from your Lyzr agents. Phones and payments stay fake.
+
+**Never paste a key into a chat or a committed file.** Keys go in `backend/.env` (ignored by git) on your laptop, and in the Render dashboard online.
+
+## 1. Firebase (free Spark plan, no card)
+
+1. [console.firebase.google.com](https://console.firebase.google.com): **Create a project**. Google Analytics off.
+2. **Authentication** → Get started → **Email/Password** → Enable.
+3. **Firestore Database** → Create database → location **asia-south1 (Mumbai)** → production mode.
+4. Project settings → General: note the **Project ID** and **Web API key**.
+5. Project settings → Service accounts → **Generate new private key**. Keep the file outside this folder.
+6. Upload the rules (deny all browser access) and indexes, from the `backend` folder:
+
+```powershell
+npx firebase login
+```
+
+```powershell
+npx firebase deploy --only firestore --project YOUR_PROJECT_ID
+```
+
+Cloud Storage is not used: it needs a paid (card) plan, and the demo stores no document files.
+
+## 2. Lyzr
+
+1. Create the agents in [LYZR_AGENTS.md](LYZR_AGENTS.md) and note each agent ID.
+2. Copy your API key from your Lyzr account settings.
+
+## 3. Try it on your laptop
+
+Create `backend/.env` with:
+
+```text
+LIRA_MODE=HOSTED_FIXTURE
+GOOGLE_APPLICATION_CREDENTIALS=C:/path/outside/the/repo/firebase-key.json
+FIREBASE_PROJECT_ID=your-project-id
+LIRA_APPROVED_PROJECT_ID=your-project-id
+LIRA_FIREBASE_WEB_API_KEY=your-web-api-key
+LIRA_DEMO_PASSWORD=choose-a-long-password-of-your-own
+LIRA_CURSOR_SECRET=any-random-text-of-40-characters-or-more
+LIRA_HOST_ALLOWLIST=127.0.0.1:4310
+LIRA_ORIGIN_ALLOWLIST=https://127.0.0.1:4310
+LIRA_AI_SYNTHETIC_LIVE=true
+LIRA_LYZR_API_KEY=your-lyzr-key
+LIRA_LYZR_AGENT_OBJECTOR=24-character-id
+LIRA_LYZR_AGENT_STAFF_EXPLAINER=24-character-id
+LIRA_LYZR_AGENT_SCRIPT_CHECKER=24-character-id
+```
+
+```powershell
+npm run desk:cloud
+```
+
+Open http://127.0.0.1:4310. The first start writes the fictional seed cases to your project.
+
+## 4. Online (Render free web service)
+
+1. Push this repository to GitHub.
+2. [render.com](https://render.com): sign in with GitHub → **New** → **Blueprint** → pick the repository. `render.yaml` describes the service.
+3. Enter the values it asks for (same as above). For the host and origin use your Render address, for example `lira-desk.onrender.com` and `https://lira-desk.onrender.com`.
+4. In the service's **Environment** page add a **Secret File** named `firebase-key.json` with the contents of your key file, then redeploy.
+
+A free service sleeps when idle and takes about a minute to wake: open the link before you present. Use the same `LIRA_CURSOR_SECRET` for the laptop and online, or contact numbers saved by one cannot be read by the other.
+
+## What the public link allows
+
+Anyone with the link can sign in to any demo desk. That is intended for judging, and is safe only because every record is fictional. Lyzr calls are capped by `LIRA_AI_MAX_CALLS_PER_DAY` (100 in `render.yaml`). Real applicants need the legal approvals the API enforces; do not enter real data.

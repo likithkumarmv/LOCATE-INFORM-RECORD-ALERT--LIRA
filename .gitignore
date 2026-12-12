@@ -9,3 +9,5 @@ artifacts/
 __pycache__/
 .venv/
 coverage/
+*adminsdk*.json
+firebase-key*.json

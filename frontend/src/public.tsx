@@ -11,7 +11,7 @@ export function Public({ page, language }: { page: string; language: ReactNode }
   const label = (name: string) => t("pub" + name[0]!.toUpperCase() + name.slice(1));
   return <div className="main">
     <header className="top" style={{ justifyContent: "space-between" }}>
-      <div className="logo" style={{ margin: 0 }}><i style={{ background: "var(--brand)", color: "#fff" }}>ಲಿ</i> LiRA</div>
+      <div className="logo"><i>ಲಿ</i> LiRA</div>
       <div className="row">{language}<a href="#/">{t("staffSignIn")}</a></div>
     </header>
     <main className="content" id="content">

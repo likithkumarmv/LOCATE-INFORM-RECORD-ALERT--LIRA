@@ -5,6 +5,10 @@ import { CasePage } from "./case";
 import { CasesPage } from "./cases";
 import { Public } from "./public";
 import { AdminPage, GrievancePage, PartnerPage, ReportPage, ReviewPage, RightsPage, ScriptsPage } from "./staff";
+import "@fontsource-variable/instrument-sans";
+import "@fontsource/fraunces/600.css";
+import "@fontsource/tiro-kannada/400.css";
+import { HeirMap } from "./art";
 import "./styles.css";
 import { Button, go, LangContext, ToastContext, useText, type Lang } from "./ui";
 
@@ -21,19 +25,38 @@ const nav: { path: string; label: string; roles: Role[] }[] = [
 const seats: [string, Role][] = [["operator", "OPERATOR"], ["reviewer", "REVIEWER"], ["central", "CENTRAL_REVIEWER"], ["safety", "SAFETY_LEAD"], ["admin", "ADMIN"], ["partner", "DLSA_PARTNER"]];
 const idleMs = 10 * 60_000;
 
+/** The front door: what LiRA does, then a desk for each role. */
 function SignIn({ onDone, language }: { onDone: () => void; language: React.ReactNode }) {
   const { t } = useText();
   const [error, setError] = useState("");
-  return <main className="hero" id="content"><div className="stack">
-    <div className="row between"><div className="logo"><i>ಲಿ</i> LiRA</div><div className="row">{language}<a href="#/public">{t("publicPages")}</a></div></div>
-    <h1>{t("tagline")}</h1>
-    <p className="notice notice-warn">{t("demo")}</p>
-    <h2>{t("signInAs")}</h2>
-    <div className="tiles">{seats.map(([seat, role]) => <button key={seat} className="tile seat" onClick={() => signIn(seat).then(onDone, (failure: Error) => setError(failure.message))}>
-      <h3>{t(role)}</h3><span className="muted">{t("role" + role)}</span></button>)}</div>
-    {error && <p className="notice notice-bad" role="alert">{t(error)}</p>}
-    <p className="muted">{t("footer")}</p>
-  </div></main>;
+  return <main className="hero" id="content">
+    <section className="hero-band">
+      <div className="row between"><div className="logo"><i>ಲಿ</i> LiRA</div><div className="row">{language}<a href="#/public">{t("publicPages")}</a></div></div>
+      <div className="hero-grid">
+        <div>
+          <h1>{t("heroOne")}<em>{t("heroTwo")}</em></h1>
+          <p className="lede">{t("whatIs")}</p>
+          <div className="hero-cta">
+            <button type="button" className="btn btn-gold" onClick={() => document.getElementById("desks")?.scrollIntoView({ behavior: "smooth" })}>{t("openDesk")} ↓</button>
+            <a href="#/public">{t("pubHelp")}</a>
+          </div>
+        </div>
+        <HeirMap caption={t("mapCaption")} />
+      </div>
+    </section>
+    <section className="band">
+      <h2>{t("howTitle")}</h2>
+      <ol className="how">{[1, 2, 3].map(step => <li key={step}><h3>{t("how" + step)}</h3><p className="muted">{t("how" + step + "Text")}</p></li>)}</ol>
+    </section>
+    <section className="band" id="desks" style={{ paddingTop: 0 }}>
+      <h2>{t("signInAs")}</h2>
+      <p className="notice notice-warn">{t("demo")}</p>
+      {error && <p className="notice notice-bad" role="alert">{t(error)}</p>}
+      <div className="desks">{seats.map(([seat, role]) => <button key={seat} className="desk" onClick={() => signIn(seat).then(onDone, (failure: Error) => setError(failure.message))}>
+        <span className="glyph" aria-hidden="true">{t(role).slice(0, 1)}</span><div><h3>{t(role)}</h3><span className="muted">{t("role" + role)}</span></div><b aria-hidden="true">→</b></button>)}</div>
+    </section>
+    <footer className="foot">{t("footer")}</footer>
+  </main>;
 }
 
 function Shell({ route, language, onSignOut }: { route: string[]; language: React.ReactNode; onSignOut: () => void }) {
@@ -49,17 +72,16 @@ function Shell({ route, language, onSignOut }: { route: string[]; language: Reac
   useEffect(() => { if (!allowed) go("/" + items[0]!.path); }, [allowed, items]);
   return <div className="app">
     <a className="skip" href="#content" onClick={event => { event.preventDefault(); document.getElementById("content")?.focus(); }}>{t("skip")}</a>
-    <nav className="side" aria-label={t("appName")}>
+    <header className="mast"><div className="mast-in">
       <div className="logo"><i>ಲಿ</i> LiRA</div>
-      {items.map(item => <a key={item.path} href={"#/" + item.path} aria-current={section === item.path ? "page" : undefined}>{t(item.label)}</a>)}
-      <span className="grow" />
-      <a href="#/public">{t("publicPages")}</a>
-    </nav>
-    <div className="main">
-      <header className="top"><span className="badge badge-info">{t(role)}</span>{language}<Button kind="quiet" onClick={onSignOut}>{t("signOut")}</Button></header>
+      <nav aria-label={t("appName")}>
+        {items.map(item => <a key={item.path} href={"#/" + item.path} aria-current={section === item.path ? "page" : undefined}>{t(item.label)}</a>)}
+        <a href="#/public">{t("publicPages")}</a>
+      </nav>
+      <span className="badge badge-info">{t(role)}</span>{language}<Button kind="quiet" onClick={onSignOut}>{t("signOut")}</Button>
+    </div></header>
       <main className="content" id="content" tabIndex={-1}>{allowed && page}</main>
-      <footer className="foot">{t("footer")} · {t("demo")}</footer>
-    </div>
+    <footer className="foot">{t("footer")} · {t("demo")}</footer>
   </div>;
 }
 
@@ -78,6 +100,8 @@ function App() {
   const signOut = useCallback((message = "") => {
     setSession(null); setSeat(undefined); location.hash = ""; setToast(message ? { tone: "info", message, retry: () => setToast(null) } : null);
   }, []);
+  // Sign-in tokens last an hour online: go back to the desks instead of showing errors.
+  useEffect(() => { const expired = () => signOut(); addEventListener("lira:expired", expired); return () => removeEventListener("lira:expired", expired); }, [signOut]);
   // Shared desk PCs: sign out after ten idle minutes.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;

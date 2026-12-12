@@ -1,0 +1,25 @@
+# One free web service: it serves the pages and the API. Fill the "sync: false" values in the Render dashboard (docs/DEPLOY.md).
+services:
+  - type: web
+    name: lira-desk
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm --prefix frontend ci && npm --prefix frontend run build
+    startCommand: npx tsx apps/desk-web/server.ts
+    envVars:
+      - { key: NODE_VERSION, value: 24.19.0 }
+      - { key: LIRA_MODE, value: HOSTED_FIXTURE }
+      - { key: GOOGLE_APPLICATION_CREDENTIALS, value: /etc/secrets/firebase-key.json }
+      - { key: LIRA_CURSOR_SECRET, generateValue: true }
+      - { key: LIRA_DEMO_PASSWORD, generateValue: true }
+      - { key: LIRA_AI_SYNTHETIC_LIVE, value: "true" }
+      - { key: LIRA_AI_MAX_CALLS_PER_DAY, value: "100" }
+      - { key: FIREBASE_PROJECT_ID, sync: false }
+      - { key: LIRA_APPROVED_PROJECT_ID, sync: false }
+      - { key: LIRA_FIREBASE_WEB_API_KEY, sync: false }
+      - { key: LIRA_HOST_ALLOWLIST, sync: false }
+      - { key: LIRA_ORIGIN_ALLOWLIST, sync: false }
+      - { key: LIRA_LYZR_API_KEY, sync: false }
+      - { key: LIRA_LYZR_AGENT_OBJECTOR, sync: false }
+      - { key: LIRA_LYZR_AGENT_STAFF_EXPLAINER, sync: false }
+      - { key: LIRA_LYZR_AGENT_SCRIPT_CHECKER, sync: false }

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Contact, Help } from "../../packages/contracts/model.js";
+import type { AgentKey } from "../../packages/contracts/aiSchemas.js";
 import { dateIsReal } from "../../packages/domain/policy.js";
 
 export type Mode = "EMULATOR" | "HOSTED_FIXTURE" | "FIELD_DISCOVERY" | "AUTHORIZED_DESK";
@@ -16,7 +17,7 @@ export interface Config {
   lyzr?: { apiKey: string; agentId: string; callLimit: number };
   webhookToken: string; ladder: LadderSettings;
   /** `realDataApproved` is true only in AUTHORIZED_DESK with the flag, a processor agreement reference and confirmed data residency. */
-  ai: { realDataApproved: boolean; perCase: number; perDay: number };
+  ai: { realDataApproved: boolean; perCase: number; perDay: number; live?: { apiKey: string; agentIds: Partial<Record<AgentKey, string>> } };
   /** B02 fixed desk fee (paise) and the secret that signs payment webhooks. */
   payments: { feePaise: string; webhookSecret: string };
   /** Which adapters are real. Everything is FAKE unless its gate passed at startup. */
@@ -119,6 +120,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (realDataApproved && (!realData(mode) || !validCode(desk?.processorAgreements?.ai) || desk?.aiDataResidencyConfirmed !== true || !validCode(desk?.aiModelName))) {
     fail("Authorized desk AI approval needs a processor agreement reference, confirmed data residency and a pinned model in the approval file");
   }
+  // Live Lyzr agents on fictional data only: never in a mode that holds real applicants.
+  let live: Config["ai"]["live"];
+  if (flag("LIRA_AI_SYNTHETIC_LIVE")) {
+    const agentIds: Partial<Record<AgentKey, string>> = {};
+    for (const key of ["objector", "staff_explainer", "script_checker", "doc_reader_assist", "referral_drafter"] as const) {
+      const value = env["LIRA_LYZR_AGENT_" + key.toUpperCase()];
+      if (value) agentIds[key] = value;
+    }
+    if (realData(mode) || (env.CI && env.CI !== "false") || !env.LIRA_LYZR_API_KEY || !agentIds.objector || !agentIds.staff_explainer ||
+      !Object.values(agentIds).every(value => /^[a-f0-9]{24}$/i.test(value))) fail("Lyzr requires a fictional-data mode, an API key and agent IDs for objector and staff_explainer");
+    live = { apiKey: env.LIRA_LYZR_API_KEY!, agentIds };
+  }
   const pick = <const Z extends readonly string[]>(key: string, allowed: Z): Z[number] => {
     const value = env[key] ?? allowed[0]!;
     if (!allowed.includes(value)) fail("Invalid provider setting: " + key);
@@ -173,7 +186,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookToken = env.LIRA_WEBHOOK_PATH_TOKEN ?? (mode === "EMULATOR" ? "emulator-webhook-token-0000000000000000" : randomBytes(32).toString("hex"));
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
-    mode, projectId, host, port, hosts, origins, desk, lyzr, webhookToken, ai: { realDataApproved, perCase, perDay }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
+    mode, projectId, host, port, hosts, origins, desk, lyzr, webhookToken, ai: { realDataApproved, perCase, perDay, ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
     ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     raw, reports: flag("ENABLE_REPORT_RELEASE", true), numeric: flag("ENABLE_VALUATION_NUMBERS", true),

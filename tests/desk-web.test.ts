@@ -4,6 +4,8 @@ import { request as httpRequest } from "node:http";
 import { test } from "node:test";
 import type { AddressInfo } from "node:net";
 import { createDesk, seats, type Seat } from "../apps/desk-web/server.js";
+import { AiGateway, LyzrAgentTransport } from "../apps/api/ai/gateway.js";
+import type { Core } from "../apps/api/core.js";
 import { loadConfig } from "../apps/api/config.js";
 import { orgPath } from "../apps/api/core.js";
 import { LiRAError } from "../packages/contracts/errors.js";
@@ -97,4 +99,39 @@ test("web desk text exists in both Kannada and English, without forbidden words"
     assert(en && /[ಀ-೿]/.test(kn), key);
     assert(!/valuation|valuer|market value|your share is|agree to transfer|deadline is/i.test(en), key);
   }
+});
+
+const hostedEnv = { LIRA_MODE: "HOSTED_FIXTURE", FIREBASE_PROJECT_ID: "lira-test-project", LIRA_APPROVED_PROJECT_ID: "lira-test-project",
+  LIRA_CURSOR_SECRET: "x".repeat(40), LIRA_HOST_ALLOWLIST: "lira.example", LIRA_ORIGIN_ALLOWLIST: "https://lira.example" };
+const lyzrEnv = { LIRA_AI_SYNTHETIC_LIVE: "true", LIRA_LYZR_API_KEY: "test-key-not-real", LIRA_LYZR_AGENT_OBJECTOR: "a".repeat(24), LIRA_LYZR_AGENT_STAFF_EXPLAINER: "b".repeat(24) };
+
+test("web desk online: only its own host, and live agents only on fictional data", async () => {
+  const desk = await createDesk({ config: loadConfig(hostedEnv), store: new MemoryStore(), login: async seat => token(seat),
+    auth: { async verify() { return "demo-operator"; } } });
+  await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
+  const port = (desk.server.address() as AddressInfo).port;
+  const status = (headers: Record<string, string>) => new Promise<number>((resolve, reject) => {
+    httpRequest({ port, host: "127.0.0.1", method: "POST", path: "/demo/login", headers }, response => { response.resume(); resolve(response.statusCode!); })
+      .on("error", reject).end(JSON.stringify({ seat: "operator" }));
+  });
+  try {
+    assert.equal(await status({ host: "lira.example", origin: "https://lira.example" }), 200);
+    assert.equal(await status({ host: "evil.example" }), 403);
+    assert.equal(await status({ host: "lira.example", origin: "https://evil.example" }), 403);
+  } finally { await desk.close(); }
+  assert.equal(loadConfig({ ...hostedEnv, ...lyzrEnv }).ai.live?.agentIds.objector, "a".repeat(24));
+  assert.throws(() => loadConfig({ ...hostedEnv, ...lyzrEnv, LIRA_LYZR_AGENT_OBJECTOR: "" }), /Lyzr requires/);
+  assert.throws(() => loadConfig({ ...hostedEnv, ...lyzrEnv, CI: "true" }));
+});
+
+test("live agent answers pass the gate only when switched on, and are read through a code fence", async () => {
+  const answer = { summaryEn: "One heir is not reached.", summaryKn: "ಒಬ್ಬ ವಾರಸುದಾರರು ಸಿಕ್ಕಿಲ್ಲ.", nextActions: [{ code: "SEND_LETTER", persons: ["H3"] }] };
+  const fake = (async () => new Response(JSON.stringify({ response: "```json\n" + JSON.stringify(answer) + "\n```" }))) as typeof fetch;
+  const gateway = (env: Record<string, string>) => new AiGateway({ config: loadConfig(env), store: new MemoryStore(), clock: () => new Date().toISOString(), ids: () => randomUUID() } as unknown as Core,
+    new LyzrAgentTransport("test-key-not-real", fake), { staff_explainer: "b".repeat(24) });
+  const scope = { org: "lira-demo", caseId: "case-1" };
+  await assert.rejects(gateway(hostedEnv).call("staff_explainer", scope, {}), /AI_NOT_APPROVED/);
+  const result = await gateway({ ...hostedEnv, ...lyzrEnv }).call("staff_explainer", scope, {});
+  assert.equal(result.valid, true);
+  assert.deepEqual(result.output, answer);
 });

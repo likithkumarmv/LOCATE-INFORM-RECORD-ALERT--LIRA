@@ -15,7 +15,7 @@ export interface AiResult<K extends AgentKey = AgentKey> {
   agentKey: K; valid: boolean; output: AgentOutput<K> | null; inputSha: string; outputSha: string; latencyMs: number;
 }
 
-/** Live Lyzr transport. Not constructed anywhere until the AI real-data gate passes (spec 7.4). */
+/** Live Lyzr transport (spec 7.4). The gateway's gate decides whether it may be used. */
 export class LyzrAgentTransport implements AgentTransport {
   readonly kind = "LYZR" as const;
   constructor(private readonly apiKey: string, private readonly request: typeof fetch = fetch) {}
@@ -28,7 +28,8 @@ export class LyzrAgentTransport implements AgentTransport {
     if (raw.byteLength > maxResponseBytes) throw new LiRAError(503, "AI_RESPONSE_TOO_LARGE");
     const body = JSON.parse(raw.toString("utf8")) as { response?: unknown };
     if (typeof body.response !== "string") throw new LiRAError(503, "AI_RESPONSE_INVALID");
-    return body.response;
+    // Models often wrap JSON in a code fence; the schema check still decides whether the answer is used.
+    return body.response.trim().replace(/^```(?:json)?\s*|\s*```$/g, "");
   }
 }
 
@@ -41,8 +42,9 @@ export class AiGateway {
 
   private gate() {
     const { mode, ai } = this.core.config;
-    // V16: off unless the approval file carries a processor agreement and confirmed data residency; a live transport always needs it.
-    if ((realData(mode) || this.transport.kind === "LYZR") && !ai.realDataApproved) throw block("AI_NOT_APPROVED");
+    // V16: real data needs a processor agreement and confirmed residency. A live transport needs that too, unless the data is fictional and live agents were switched on.
+    const fictionalLive = !realData(mode) && Boolean(ai.live);
+    if ((realData(mode) || (this.transport.kind === "LYZR" && !fictionalLive)) && !ai.realDataApproved) throw block("AI_NOT_APPROVED");
   }
 
   private async reserve(org: string, caseId: string) {

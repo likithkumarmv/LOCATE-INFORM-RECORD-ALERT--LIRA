@@ -34,10 +34,10 @@ Also worth showing: "Public pages" (no sign-in), the Reach report (central revie
 
 ## What to say honestly
 
-- Calls, SMS, payments and the government office are **fakes**. No live provider has ever run.
+- Calls, SMS, payments and the government office are **fakes**. Lyzr and cloud Firebase are used only in the online mode ([DEPLOY.md](DEPLOY.md)), with fictional data.
 - It is not a title certificate or legal notice.
 - The Kannada wording has not been checked by a native reader.
-- It runs locally only. There is no hosted website.
+- `npm run desk:web` runs locally with fixed stand-ins for the AI agents. A hosted copy exists only after you follow [DEPLOY.md](DEPLOY.md).
 
 ## Not built
 

@@ -18,7 +18,7 @@ import { Statements } from "./statements.js";
 import { Files } from "./files.js";
 import { Alerts } from "./alerts.js";
 import { Ai } from "./ai.js";
-import { AiGateway } from "./ai/gateway.js";
+import { AiGateway, LyzrAgentTransport } from "./ai/gateway.js";
 import { FixtureAgentTransport, type AgentTransport } from "./ai/fixtures.js";
 import { Scripts } from "./scripts.js";
 import { Privacy } from "./privacy.js";
@@ -106,7 +106,7 @@ export async function buildApp(deps: Dependencies) {
   const outreach = new Outreach(core, keys, telephony, deps.tasks ?? new MemoryTaskQueue(), statements);
   const alerts = new Alerts(core, outreach, translog, statements);
   const files = new Files(core, translog, statements, outreach, deps.printer ?? new ChromiumPrinter());
-  const gateway = new AiGateway(core, deps.agents ?? new FixtureAgentTransport());
+  const gateway = new AiGateway(core, deps.agents ?? (config.ai.live ? new LyzrAgentTransport(config.ai.live.apiKey) : new FixtureAgentTransport()), config.ai.live?.agentIds);
   const ai = new Ai(core, gateway, files);
   const scripts = new Scripts(core, gateway);
   const privacy = new Privacy(core);

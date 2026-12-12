@@ -109,6 +109,20 @@ export function ChecksTab({ kase }: { kase: Case }) {
   </div>;
 }
 
+/** The agent's answer in words. It is schema-checked by the API; codes are translated here. */
+function Suggestion({ output, tokens }: { output: unknown; tokens: Record<string, string> }) {
+  const { t, lang } = useText();
+  const data = (output ?? {}) as { findings?: { code: string; persons: string[]; explanation: string }[]; summaryEn?: string; summaryKn?: string; nextActions?: { code: string; persons: string[] }[] };
+  const who = (list: string[]) => list.map(token => tokens[token] ?? token).join(", ");
+  if (!output) return <p className="muted">{t("INVALID")}</p>;
+  return <div className="stack">
+    {data.summaryEn && <p>{lang === "en" ? data.summaryEn : data.summaryKn}</p>}
+    {data.findings?.map((finding, index) => <div key={index} className="finding"><div className="row"><strong>{t(finding.code)}</strong>{finding.persons.length > 0 && <Badge tone="warn">{who(finding.persons)}</Badge>}</div><p>{finding.explanation}</p></div>)}
+    {data.findings && !data.findings.length && <p>{t("noGaps")}</p>}
+    {data.nextActions && data.nextActions.length > 0 && <ol>{[...data.nextActions.reduce((lines, action) => { const line = t(action.code) + " " + who(action.persons); return lines.set(line, (lines.get(line) ?? 0) + 1); }, new Map<string, number>())].map(([line, times]) => <li key={line}>{line}{times > 1 ? " × " + times : ""}</li>)}</ol>}
+  </div>;
+}
+
 /** Records and flags come first on the other tabs; suggestions never change anything on their own (G03, T78). */
 export function AssistTab({ kase }: { kase: Case }) {
   const { t, explain } = useText();
@@ -123,8 +137,8 @@ export function AssistTab({ kase }: { kase: Case }) {
       <Button kind="quiet" disabled={kase.busy} onClick={() => void send("/ai-suggestions", { agent: "staff_explainer" })}>{t("askExplainer")}</Button>
     </div>}
     <State loading={list.loading} error={list.error} />
-    {list.data?.items.map(row => <Card key={row.id} title={row.agentKey} tone={row.status === "SUGGESTED" ? "warn" : undefined} actions={<Badge tone={row.status === "ACCEPTED" ? "ok" : "warn"}>{t(row.status)}</Badge>}>
-      <pre style={{ whiteSpace: "pre-wrap", fontSize: ".85rem" }}>{JSON.stringify(row.output, null, 2)}</pre>
+    {list.data?.items.map(row => <Card key={row.id} title={t("agent_" + row.agentKey)} tone={row.status === "SUGGESTED" ? "warn" : undefined} actions={<Badge tone={row.status === "ACCEPTED" ? "ok" : "warn"}>{t(row.status)}</Badge>}>
+      <Suggestion output={row.output} tokens={kase.tokens} />
       {row.status === "SUGGESTED" && is("REVIEWER", "CENTRAL_REVIEWER") && <div className="row">
         <Button disabled={kase.busy} onClick={() => void send("/ai-suggestions/" + row.id + "/decision", { accept: true })}>{t("accept")}</Button>
         <Button kind="danger" disabled={kase.busy} onClick={() => void send("/ai-suggestions/" + row.id + "/decision", { accept: false })}>{t("reject")}</Button>

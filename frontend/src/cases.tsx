@@ -1,17 +1,16 @@
 import { useState } from "react";
 import { org, session, type CaseSummary, type Mutation, type Person, type Readiness } from "./api";
-import { Badge, Button, Card, Check, Empty, Field, Form, go, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
+import { Parcel, Seals, Stamp } from "./art";
+import { Badge, Button, Card, Check, Empty, Field, Form, go, Select, State, day, useCases, useLoad, useSave, useText } from "./ui";
 
-/** Readiness and heirs heard, fetched per row so the list appears at once. */
-function RowStatus({ id }: { id: string }) {
-  const { t } = useText();
+/** Readiness and heir seals, fetched per file so the list appears at once. */
+function FileStatus({ id }: { id: string }) {
   const ready = useLoad<Readiness>(org() + "/cases/" + id + "/readiness");
   const people = useLoad<{ items: Person[] }>(org() + "/cases/" + id + "/persons");
-  const items = people.data?.items ?? [];
-  return <>
-    <td>{ready.data ? <Badge tone={toneFor(ready.data.state)}>{t(ready.data.state)}</Badge> : "…"}</td>
-    <td>{people.data ? items.filter(person => person.heardAt).length + " / " + items.length : "…"}</td>
-  </>;
+  return <div className="row between">
+    {people.data && people.data.items.length > 0 ? <Seals people={people.data.items} /> : <span />}
+    {ready.data && <Stamp state={ready.data.state} />}
+  </div>;
 }
 
 function Intake({ close }: { close: () => void }) {
@@ -66,15 +65,13 @@ export function CasesPage() {
       </div>
       <State loading={list.loading} error={list.error} />
       {list.data && !shown.length && <Empty />}
-      {shown.length > 0 && <div className="table"><table>
-        <thead><tr>{["caseId", "village", "goal", "stage", "readiness", "heard", "updated"].map(head => <th key={head}>{t(head)}</th>)}</tr></thead>
-        <tbody>{shown.map((row, index) => <tr key={row.id} className="click" onClick={() => go("/case/" + row.id)}>
-          <td><a href={"#/case/" + row.id}><code>{row.id.slice(0, 13)}</code></a></td><td>{row.locality}</td><td>{t(row.goal)}</td>
-          <td><Badge tone={row.stage === "FROZEN" ? "bad" : "info"}>{t(row.stage)}</Badge></td>
-          {/* shortcut: per-row reads for the newest 12 only; add a summary endpoint when real volumes need it. */}
-          {index < 12 ? <RowStatus id={row.id} /> : <><td>—</td><td>—</td></>}
-          <td>{day(row.updatedAt)}</td></tr>)}</tbody>
-      </table></div>}
     </Card>
+    <div className="files">{shown.map((row, index) => <a key={row.id} className="file" href={"#/case/" + row.id}>
+      <div className="file-head"><Parcel id={row.id} />
+        <div><h3>{t("file_" + row.goal)}</h3><div className="muted"><code>{row.id.slice(0, 8)}</code> · {row.locality}</div></div></div>
+      <div className="row between"><Badge tone={row.stage === "FROZEN" ? "bad" : "info"}>{t(row.stage)}</Badge><span className="muted">{day(row.updatedAt)}</span></div>
+      {/* shortcut: per-file reads for the newest 12 only; add a summary endpoint when real volumes need it. */}
+      {index < 12 && <FileStatus id={row.id} />}
+    </a>)}</div>
   </div>;
 }

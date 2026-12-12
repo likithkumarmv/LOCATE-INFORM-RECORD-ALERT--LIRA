@@ -1,6 +1,6 @@
 /**
  * Staff web desk, demo only: serves the pages, forwards staff API calls to the real API in-process, and plays the fake phones.
- * It binds to loopback and refuses anything but the emulator. Run: npm run desk:web
+ * Fictional data only. Local (emulator, loopback): npm run desk:web. Online (your Firebase project): see docs/DEPLOY.md.
  */
 import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
@@ -11,13 +11,13 @@ import { firebaseServices } from "../../packages/firebase/admin.js";
 import type { Store, TokenAuth } from "../../packages/firebase/store.js";
 import { LiRAError } from "../../packages/contracts/errors.js";
 import { buildApp } from "../api/app.js";
-import { loadConfig, type Config } from "../api/config.js";
+import { loadConfig, loopbackHost, type Config } from "../api/config.js";
 import { orgPath } from "../api/core.js";
 import { MemoryTaskQueue } from "../api/adapters/tasks.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
 import { MockPhone, type Persona } from "../mock-phone/index.js";
 import { signIn } from "../desk-cli/client.js";
-import { demoEmail, demoOrg, demoPassword } from "../../fixtures/seed.js";
+import { demoEmail, demoOrg, demoPassword, seed } from "../../fixtures/seed.js";
 
 export const seats = ["operator", "reviewer", "central", "safety", "admin", "partner"] as const;
 export type Seat = typeof seats[number];
@@ -29,13 +29,17 @@ const personaFor = (number: string): Persona => number.endsWith("3") ? "NO_ANSWE
 
 export interface DeskDeps { config: Config; store: Store; auth: TokenAuth; login: (seat: Seat) => Promise<string> }
 
+const demoOnly = "The web desk is a demo: emulator or a fixture-only hosted project";
 export async function createDesk({ config, store, auth, login }: DeskDeps) {
-  if (config.mode !== "EMULATOR") throw new Error("The web desk is a demo and runs against the emulator only");
+  if (config.mode !== "EMULATOR" && config.mode !== "HOSTED_FIXTURE") throw new Error(demoOnly);
+  const hosted = config.mode === "HOSTED_FIXTURE";
+  // The fake phones call the API in-process as localhost:80; browsers never reach the API except through the routes below.
+  const inner = hosted ? { ...config, hosts: [...config.hosts, "localhost:80"] } : config;
   const telephony = new FakeTelephony(config.webhookToken), tasks = new MemoryTaskQueue();
   // The demo clock starts at 10:30 IST today (inside the calling window) and only jumps forward.
   let skew = Date.parse(new Date().toISOString().slice(0, 10) + "T05:00:00.000Z") - Date.now();
   const clock = () => new Date(Date.now() + skew).toISOString();
-  const app = await buildApp({ config, store, auth, telephony, tasks, clock, rate: 2000 });
+  const app = await buildApp({ config: inner, store, auth, telephony, tasks, clock, rate: 2000 });
   const phone = new MockPhone(app, telephony, config.webhookToken, new Proxy({}, { get: (_target, number) => personaFor(String(number)) }));
 
   async function playCalls() {
@@ -56,7 +60,7 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
 
   const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer) => {
     response.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff",
-      "content-security-policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
+      "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
     response.end(body);
   };
   const json = (response: ServerResponse, status: number, value: unknown) => reply(response, status, "application/json", JSON.stringify(value));
@@ -74,7 +78,8 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
   async function handle(request: IncomingMessage, response: ServerResponse) {
     // Loopback names only, so a hostile web page cannot reach the desk through DNS rebinding or a cross-site post.
     const host = request.headers.host ?? "";
-    if (!/^(127\.0\.0\.1|localhost):\d{1,5}$/.test(host) || (request.headers.origin && request.headers.origin !== "http://" + host)) {
+    const known = hosted ? config.hosts.includes(host) : /^(127\.0\.0\.1|localhost):\d{1,5}$/.test(host);
+    if (!known || (request.headers.origin && request.headers.origin !== (hosted && !loopbackHost(host) ? "https://" : "http://") + host)) {
       return json(response, 403, { error: { code: "INVALID_INGRESS" } });
     }
     const url = new URL(request.url ?? "/", "http://desk.invalid");
@@ -96,7 +101,7 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
     }
     // Only staff and public routes: webhooks and internal task delivery are not reachable from the browser.
     if (!url.pathname.startsWith("/v1/orgs/") && !url.pathname.startsWith("/v1/public/")) return json(response, 404, { error: { code: "NOT_FOUND" } });
-    const headers: Record<string, string> = { host: "127.0.0.1" };
+    const headers: Record<string, string> = { host: hosted ? config.hosts[0]! : "127.0.0.1" };
     for (const name of ["authorization", "content-type", "idempotency-key", "if-match"] as const) {
       const value = request.headers[name];
       if (typeof value === "string") headers[name] = value;
@@ -114,21 +119,37 @@ export async function createDesk({ config, store, auth, login }: DeskDeps) {
   return { server, close: async () => { server.closeAllConnections(); server.close(); await app.close(); } };
 }
 
+/** Password sign-in against the real Identity Toolkit, from the server only: the browser never sees the password or the key. */
+async function cloudSignIn(key: string, email: string, password: string) {
+  const response = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + encodeURIComponent(key), {
+    method: "POST", headers: { "content-type": "application/json" }, redirect: "error", signal: AbortSignal.timeout(10_000),
+    body: JSON.stringify({ email, password, returnSecureToken: true }) });
+  if (!response.ok) throw new LiRAError(503, "AUTHORITY_UNAVAILABLE");
+  return (await response.json() as { idToken: string }).idToken;
+}
+
 if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
   const config = loadConfig();
-  if (config.mode !== "EMULATOR") throw new Error("The web desk is a demo and runs against the emulator only");
-  const firebase = firebaseServices(config.projectId, true);
-  // Three seats the v1 seed does not create; `npm run desk:web` seeds the rest first.
+  const hosted = config.mode === "HOSTED_FIXTURE";
+  if (!hosted && config.mode !== "EMULATOR") throw new Error(demoOnly);
+  const key = process.env.LIRA_FIREBASE_WEB_API_KEY ?? "", password = hosted ? process.env.LIRA_DEMO_PASSWORD ?? "" : demoPassword;
+  if (hosted && (!key || password.length < 16 || password === demoPassword)) throw new Error("Set LIRA_FIREBASE_WEB_API_KEY and your own LIRA_DEMO_PASSWORD (16 characters or more)");
+  const firebase = firebaseServices(config.projectId, !hosted);
+  // The emulator is seeded by `npm run desk:web`; an online project is seeded here. Seeding never overwrites a case.
+  if (hosted) await seed(firebase.store, firebase.auth, new Date().toISOString(), password);
+  // Three seats the v1 seed does not create.
   for (const [seat, role] of [["central", "CENTRAL_REVIEWER"], ["safety", "SAFETY_LEAD"], ["partner", "DLSA_PARTNER"]] as const) {
-    const uid = "demo-" + seat, user = { email: uid + "@lira.invalid", emailVerified: true, password: demoPassword };
+    const uid = "demo-" + seat, user = { email: uid + "@lira.invalid", emailVerified: true, password };
     await firebase.auth.createUser({ uid, ...user }).catch(() => firebase.auth.updateUser(uid, user));
     await firebase.store.transaction(async tx => { tx.put(orgPath(demoOrg) + "/members/" + uid, { uid, role, active: true }); });
   }
   const email = (seat: Seat) => seat === "central" || seat === "safety" || seat === "partner" ? "demo-" + seat + "@lira.invalid" : demoEmail(seat);
   const desk = await createDesk({ config, store: firebase.store, auth: firebase.tokenAuth,
-    login: seat => signIn(process.env.FIREBASE_AUTH_EMULATOR_HOST!, email(seat), demoPassword) });
-  const port = Number(process.env.LIRA_DESK_WEB_PORT ?? "4310");
-  desk.server.listen(port, "127.0.0.1", () => console.log("\nLiRA staff desk (fictional data only): http://127.0.0.1:" + port + "\nPress Ctrl+C to stop."));
+    login: seat => hosted ? cloudSignIn(key, email(seat), password) : signIn(process.env.FIREBASE_AUTH_EMULATOR_HOST!, email(seat), password) });
+  const port = Number(process.env.PORT ?? process.env.LIRA_DESK_WEB_PORT ?? "4310");
+  // Open to the network only when a public host name is allowed.
+  const online = hosted && !config.hosts.every(loopbackHost);
+  desk.server.listen(port, online ? "0.0.0.0" : "127.0.0.1", () => console.log("\nLiRA staff desk (fictional data only)" + (online ? " on port " + port : ": http://127.0.0.1:" + port) + "\nPress Ctrl+C to stop."));
   const stop = () => { void desk.close().then(() => deleteApp(firebase.app)); };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);

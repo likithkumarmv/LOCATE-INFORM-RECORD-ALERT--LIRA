@@ -33,6 +33,7 @@
     "demo:replay": "node scripts/emulators.mjs replay",
     "predesk:web": "npm --prefix frontend install --no-audit --no-fund && npm --prefix frontend run build",
     "desk:web": "node scripts/emulators.mjs web",
+    "desk:cloud": "npm run predesk:web && node --env-file-if-exists=.env --import tsx apps/desk-web/server.ts",
     "desk": "tsx --env-file-if-exists=.env apps/desk-cli/main.ts",
     "mock-office": "tsx --env-file-if-exists=.env apps/mock-office/main.ts",
     "lab": "python experiments/quantum/lab.py",

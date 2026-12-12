@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { org, rememberCase, request, session, type Approval, type CaseSummary, type Outreach, type Person, type Readiness, type Rules } from "./api";
+import { Parcel, Seals, Stamp } from "./art";
 import { AlertsTab, AssistTab, ChecksTab, DocumentsTab } from "./case-more";
 import { ContactsTab, OutreachTab, StatementsTab } from "./case-people";
 import { FamilyTab } from "./case-family";
@@ -142,18 +143,22 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
     ...(summary && summary.goal !== "inherit" ? ["checks"] : []), "assist"].filter(name => name !== "documents" || is("OPERATOR", "REVIEWER"));
   const current = tabs.includes(tab) ? tab : "overview";
   const frozen = ready.data.reasons.includes("FROZEN");
+  const heard = persons.filter(person => person.heardAt).length;
   return <div>
-    <div className="row between">
-      <div>
-        <a href="#/cases">← {t("back")}</a>
-        <h1>{t(summary?.goal ?? "inherit")} · <code>{id.slice(0, 13)}</code></h1>
-        <p className="muted">{summary ? summary.locality + " · " : ""}{t("version")} {ready.data.version} · <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id)}>{t("copy")}</button></p>
+    <header className="casehead">
+      <Parcel id={id} />
+      <div className="row between">
+        <div><a href="#/cases">← {t("back")}</a>
+          <h1>{t("file_" + (summary?.goal ?? "inherit"))}</h1>
+          <p className="muted"><code>{id.slice(0, 8)}</code> · {summary ? summary.locality + " · " : ""}{t("version")} {ready.data.version} <button type="button" className="btn btn-quiet" onClick={() => void navigator.clipboard?.writeText(id)}>{t("copy")}</button></p>
+        </div>
+        <Stamp key={ready.data.state} state={ready.data.state} />
       </div>
-      <div className="row">
+      <div className="nextbar">
+        {persons.length > 0 ? <><Seals people={persons} /><strong>{heard} / {persons.length} {t("heirsHeard")}</strong></> : <strong>{t("startWithFamily")}</strong>}
         {summary && <Badge tone="info">{t(summary.stage)}</Badge>}
-        <Badge tone={ready.data.state === "COMPLETE" ? "ok" : "bad"}>{t(ready.data.state)}</Badge>
       </div>
-    </div>
+    </header>
     {frozen && <p className="notice notice-bad" role="alert">{t("frozenBanner")}</p>}
     <nav className="tabs">{tabs.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
       {t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</nav>
