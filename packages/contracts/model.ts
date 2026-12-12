@@ -53,6 +53,7 @@ export interface Material {
 export interface CaseRecord {
   id: string; assigned: string[]; version: number; revision: number; stage: Stage; material: Material;
   createdAt: string; updatedAt: string; closedAt?: string; legalHold: boolean;
+  mutationCertifiedAt?: string;    // when the official mutation outcome was entered; starts the evidence retention clock (R13)
 }
 export interface Contact { name: string; walkIn: string; hours: string }
 export interface Help {

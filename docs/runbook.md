@@ -88,3 +88,34 @@ Nothing here has run against a real project yet. The first staging deploy is the
 5. **Approval file.** Reviewed JSON with the fields in spec 9.2; `LIRA_APPROVED_DESK_CONFIG` points at it.
 6. **Start.** `LIRA_MODE=FIELD_DISCOVERY` or `AUTHORIZED_DESK`. Startup refuses stand-in keys, signer or queue, any non-`asia-south1` resource, and any live provider whose paperwork or secrets are missing.
 7. **Live telephony and voice adapters are not built.** They need the provider sandbox and DLT templates; selecting them fails startup on purpose.
+
+## Deleting a file with heirs on it (R13)
+
+1. The file must be closed, past the working retention window and not on legal hold.
+2. If it has statements or contact attempts, the official mutation outcome must have been entered at least three years ago.
+3. `POST /retention/runs` with `DRY_RUN` also tells every listed heir (`RETENTION_NOTICE_KN`, or a letter where SMS is not allowed). Post the queued letters that day.
+4. `EXECUTE` with that plan works from 48 hours to 7 days later.
+5. Kept afterwards: log leaves (salted hashes), the do-not-contact list, payments and ledger, grievances and data-rights requests.
+
+## Suspicious patterns (S13)
+
+A central reviewer, safety lead or admin checks `GET /ops/anomalies` weekly: a number on three or more files, or an operator with five or more listed heirs of whom half or more were not reached. A hit is a reason to look, not proof of wrongdoing. Nothing is pushed to anyone.
+
+## Personal data breach
+
+Have a lawyer confirm the deadlines before launch. Fill the contacts in before real data is used.
+
+| Role | Name and phone |
+|---|---|
+| Incident lead |  |
+| Deputy |  |
+| Legal adviser |  |
+| Grievance contact published to heirs |  |
+
+1. **Contain (first hour).** Revoke the affected staff accounts (`PATCH` the member to inactive), rotate the exposed secret, and set `LIRA_TELEPHONY_PROVIDER=FAKE` if calls or SMS are involved.
+2. **Preserve.** Export Cloud Audit Logs and the app audit for the window. Delete nothing; put affected files on legal hold.
+3. **Assess.** Which files and heirs, what data, since when. Protected heirs (safety lead) come first.
+4. **Report to CERT-In within 6 hours** of noticing a reportable cyber incident (CERT-In Directions, 2022).
+5. **Tell the Data Protection Board without delay**, then send the detailed report within 72 hours (DPDP Rules, 2025).
+6. **Tell each affected person without delay**, in Kannada: what happened, what it means for them, what we did, what they can do, whom to call. Contact protected heirs only through central staff, never by SMS.
+7. **Afterwards.** Write down the cause and the fix, and record the incident with the files it touched.

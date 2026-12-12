@@ -14,13 +14,13 @@ Run `npm run demo:heirs` for the in-memory heir-centric walkthrough; `npm run de
 | DNC as salted HMAC | Done (M2, T64) |
 | First-contact notice lint | Done (script lint, T62) |
 | DSR access, correction, erasure (90-day clock) | Done (M11). Erasure removes stored numbers and keeps the log leaf. |
-| Retention for notice evidence (until mutation certified + 3 years), 48-hour deletion notice | **Not built.** The v1 retention runner still covers working data and audit only. |
-| Breach runbook | **Not written.** Needs the team's contacts. |
+| Retention for notice evidence (until mutation certified + 3 years), 48-hour deletion notice, logs at least a year with real data | Done. "Certified" means the Bhoomi outcome was entered; a file without one is kept. |
+| Breach runbook | Written (`docs/runbook.md`). Contacts are blank and a lawyer must confirm the deadlines. |
 | Read-back rate limit | Done (M4, T59) |
 | Webhook signature, path token, replay protection | Done (payments, telephony) |
 | MFA for privileged roles | **Not enforced in code.** It is a Firebase Auth project setting. |
 | No bulk export endpoint | Done: none exists |
-| Anomaly alerts (many cases per number, high not-reached rate per operator) | **Not built.** `GET /ops/metrics` gives aggregates only. |
+| Anomaly alerts (many cases per number, high not-reached rate per operator) | Done as a report to check (`GET /ops/anomalies`); nothing is pushed. |
 
 ## Known shortcuts
 

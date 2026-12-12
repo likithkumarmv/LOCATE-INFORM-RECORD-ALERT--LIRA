@@ -136,3 +136,4 @@ export const grievanceInput = obj({ channel: T.Union([T.Literal("LINE"), T.Liter
 const rate = T.Union([T.Number(), T.Null()]);
 export const metricsView = obj({ heirsListed: T.Integer(), notReachedPercent: rate,
   reachBySex: T.Record(T.String(), obj({ people: T.Integer(), reachedPercent: rate })), grievancesOpen: T.Integer(), complaintsByCategory: T.Record(T.String(), T.Integer()) });
+export const anomalyView = obj({ sharedNumbers: T.Array(obj({ caseIds: T.Array(id) })), operators: T.Array(obj({ uid: T.String(), people: T.Integer(), notReached: T.Integer() })) });

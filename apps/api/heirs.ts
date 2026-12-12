@@ -175,7 +175,8 @@ export class Heirs {
       const flags = outcome.state === "DEATH_VERIFIED" ? row.flags.filter(flag => flag !== "DEATH_CLAIM_UNVERIFIED")
         : [...new Set([...row.flags, "DEATH_CLAIM_UNVERIFIED" as const])];
       // shortcut: alerts are queued as records here; delivery arrives with the Alert milestone (M8).
-      ctx.tx.create(casePath(ctx.org, scope.id) + "/deathClaims/" + this.core.ids(), { personId, ...outcome, at: ctx.now, by: ctx.member.uid });
+      const claimId = this.core.ids();
+      ctx.tx.create(casePath(ctx.org, scope.id) + "/deathClaims/" + claimId, { id: claimId, personId, ...outcome, at: ctx.now, by: ctx.member.uid });
       return { ...row, flags, alive: { state: outcome.state, claimBy: ctx.member.uid, ...(input.certificate ? { evidence: [input.certificate] } : {}) } };
     });
   }

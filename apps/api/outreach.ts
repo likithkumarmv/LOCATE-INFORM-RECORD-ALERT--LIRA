@@ -1,3 +1,4 @@
+import { realData } from "./config.js";
 import { block, hidden, LiRAError } from "../../packages/contracts/errors.js";
 import type { AnswerValue, CaseRecord, ContactAttempt, ContactPoint, Person, Role, Statement } from "../../packages/contracts/model.js";
 import { normalizeNumber, dncDays } from "../../packages/domain/numberProvenance.js";
@@ -169,7 +170,8 @@ export class Outreach {
     } else if (action.kind === "ALTERNATE_NUMBER_REQUEST") {
       // I11: other heirs are asked for another number one way only; they never learn the outcome.
       loaded.person = { ...loaded.person, ladder: { ...loaded.person.ladder!, alternateRequestedAt: now } };
-      loaded.tx.create(casePath(loaded.org, loaded.caseId) + "/alternateRequests/" + this.core.ids(), { personId: loaded.person.id, at: now, state: "OPEN" });
+      const requestId = this.core.ids();
+      loaded.tx.create(casePath(loaded.org, loaded.caseId) + "/alternateRequests/" + requestId, { id: requestId, personId: loaded.person.id, at: now, state: "OPEN" });
     }
     this.savePerson(loaded);
     return sends;
@@ -339,12 +341,14 @@ export class Outreach {
   async notifyAll(tx: Transaction, org: string, caseId: string, templateId: string, vars: Record<string, string>, now: string, only?: Set<string>) {
     const sends: (() => Promise<void>)[] = [];
     const channels: Record<string, "SMS_INFO" | "LETTER" | "OPERATOR_CALL"> = {};
+    // Stand-in telephony tells no one, so with real data every notice goes by letter instead of a pretend SMS.
+    const reaches = this.telephony.provider !== "FAKE" || !realData(this.core.config.mode);
     for (const person of await tx.list<Person>(casePath(org, caseId) + "/persons", { limit: 41 })) {
       if (person.dnc || person.alive.state === "DEATH_VERIFIED" || (only && !only.has(person.id))) continue;
       const loaded = await this.load(tx, org, caseId, person.id);
       const point = this.usable(loaded);
       if (person.protected) channels[person.id] = this.attempt(loaded, "OPERATOR_CALL", now).channel as "OPERATOR_CALL";
-      else if (point && contactGuard(loaded.attempts, "SMS_INFO", Boolean(person.consentId), this.core.config.ladder)) {
+      else if (reaches && point && contactGuard(loaded.attempts, "SMS_INFO", Boolean(person.consentId), this.core.config.ladder)) {
         const row = this.attempt(loaded, "SMS_INFO", now, { contactPointId: point.id });
         const token = this.token(loaded, row.id);
         const to = await this.keys.open(point.cipher);

@@ -77,7 +77,7 @@ export class Alerts {
         if (!channel) continue;
         const delivery: AlertDelivery = { id: id + "-" + watch.personId, watchId: watch.id, personId: watch.personId, template, officialDateText: vars.officialDate,
           channel: channelOf[channel], state: people.get(watch.personId)?.protected ? "SUPPRESSED_PROTECTED" : "QUEUED", createdAt: ctx.now };
-        ctx.tx.create(orgPath(ctx.org) + "/alertOutbox/" + delivery.id, delivery);
+        ctx.tx.create(orgPath(ctx.org) + "/alertOutbox/" + delivery.id, { ...delivery, caseId: scope.id });
       }
       ctx.tx.create(casePath(ctx.org, scope.id) + "/officialAlerts/" + id, { id, kind: input.kind, officialDateText: vars.officialDate, by: ctx.member.uid, at: ctx.now,
         ...(diff ? { missing: diff.missing, unlistedInOutcome: diff.unlistedInOutcome } : {}) });
@@ -85,7 +85,7 @@ export class Alerts {
         ctx.tx.put("publicIndex/" + digest([ctx.org, scope.id]).slice(0, 24), { id: digest([ctx.org, scope.id]).slice(0, 24),
           deceasedName: input.noticeName.trim(), village: ctx.record!.material.input.locality, noticeDate: vars.officialDate, org: ctx.org });
       }
-      const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
+      const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now, ...(input.kind === "BHOOMI_OUTCOME" ? { mutationCertifiedAt: ctx.now } : {}) };
       ctx.tx.put(casePath(ctx.org, scope.id), next);
       this.core.audit(ctx, "OFFICIAL_ALERT_SENT", id);
       return { id, status: diff?.differs ? "OUTCOME_DIFFERS" : "ALERTS_QUEUED", version: next.version, count: watches.length };

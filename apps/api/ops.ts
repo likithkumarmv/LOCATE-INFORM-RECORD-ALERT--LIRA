@@ -5,18 +5,24 @@ import { goals, locales, type CaseInput, type CaseRecord, type Member, type Pack
 import { ageDays, dateIsReal, day } from "../../packages/domain/policy.js";
 import { casePath, Core, orgPath, packPath, receipt, type Audit, type Identity, type PageInput, type Scope, type WriteInput } from "./core.js";
 import { digest, withoutStorage } from "./integrity.js";
+import type { Outreach } from "./outreach.js";
 
 interface StagedPack extends Omit<Pack, "reviewer"> { state: "STAGED" }
 type PackInput = Omit<StagedPack, "publisher" | "state" | "synthetic" | "checkedOn">;
-interface RetentionRun { id: string; caseId: string; actor: string; version: number; mode: "DRY_RUN"; createdAt: string }
+interface RetentionRun { id: string; caseId: string; actor: string; version: number; mode: "DRY_RUN"; createdAt: string; noticed?: boolean }
 interface RetentionGate { id: string; caseId: string; planId: string; actor: string; startedAt: string; state: "PURGING" | "PURGED" }
 const children = ["sources", "facts", "findings", "comparables", "revisions", "valuations", "proposals",
-  "approvals", "packets", "events", "modelBudgets"];
-const byCase = ["jobs", "runs", "sandboxInbox", "sandboxReceipts", "idempotency", "backupExports", "retentionRuns"];
+  "approvals", "packets", "events", "modelBudgets",
+  // v2: people, what they said and how they were contacted. Every document here carries its own `id`.
+  "persons", "statements", "attempts", "flags", "freezes", "referrals", "consents", "aiSuggestions", "officialAlerts", "sellChecks", "deathClaims", "alternateRequests"];
+const byCase = ["jobs", "runs", "sandboxInbox", "sandboxReceipts", "idempotency", "backupExports", "retentionRuns", "contactVault", "watches", "alertOutbox", "receipts"];
+// Kept on purpose: the log leaves (salted hashes), DNC list, payments and ledger, grievances and data-rights requests.
+const evidenceDays = 3 * 365; // R13: notice evidence until mutation certified + 3 years
+const noticeMs = 48 * 3_600_000; // R13: heirs are told 48 hours before deletion
 const retentionRoles: Role[] = ["ADMIN"];
 
 export class Ops {
-  constructor(readonly core: Core, private readonly backupSecret?: string) {}
+  constructor(readonly core: Core, private readonly outreach: Outreach, private readonly backupSecret?: string) {}
 
   async me(identity: Identity) {
     const member = await this.core.member(this.core.store, identity);
@@ -122,15 +128,17 @@ export class Ops {
   }
 
   private policy() {
-    return this.core.config.desk ? {
-      working: this.core.config.desk.retainWorkingDays, audit: this.core.config.desk.retainAuditDays,
-    } : { working: 30, audit: 90 };
+    const desk = this.core.config.desk;
+    // R13: with real data, logs are kept at least a year whatever the desk file says.
+    return { working: desk?.retainWorkingDays ?? 30, audit: Math.max(desk?.retainAuditDays ?? 90, realData(this.core.config.mode) ? 365 : 0) };
   }
 
   async retention(identity: Identity, request: WriteInput, input: { caseId: string; mode: "DRY_RUN" | "EXECUTE"; planId?: string }) {
     if (this.core.config.mode === "HOSTED_FIXTURE") throw block("HOSTED_RETENTION_DISABLED");
     const path = casePath(identity.org, input.caseId);
+    let sends: (() => Promise<void>)[] = [];
     const result = await this.core.write(identity, request, { roles: retentionRoles }, async ctx => {
+      sends = [];
       if (input.mode === "EXECUTE" && !input.planId) throw block("RETENTION_DRY_RUN_REQUIRED");
       const scope = { ...ctx, id: input.caseId };
       const gate = await ctx.tx.get<RetentionGate>(ctx.base + "/tombstones/" + input.caseId);
@@ -142,34 +150,48 @@ export class Ops {
       if (!row) throw hidden();
       if (row.legalHold || !row.closedAt || !["CLOSED", "WITHDRAWN"].includes(row.stage)) throw block("CASE_HELD_OR_OPEN");
       if (ageDays(row.closedAt, ctx.now) < this.policy().working) throw block("RETENTION_NOT_DUE");
+      const some = async (name: string) => (await ctx.tx.list(path + "/" + name, { limit: 1 })).length > 0;
+      const certified = row.mutationCertifiedAt;
+      // shortcut: a file with contact attempts but no recorded mutation outcome is kept until one is entered.
+      if ((await some("statements") || await some("attempts")) && (!certified || ageDays(certified, ctx.now) < evidenceDays)) throw block("NOTICE_EVIDENCE_RETAINED");
+      const heirs = await some("persons");
       const id = this.core.ids();
       if (input.mode === "DRY_RUN") {
+        const told = heirs ? await this.outreach.notifyAll(ctx.tx, ctx.org, input.caseId, "RETENTION_NOTICE_KN", {}, ctx.now) : undefined;
+        sends = told?.sends ?? [];
         ctx.tx.create(ctx.base + "/retentionRuns/" + id, { id, caseId: input.caseId, actor: identity.uid,
-          version: row.version, mode: "DRY_RUN", createdAt: ctx.now } satisfies RetentionRun);
+          version: row.version, mode: "DRY_RUN", createdAt: ctx.now, ...(told ? { noticed: true } : {}) } satisfies RetentionRun);
         this.core.audit(scope, "RETENTION_DRY_RUN", id);
-        return { id, status: "DRY_RUN" };
+        return { id, status: "DRY_RUN", ...(told ? { count: Object.keys(told.channels).length } : {}) };
       }
       const plan = await ctx.tx.get<RetentionRun>(ctx.base + "/retentionRuns/" + input.planId);
-      if (!plan || plan.mode !== "DRY_RUN" || plan.caseId !== input.caseId || plan.version !== row.version ||
-        ageDays(plan.createdAt, ctx.now) > 1) throw block("RETENTION_DRY_RUN_REQUIRED");
+      // With heirs on file the plan doubles as their notice, so it must be 48 hours old; it lapses after a week.
+      if (!plan || plan.mode !== "DRY_RUN" || plan.caseId !== input.caseId || plan.version !== row.version || heirs && !plan.noticed ||
+        ageDays(plan.createdAt, ctx.now) > (heirs ? 7 : 1)) throw block("RETENTION_DRY_RUN_REQUIRED");
+      if (heirs && Date.parse(ctx.now) - Date.parse(plan.createdAt) < noticeMs) throw block("RETENTION_NOTICE_PERIOD");
       ctx.tx.create(ctx.base + "/tombstones/" + input.caseId, { id, caseId: input.caseId, planId: plan.id,
         actor: identity.uid, startedAt: ctx.now, state: "PURGING" } satisfies RetentionGate);
       ctx.tx.put(path, { ...withoutStorage(row), stage: "WITHDRAWN", assigned: [], version: row.version + 1, updatedAt: ctx.now });
       this.core.audit(scope, "RETENTION_QUARANTINED", id);
       return { id, status: "PURGING" };
     });
+    for (const send of sends) await send();
     if (result.status !== "PURGING") return result;
     const base = orgPath(identity.org);
     const tombstone = base + "/tombstones/" + input.caseId;
     // Each batch is independently retryable. A replay resumes from the first outstanding document.
     for (const [collection, scoped] of [...children.map(name => [path + "/" + name, false] as const),
-      ...byCase.map(name => [base + "/" + name, true] as const)]) {
+      ...byCase.map(name => [base + "/" + name, true] as const), ["attemptTokens", true] as const]) {
+      let previous: string | undefined;
       while (await this.core.store.transaction(async tx => {
         await this.core.member(tx, identity, retentionRoles);
         const gate = await tx.get<RetentionGate>(tombstone);
         if (!gate || gate.state !== "PURGING") return 0;
         const rows = await tx.list<{ id: string }>(collection,
           { limit: 80, ...(scoped ? { filters: [["caseId", "==", input.caseId]] } : {}) });
+        // A document whose `id` is not its key would be listed forever; stop instead of spinning.
+        if (rows.length && rows[0]!.id === previous) throw block("RETENTION_STUCK");
+        previous = rows[0]?.id;
         for (const row of rows) tx.remove(collection + "/" + row.id);
         return rows.length;
       })) { /* drain the bounded batch */ }
@@ -178,7 +200,10 @@ export class Ops {
       const member = await this.core.member(tx, identity, retentionRoles);
       const gate = await tx.get<RetentionGate>(tombstone);
       if (gate?.state === "PURGING") {
+        tx.remove(path + "/heirs/family"); // these two are keyed by name, not by their `id` field
+        tx.remove(path + "/heirs/rules");
         tx.remove(path);
+        tx.remove("publicIndex/" + digest([identity.org, input.caseId]).slice(0, 24));
         tx.put(tombstone, { id: gate.id, planId: gate.planId, state: "PURGED", completedAt: this.core.clock() });
         this.core.audit({ tx, member, org: identity.org, base, now: this.core.clock() }, "RETENTION_PURGED", result.id);
       }

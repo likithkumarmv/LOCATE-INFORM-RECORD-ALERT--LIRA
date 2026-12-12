@@ -1,5 +1,5 @@
 import { block, hidden } from "../../packages/contracts/errors.js";
-import type { ContactPoint, ContactStatus, Person, Sex } from "../../packages/contracts/model.js";
+import type { ContactPoint, ContactStatus, Member, Person, Sex } from "../../packages/contracts/model.js";
 import { maskAadhaar } from "../../packages/evidence/redact.js";
 import { casePath, Core, orgPath, type Identity, type WriteInput } from "./core.js";
 
@@ -8,6 +8,8 @@ export interface GrievanceInput { channel: "LINE" | "DESK"; category: "NO_CONTAC
 interface Dsr { id: string; kind: DsrInput["kind"]; caseId: string; personId: string; state: "RECEIVED" | "COMPLETED"; receivedAt: string; dueBy: string; note?: string; resolution?: string; completedAt?: string }
 const ninetyDays = 90 * 86_400_000; // R13: access, correction and erasure within 90 days
 const central = ["CENTRAL_REVIEWER", "SAFETY_LEAD"] as const;
+// S13 thresholds. shortcut: fixed values; make them programme settings once real volumes are known.
+const casesPerNumber = 3, minPeople = 5, notReachedShare = 0.5;
 
 /** M11: DPDP rights (R13), grievance intake, and aggregate metrics that carry no personal data. */
 export class Privacy {
@@ -72,6 +74,34 @@ export class Privacy {
         ...(input.caseId ? { caseId: input.caseId } : {}), ...(input.note ? { note: maskAadhaar(input.note) } : {}) });
       this.core.audit(ctx, "GRIEVANCE_RECEIVED", id);
       return { id, status: "GRIEVANCE_OPEN" };
+    });
+  }
+
+  /** S13: one number on many files, or an operator whose files leave many heirs not reached. Shows case ids and staff ids, never numbers. */
+  async anomalies(identity: Identity) {
+    return this.core.store.transaction(async tx => {
+      await this.core.member(tx, identity, [...central, "ADMIN"]);
+      const byNumber = new Map<string, Set<string>>();
+      for (const point of await tx.list<ContactPoint>(orgPath(identity.org) + "/contactVault", { limit: 2000 })) {
+        byNumber.set(point.lookupHmac, (byNumber.get(point.lookupHmac) ?? new Set()).add(point.caseId));
+      }
+      const operators = new Set((await tx.list<Member>(orgPath(identity.org) + "/members", { limit: 200 })).filter(row => row.role === "OPERATOR").map(row => row.uid));
+      const load = new Map<string, { people: number; notReached: number }>();
+      for (const kase of await tx.list<{ id: string; assigned: string[] }>(orgPath(identity.org) + "/cases", { limit: 500 })) {
+        const staff = kase.assigned.filter(uid => operators.has(uid));
+        if (!staff.length) continue;
+        for (const person of await tx.list<Person>(casePath(identity.org, kase.id) + "/persons", { limit: 200 })) {
+          if (person.isApplicant) continue;
+          for (const uid of staff) {
+            const row = load.get(uid) ?? { people: 0, notReached: 0 };
+            load.set(uid, { people: row.people + 1, notReached: row.notReached + (person.contactStatus === "NOT_REACHED_NOT_INFORMED" ? 1 : 0) });
+          }
+        }
+      }
+      return {
+        sharedNumbers: [...byNumber.values()].filter(cases => cases.size >= casesPerNumber).map(cases => ({ caseIds: [...cases].sort() })),
+        operators: [...load].filter(([, row]) => row.people >= minPeople && row.notReached / row.people >= notReachedShare).map(([uid, row]) => ({ uid, ...row })),
+      };
     });
   }
 

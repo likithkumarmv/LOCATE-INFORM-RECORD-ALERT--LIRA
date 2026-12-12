@@ -112,7 +112,7 @@ export async function buildApp(deps: Dependencies) {
   const privacy = new Privacy(core);
   const payments = new Payments(core, deps.payments ?? new FakePayments());
   const ledger = new Ledger(core);
-  const ops = new Ops(core, deps.backupSecret);
+  const ops = new Ops(core, outreach, deps.backupSecret);
   const workers = new Workers(core, cases, deps.extractor ?? new LocalExtractor(), deps.model);
   app.addHook("onClose", async () => { await workers.close(); });
 
@@ -510,6 +510,8 @@ export async function buildApp(deps: Dependencies) {
     async ({ scope, write, body }) => privacy.grievance(scope, write, body));
   route({ method: "GET", path: org + "/ops/metrics", summary: "Reach and complaint rates with no personal data", response: h.metricsView },
     async ({ scope }) => privacy.metrics(scope));
+  route({ method: "GET", path: org + "/ops/anomalies", summary: "One number on many files, or an operator with a high not-reached rate", response: h.anomalyView },
+    async ({ scope }) => privacy.anomalies(scope));
   // v2 M10: Cloud Scheduler job (daily 23:55 IST) that signs the tree head; authenticated by the same secret as the task queue.
   route({ method: "POST", path: "/v1/internal/jobs/tree-head", public: true, summary: "Scheduler: sign the current tree head", body: h.jobInput, response: h.jobResult },
     async ({ request, body }) => { if (!telephony.verifyWebhook(request.headers)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED"); return translog.signHeadJob(body.org); });

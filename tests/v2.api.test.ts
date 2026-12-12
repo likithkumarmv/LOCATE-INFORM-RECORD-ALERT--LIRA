@@ -760,3 +760,62 @@ test("M11 T61/R13/S13 Aadhaar masked before storage, DSR access and erasure, gri
     assert(!JSON.stringify(metrics).match(/H2|98450|org-a|id0000/), "aggregates only");
   } finally { await app.close(); }
 });
+
+test("R13 evidence is kept three years past the mutation outcome, heirs get 48 hours' notice, and the purge covers v2 data", async () => {
+  const ctx = await setup();
+  const { app, store, telephony, time, path } = ctx;
+  try {
+    const caseId = path.split("/").pop()!;
+    const casePathOf = orgPath("org-a") + "/cases/" + caseId;
+    const { ids } = await family(ctx, [member("H1", "CHILD", "M", { isApplicant: true }), member("H2", "CHILD", "F")], { H1: "9845000001", H2: "9845000002" });
+    await ctx.drain(plusMinutes(time.now, 60));
+    // Close the file 40 days ago so only the v2 rules stand between it and deletion.
+    const close = () => store.transaction(async tx => {
+      const row = await tx.get<Record<string, unknown>>(casePathOf);
+      tx.put(casePathOf, { ...row!, stage: "CLOSED", closedAt: "2026-10-01T00:00:00.000Z" });
+    });
+    await close();
+    const run = async (payload: Record<string, unknown>) =>
+      app.inject({ method: "POST", url: endpoint + "/retention/runs", headers: headers(undefined, "admin"), payload: { caseId, ...payload } });
+    const attempts = await store.list<{ id: string }>(casePathOf + "/attempts", { limit: 50 });
+    assert(attempts.length > 0);
+    assert.equal((await run({ mode: "DRY_RUN" })).json().error.code, "NOTICE_EVIDENCE_RETAINED", "no mutation outcome recorded yet");
+    await store.transaction(async tx => tx.put(casePathOf, { ...(await tx.get<Record<string, unknown>>(casePathOf))!, mutationCertifiedAt: "2025-01-01T00:00:00.000Z" }));
+    assert.equal((await run({ mode: "DRY_RUN" })).json().error.code, "NOTICE_EVIDENCE_RETAINED", "under three years");
+    await store.transaction(async tx => tx.put(casePathOf, { ...(await tx.get<Record<string, unknown>>(casePathOf))!, mutationCertifiedAt: "2023-01-01T00:00:00.000Z" }));
+
+    // A heir whose pre-consent SMS is used up gets a letter instead (V9), so only the template is asserted.
+    const smsBefore = telephony.sms.length;
+    const plan = await run({ mode: "DRY_RUN" });
+    assert.equal(plan.statusCode, 200, plan.body);
+    assert.equal(plan.json().count, 2, "both listed heirs are told");
+    assert(telephony.sms.slice(smsBefore).every(row => row.templateId === "RETENTION_NOTICE_KN"));
+    assert.equal((await run({ mode: "EXECUTE", planId: plan.json().id })).json().error.code, "RETENTION_NOTICE_PERIOD");
+    time.now = plusMinutes(time.now, 49 * 60);
+    const done = await run({ mode: "EXECUTE", planId: plan.json().id });
+    assert.equal(done.json().status, "PURGED", done.body);
+    assert.equal(await store.get(casePathOf + "/heirs/family"), undefined);
+    assert.equal(await store.get(casePathOf + "/heirs/rules"), undefined);
+    for (const name of ["persons", "statements", "attempts", "consents", "flags"]) {
+      assert.deepEqual(await store.list(casePathOf + "/" + name, { limit: 5 }), [], name);
+    }
+    assert.deepEqual(await store.list(orgPath("org-a") + "/contactVault", { filters: [["personId", "==", ids.H2!]], limit: 5 }), []);
+    assert.equal(await store.get(casePathOf), undefined);
+  } finally { await app.close(); }
+});
+
+test("S13 anomalies: one number on three files and an operator with a high not-reached rate, without numbers or names", async () => {
+  const { app, store } = await setup();
+  try {
+    await store.transaction(async tx => {
+      for (const kase of ["c1", "c2", "c3"]) tx.put(orgPath("org-a") + "/contactVault/p-" + kase, { id: "p-" + kase, caseId: kase, lookupHmac: "same" });
+      tx.put(orgPath("org-a") + "/contactVault/p-other", { id: "p-other", caseId: "c1", lookupHmac: "once" });
+      tx.put(orgPath("org-a") + "/cases/c1", { id: "c1", assigned: ["operator", "reviewer"] });
+      for (let n = 0; n < 6; n++) tx.put(orgPath("org-a") + "/cases/c1/persons/x" + n, { id: "x" + n, isApplicant: false, contactStatus: n < 4 ? "NOT_REACHED_NOT_INFORMED" : "HEARD_CONFIRMED" });
+    });
+    const view = (uid: keyof typeof seats) => app.inject({ url: endpoint + "/ops/anomalies", headers: headers(undefined, uid) });
+    assert.equal((await view("operator")).statusCode, 403);
+    const found = (await view("central")).json();
+    assert.deepEqual(found, { sharedNumbers: [{ caseIds: ["c1", "c2", "c3"] }], operators: [{ uid: "operator", people: 6, notReached: 4 }] });
+  } finally { await app.close(); }
+});
