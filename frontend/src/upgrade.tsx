@@ -94,6 +94,11 @@ export function LandTab({ kase }: { kase: Case }) {
   const extent = (name: string, given?: { acres: number; guntas: number; annas: number }) => <fieldset><legend>{t(name)}</legend>
     {(["acres", "guntas", "annas"] as const).map(part => <Field key={part} label={part}><input name={name + "_" + part} type="number" min={0} max={part === "acres" ? 10000 : part === "guntas" ? 39 : 15} defaultValue={given?.[part] ?? 0} required /></Field>)}</fieldset>;
   return <div className="stack">
+    {/* The government's own page, opened in a new tab. Nothing is fetched into LiRA: staff read it and type what they saw. */}
+    <Card title={t("bhoomiTitle")} actions={<a className="btn" href="https://landrecords.karnataka.gov.in/Service2/" target="_blank" rel="noreferrer">{t("bhoomiOpen")} ↗</a>}>
+      {data.parcel && <div className="row">{["district", "taluk", "hobli", "village", "surveyNumber", "hissaNumber"].map(name => <Badge key={name}>{t(name)}: {data.parcel[name]}</Badge>)}</div>}
+      <p className="muted">{t("bhoomiNote")}</p>
+    </Card>
     <Readiness data={data} write={write} busy={kase.busy} edit={edit} />
     <Assurance heirs={data.heirs} />
     {rec && <Card title={t("plotMap")} actions={<Badge tone={rec.recommendedSurveyRoute === "NONE" ? "ok" : "warn"}>{t(rec.recommendedSurveyRoute === "NONE" ? "NONE_ROUTE" : rec.recommendedSurveyRoute)}</Badge>}>

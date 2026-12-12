@@ -86,7 +86,7 @@ export class Upgrades {
         existingEncumbranceInr: spatial.col11EncumbranceInr, eswathuForm11B: spatial.eswathuForm === "FORM_11B", titleDefect: spoiled }) : null;
       const loan = row.material.input.loanAmountPaise;
       const confirmed = state.people.filter(person => person.contactStatus === "HEARD_CONFIRMED").length;
-      return { version: row.version, checkedAt: now, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, heirsStatus, result,
+      return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, heirsStatus, result,
         buyout: result ? buyout(result, confirmed) : null, gates, documents, holds, postMutation: mutation, superflow: superflow ?? null, disclaimer,
         filing, checklist: checklist(filing), exceptions: faults, heirs, limits, treeMismatch: treeMismatch(filing, state.people.length),
         priceWarnings: priceWarnings({ agricultural: profile.agricultural, ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
