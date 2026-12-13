@@ -18,6 +18,8 @@ type Rules = { contactList: { personId: string }[]; openQuestions: string[]; rou
 type OpenFreeze = Freeze & { previousStage: CaseRecord["stage"] };
 
 const freezers: Role[] = ["REVIEWER", "DLSA_PARTNER", "SAFETY_LEAD"];
+/** Lifting a freeze is not the desk reviewer's call. */
+const lifters: Role[] = ["DLSA_PARTNER", "SAFETY_LEAD"];
 const readers: Role[] = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD"];
 
 /** M5: readiness (V3), two-person rules (V15), freeze (A12), referrals (V20), submit-to-VA (A05) and the evidence pack (R11). */
@@ -34,13 +36,14 @@ export class Files {
       reader.list<Flag>(this.path(org, caseId, "flags"), { limit: 100 }),
       reader.list<Freeze>(this.path(org, caseId, "freezes"), { limit: 100 }),
       reader.list<Statement>(this.path(org, caseId, "statements"), { limit: 500 }),
-      reader.list<{ code: string; releasedAt?: string }>(this.path(org, caseId, "holds"), { limit: 60 }),
+      reader.list<{ code: string; releasedAt?: string; expiresAt?: string }>(this.path(org, caseId, "holds"), { limit: 60 }),
     ]);
     const confirmedAt: Record<string, string> = {};
     for (const row of statements.filter(item => item.status === "RECORDED").sort((a, b) => a.version - b.version)) {
       if (people.find(person => person.id === row.personId)?.contactStatus === "HEARD_CONFIRMED") confirmedAt[row.personId] = row.createdAt;
     }
-    const result = readiness({ people, rules: rules ?? undefined, flags, freezes, confirmedAt });
+    const tree = await reader.get<{ treeMembers?: number }>(this.path(org, caseId, "v2/filing"));
+    const result = readiness({ people, rules: rules ?? undefined, flags, freezes, confirmedAt, listProven: tree?.treeMembers === people.length });
     // An open hold (watchlist match, fraud report) keeps the file from reading as complete.
     const held = [...new Set(holds.filter(row => !row.releasedAt).map(row => "HOLD:" + row.code))];
     return { people, rules, flags, freezes, statements, result: held.length ? { state: "INCOMPLETE" as const, reasons: [...result.reasons, ...held] } : result };
@@ -178,7 +181,7 @@ export class Files {
   }
 
   async unfreeze(scope: Scope, request: WriteInput) {
-    return this.core.write(scope, request, { roles: freezers, match: true, case: scope.id }, async ctx => {
+    return this.core.write(scope, request, { roles: lifters, match: true, case: scope.id }, async ctx => {
       const open = (await ctx.tx.list<OpenFreeze>(this.path(ctx.org, scope.id, "freezes"), { limit: 100 })).find(row => !row.liftedAt);
       if (!open) throw block("NOT_FROZEN");
       ctx.tx.put(this.path(ctx.org, scope.id, "freezes/" + open.id), { ...open, liftedAt: ctx.now });

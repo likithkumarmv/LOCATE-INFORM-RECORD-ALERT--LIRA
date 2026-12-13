@@ -3,8 +3,9 @@
 const base = process.env.LIRA_DESK ?? "http://127.0.0.1:4310";
 const login = async email => (await (await fetch(base + "/desk/login", { method: "POST", body: JSON.stringify({ email, password: "fixture-local-password-only" }) })).json()).token;
 const operator = await login("demo-operator@lira.invalid");
-async function call(path, body, version) {
-  const response = await fetch(base + "/v1/orgs/lira-demo" + path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + operator,
+const central = await login("demo-central@lira.invalid");
+async function call(path, body, version, token = operator) {
+  const response = await fetch(base + "/v1/orgs/lira-demo" + path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + token,
     ...(body ? { "content-type": "application/json", "idempotency-key": crypto.randomUUID() } : {}), ...(version ? { "if-match": '"v' + version + '"' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const json = await response.json();
   if (!response.ok) throw new Error(path + " " + JSON.stringify(json));
@@ -33,10 +34,22 @@ for (const [index, file] of files.entries()) {
     if (second === null) continue;
     const started = await post("/persons/" + person.id + "/simulate-call");
     // Accept, answer both questions, confirm the read-back.
-    for (const digits of ["1", second === "3" ? "3" : "1", "1", "1"]) await call(path + "/simulate-step", { attemptToken: started.attemptToken, digits });
+    for (const digits of ["1", second === "3" ? "3" : "1", "1", "1"]) {
+      const reply = await call(path + "/simulate-step", { attemptToken: started.attemptToken, digits });
+      const asked = /^CHECK_PRESS_([2-7])$/.exec(reply.prompt)?.[1];
+      if (asked) await call(path + "/simulate-step", { attemptToken: started.attemptToken, digits: asked });
+    }
+  }
+  // Practice identity proof: the operator proposes, the central reviewer agrees. Without it a phone answer never completes a file.
+  for (const [i, person] of people.entries()) {
+    if (file.keys[i] !== "1") continue;
+    await post("/persons/" + person.id + "/identity", { tier: "TIER_A_HANDSET" });
+    await call(path + "/persons/" + person.id + "/identity", { tier: "TIER_A_HANDSET" }, await version(), central);
   }
   await post("/spatial", { rtcGross: file.rtc, akarbandGross: file.akar, kharabAGuntas: file.kharabA ?? 0, kharabBGuntas: file.kharabB ?? 0, hissaDemarcated: file.hissa ?? true, multiOwner: true,
     soilClass: "WET", irrigation: file.water, roadAccess: "VILLAGE_TAR", ptclGrantFlag: file.ptcl ?? false, col11EncumbranceInr: file.loan ?? 0, col12CultivatorMismatch: false });
-  await post("/price", { guidancePerAcreInr: file.rate, guidanceSource: "SAMPLE number for practice, not a gazette rate", localCompRatio: file.ratio, nComps: file.comps });
+  await post("/price", { guidancePerAcreInr: file.rate, guidanceSource: "SAMPLE number for practice, not a gazette rate", // Made-up deeds that reproduce each file's ratio; they are labelled SAMPLE on screen.
+    sales: Array.from({ length: file.ratio === null ? 0 : file.comps }, (_, n) => ({ deedRef: "SAMPLE-" + index + "-" + n, date: "2026-0" + (n + 1) + "-15", acres: 1, guntas: 0, priceInr: Math.round(file.rate * file.ratio), related: false })) });
+  await call(path + "/price/approve", { guidancePerAcreInr: file.rate }, await version(), central);
   console.log(made.id.slice(0, 8), file.name);
 }

@@ -6,6 +6,7 @@ import { CasePage } from "./case";
 import { CasesPage } from "./cases";
 import { Public } from "./public";
 import { AdminPage, GrievancePage, PartnerPage, ReportPage, ReviewPage, RightsPage, ScriptsPage } from "./staff";
+import { FieldPage } from "./field";
 import "@fontsource-variable/bricolage-grotesque";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/noto-sans-kannada";
@@ -22,6 +23,7 @@ const nav: { path: string; label: string; roles: Role[] }[] = [
   { path: "partner", label: "navPartner", roles: ["DLSA_PARTNER"] },
   { path: "admin", label: "navAdmin", roles: ["ADMIN"] },
   { path: "rights", label: "navRights", roles: ["CENTRAL_REVIEWER", "SAFETY_LEAD"] },
+  { path: "field", label: "navField", roles: ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"] },
   { path: "grievances", label: "navGrievances", roles: ["OPERATOR", "CENTRAL_REVIEWER", "SAFETY_LEAD"] },
   { path: "report", label: "navReport", roles: ["CENTRAL_REVIEWER", "SAFETY_LEAD", "ADMIN"] },
   { path: "scripts", label: "navScripts", roles: ["CENTRAL_REVIEWER", "REVIEWER"] },
@@ -60,7 +62,7 @@ function Shell({ route, tools, onSignOut }: { route: string[]; tools: React.Reac
   const [finding, setFinding] = useState(false);
   const page = section === "case" && id ? <CasePage key={id} id={id} tab={tab ?? "overview"} />
     : section === "review" ? <ReviewPage /> : section === "cases" ? <CasesPage /> : section === "rights" ? <RightsPage />
-    : section === "grievances" ? <GrievancePage /> : section === "report" ? <ReportPage /> : section === "scripts" ? <ScriptsPage />
+    : section === "field" ? <FieldPage /> : section === "grievances" ? <GrievancePage /> : section === "report" ? <ReportPage /> : section === "scripts" ? <ScriptsPage />
     : section === "admin" ? <AdminPage /> : section === "partner" ? <PartnerPage /> : null;
   const allowed = section === "case" || items.some(item => item.path === section);
   useEffect(() => { if (!allowed) go("/" + items[0]!.path); }, [allowed, items]);

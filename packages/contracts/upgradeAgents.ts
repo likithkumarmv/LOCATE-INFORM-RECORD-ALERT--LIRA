@@ -1,7 +1,7 @@
 import { Type as T, type TSchema } from "@sinclair/typebox";
 
 /** The six upgrade agents, their answer shapes (checked by the server) and deterministic practice stand-ins. */
-export const upgradeAgentKeys = ["doc_crosschecker", "gap_audit", "voice_triage", "bank_objector", "price_narrator", "resolution_guide"] as const;
+export const upgradeAgentKeys = ["doc_crosschecker", "gap_audit", "voice_triage", "bank_objector", "price_narrator", "resolution_guide", "case_planner", "missing_heir"] as const;
 export type UpgradeAgentKey = typeof upgradeAgentKeys[number];
 
 const lit = <const Z extends readonly string[]>(values: Z) => T.Union(values.map(value => T.Literal(value))) as unknown as TSchema & { static: Z[number] };
@@ -37,6 +37,12 @@ export const upgradeOutputs = {
     nextStepsForDesk: many(closed({ en: text(300), kn: text(300) })),
     resolutionPathway: lit(["CONSENSUS_FILING", "FAIR_BUYOUT_RELEASE_DEED", "KSLSA_MEDIATION_REFERRAL", "DLSA_LEGAL_AID_ESCALATION", "AC_SEC_136_2_APPEAL_PREP"] as const),
     referralBriefEn: text(900), referralBriefKn: text(900), disclaimer: T.Literal(disclaimerText) }),
+  case_planner: closed({
+    headlineEn: text(200), headlineKn: text(200),
+    orderedSteps: many(closed({ code: text(40), whyEn: text(300), whyKn: text(300) }), 12),
+    consult: many(lit(["gap_audit", "bank_objector", "resolution_guide", "doc_crosschecker"] as const), 2) }),
+  missing_heir: closed({
+    mentions: many(closed({ quote: text(300), relation: lit(["CHILD", "SPOUSE", "PARENT", "SIBLING", "GRANDCHILD", "OTHER"] as const), sex: lit(["M", "F", "UNKNOWN"] as const), alive: lit(["ALIVE", "DEAD", "UNKNOWN"] as const) }), 15) }),
 } as const satisfies Record<UpgradeAgentKey, TSchema>;
 
 type Obj = Record<string, unknown>;
@@ -44,6 +50,14 @@ const list = (value: unknown): Obj[] => Array.isArray(value) ? value as Obj[] : 
 
 /** Practice answers, built only from what the server sent, so the screens work with no network and no credits. */
 export const upgradeFixtures: Record<UpgradeAgentKey, (input: Obj) => unknown> = {
+  // A stand-in cannot read language, so it claims nothing; the word rules on the server still run.
+  missing_heir: () => ({ mentions: [] }),
+  case_planner: input => {
+    const allowed = (input.allowedSteps as string[] | undefined) ?? [];
+    return { headlineEn: "The next lawful steps for this file.", headlineKn: "ಈ ಕಡತದ ಮುಂದಿನ ಕಾನೂನುಬದ್ಧ ಹಂತಗಳು.",
+      orderedSteps: allowed.map(code => ({ code, whyEn: "Required by the fixed rules on this file.", whyKn: "ಈ ಕಡತದ ನಿಗದಿತ ನಿಯಮಗಳ ಪ್ರಕಾರ ಅಗತ್ಯ." })),
+      consult: [allowed.includes("STEP_REACH_HEIRS") ? "gap_audit" : "bank_objector", "bank_objector", "gap_audit"].filter(key => !((input.alreadyAsked as string[] | undefined) ?? []).includes(key)).slice(0, 1) };
+  },
   doc_crosschecker: input => {
     const documents = list(input.ocrDocuments);
     const flags = documents.flatMap(doc => list(doc.flags).map(row => ({ doc: String(doc.docId), code: String(row.code), severity: row.severity === "BLOCKER" ? "BLOCKER" : "WARNING" })));
@@ -93,6 +107,15 @@ export const upgradeFixtures: Record<UpgradeAgentKey, (input: Obj) => unknown> =
       disclaimer: disclaimerText };
   },
 };
+
+/** The planner chooses wording and order, never the law: only steps the rules allowed, and a stop (freeze, objection, defect) stays first. */
+export function offPlan(output: unknown, input: unknown) {
+  const allowed = (input as { allowedSteps?: string[] }).allowedSteps ?? [];
+  const given = (output as { orderedSteps: { code: string }[] }).orderedSteps.map(step => step.code);
+  const stops = allowed.filter(code => ["STEP_LEGAL_AID", "STEP_MEDIATE", "STEP_CLEAR_DEFECT"].includes(code));
+  // It may reorder and explain; it may not drop a step or add one.
+  return given.some(code => !allowed.includes(code)) || allowed.some(code => !given.includes(code)) || stops.some((code, index) => given[index] !== code);
+}
 
 /** The narrator may only repeat figures it was given, and none at all when the file is blocked. */
 export function inventedFigures(answer: string, input: unknown) {

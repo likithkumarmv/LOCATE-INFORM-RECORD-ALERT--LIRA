@@ -66,7 +66,8 @@ export function priceReadiness(input: PriceInput) {
   if (input.ptclFlag) haircuts.ptcl_grant_alienation_bar = 0.40;
   if (input.col12CultivatorMismatch) haircuts.col12_tenancy_possession_risk = 0.20;
   if (input.eswathuForm11B) haircuts.eswathu_form_11b_unapproved = 0.35;
-  const haircut = Math.min(0.75, Object.values(haircuts).reduce((a, b) => a + b, 0));
+  // Each deduction applies to what the earlier ones left, so overlapping defects never stack past the value itself.
+  const haircut = Math.min(0.75, 1 - Object.values(haircuts).reduce((left, part) => left * (1 - part), 1));
   const high = raw * (1 - haircut), mid = high * 0.85, low = high * 0.70;
   const equity = Math.max(0, mid - input.existingEncumbranceInr);
   let ltv: number, verdict: string;
@@ -85,7 +86,7 @@ export function priceReadiness(input: PriceInput) {
     rails.push("Ask about collateral-free KCC up to Rs 2 lakh now; file Mojini Swavalambi or AC Durasti before a larger bank charge.");
   } else {
     ltv = 0.55;
-    verdict = "COLLATERAL-READY (KACOMP Form 3 bank charge or Rural LAP)";
+    verdict = "PAPERS LOOK READY for the bank's own checks (not a loan offer)";
     rails.push("Tier 1: KCC up to Rs 2 lakh without collateral.", "Tier 2: KACOMP Act 1974 Form 3 declaration through E-Saala/FRUITS.",
       "Tier 3: Rural LAP if residential or e-Swathu Form 9 + 11A property.");
   }

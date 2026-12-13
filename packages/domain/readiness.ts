@@ -2,6 +2,8 @@ import type { Flag, Freeze, Person } from "../contracts/model.js";
 import { unreached } from "./invariants.js";
 
 export interface ReadinessInput {
+  /** An official family tree with the same number of people as the list. */
+  listProven?: boolean;
   people: Person[];
   rules?: { contactList: { personId: string }[]; openQuestions: string[]; routing: string[] };
   flags: Flag[];
@@ -26,8 +28,14 @@ export function readiness(input: ReadinessInput): Readiness {
     if (!person) { reasons.push("PERSON_MISSING"); continue; }
     if (unreached(person)) reasons.push("HEIR_" + person.contactStatus + ":" + person.displayToken);
     if (person.contactStatus === "DECLINED_CONTACT" && !person.heardAt) reasons.push("HEIR_DECLINED_UNHEARD:" + person.displayToken);
+    // Whoever holds the phone can press a key, so a confirmation counts only with an accepted identity proof.
+    if (person.contactStatus === "HEARD_CONFIRMED" && person.identityTier === "NONE") reasons.push("IDENTITY_NOT_PROVEN:" + person.displayToken);
     if (person.minor && person.guardianConflict) reasons.push("GUARDIAN_CONFLICT:" + person.displayToken);
   }
+  const listed = input.rules.contactList.map(row => byId.get(row.personId));
+  if (listed.length && listed.every(person => person?.isApplicant) && !input.listProven) reasons.push("ONLY_APPLICANTS_WORD");
+  // The silent key is a plea for help: nothing may read as complete while it is open, even after an earlier yes.
+  for (const person of input.people) if (person.duressAt) reasons.push("HEIR_PENDING_PRIVATE_CONFIRMATION:" + person.displayToken);
   for (const flag of input.flags) if (!flag.closedBy) reasons.push("FLAG_OPEN:" + flag.kind);
   for (const code of input.rules.openQuestions) reasons.push("OPEN_QUESTION:" + code);
   // L14: any specialist route (personal law, will, partition, coparcenary...) needs that review first.

@@ -36,8 +36,11 @@ export class MockPhone {
         const keys = persona === "HANGS_UP_BEFORE_READBACK" ? ["1", "1"] : digitsFor[persona];
         let reply = await this.post("gather", { attemptToken: call.attemptToken });
         prompts.push(reply.json().prompt);
-        for (const digits of keys) {
-          if (reply.json().done) break;
+        for (let index = 0; index < keys.length && !reply.json().done; index++) {
+          // The proven-yes question names its own key; a persona that confirms presses it.
+          const asked = /^CHECK_PRESS_([2-7])$/.exec(reply.json().prompt)?.[1];
+          const digits = asked ?? keys[index]!;
+          if (asked) index--;
           reply = await this.post("gather", digits === "spoken" ? { attemptToken: call.attemptToken, spoken: true } : { attemptToken: call.attemptToken, digits });
           prompts.push(reply.json().prompt);
         }

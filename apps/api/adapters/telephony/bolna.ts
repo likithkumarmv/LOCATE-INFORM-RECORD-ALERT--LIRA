@@ -8,6 +8,7 @@ export const finishedCall = new Set(["completed", "no-answer", "busy", "failed",
 const base = "https://api.bolna.ai";
 
 export class BolnaTelephony extends FakeTelephony {
+  readonly sendsSms = false;
   readonly live: LiveCall[] = [];
   constructor(webhookToken: string, private readonly settings: BolnaSettings, private readonly request: typeof fetch = fetch) { super(webhookToken); }
 

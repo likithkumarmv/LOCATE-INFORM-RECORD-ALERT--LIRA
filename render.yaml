@@ -4,6 +4,7 @@ services:
     name: lira-desk
     runtime: node
     plan: free
+    region: singapore
     buildCommand: npm ci && npm --prefix frontend ci && npm --prefix frontend run build
     startCommand: npx tsx apps/desk-web/server.ts
     envVars:
@@ -45,3 +46,9 @@ services:
       - { key: LIRA_LYZR_AGENT_BANK_OBJECTOR, sync: false }
       - { key: LIRA_LYZR_AGENT_PRICE_NARRATOR, sync: false }
       - { key: LIRA_LYZR_AGENT_RESOLUTION_GUIDE, sync: false }
+      - { key: LIRA_LYZR_AGENT_CASE_PLANNER, sync: false }
+      - { key: LIRA_LYZR_AGENT_MISSING_HEIR, sync: false }
+      - { key: NEO4J_URI, sync: false }
+      - { key: NEO4J_USERNAME, sync: false }
+      - { key: NEO4J_PASSWORD, sync: false }
+      - { key: NEO4J_DATABASE, sync: false }

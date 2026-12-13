@@ -1,3 +1,8 @@
+import type { AgentWork } from "./agentWork.js";
+import type { Cases } from "./cases.js";
+import { disputeSteps } from "../../packages/domain/v2/paperwork.js";
+import { askable, guestAnswers, guestRoles, type GuestReply, type Guests } from "./guest.js";
+import { stateCodes } from "../../packages/domain/v2/states.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { Type as T, type TSchema } from "@sinclair/typebox";
 import * as s from "../../packages/contracts/schema.js";
@@ -23,7 +28,7 @@ const parcel = { district: text(60), taluk: text(60), hobli: text(60), village: 
 const image = { base64: T.String({ minLength: 16, maxLength: 2_800_000, pattern: "^[A-Za-z0-9+/=]+$" }), mime: choice(["image/png", "image/jpeg"] as const) };
 
 export const upgradeBodies = {
-  profile: closed({ landRegistryType: choice(["BHOOMI_RTC", "ESWATHU_GP", "EAASTHI_URBAN"] as const), ulpin: s.optional(T.String({ pattern: "^[A-Za-z0-9]{14}$" })),
+  profile: closed({ state: s.optional(choice(stateCodes)), scheduledTribe: s.optional(T.Boolean()), landRegistryType: choice(["BHOOMI_RTC", "ESWATHU_GP", "EAASTHI_URBAN"] as const), ulpin: s.optional(T.String({ pattern: "^[A-Za-z0-9]{14}$" })),
     fruitsFarmerId: s.optional(text(30)), agricultural: T.Boolean(), forgerySuspected: T.Boolean(), notarisedRelinquishment: T.Boolean(), willShareOverOneThird: T.Boolean(), deceasedUnmutated: T.Boolean() }),
   spatial: closed({ rtcGross: extent, akarbandGross: extent, kharabAGuntas: count(400_000), kharabBGuntas: count(400_000), hissaDemarcated: T.Boolean(), multiOwner: T.Boolean(),
     soilClass: choice(["DRY", "WET", "GARDEN"] as const), irrigation: choice(["CANAL_PERENNIAL", "BOREWELL", "TANK", "RAINFED"] as const),
@@ -31,15 +36,17 @@ export const upgradeBodies = {
     eswathuForm: s.optional(choice(["FORM_9_11A", "FORM_11B", "NA_AGRICULTURAL"] as const)),
     dishaankGpsPin: s.optional(closed({ lat: T.Number({ minimum: -90, maximum: 90 }), lng: T.Number({ minimum: -180, maximum: 180 }), accuracyMeters: T.Number({ minimum: 0, maximum: 100_000 }) })),
     parcel: s.optional(closed(parcel)) }),
-  price: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }), guidanceSource: text(160), localCompRatio: T.Union([T.Number({ minimum: 0.1, maximum: 10 }), T.Null()]), nComps: count(500) }),
+  approvePrice: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }) }),
+  price: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }), guidanceSource: text(160), sales: T.Array(closed({ deedRef: T.String({ pattern: "^[A-Za-z0-9/ .-]{3,40}$" }), date: T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
+    acres: count(10_000), guntas: count(39), priceInr: T.Integer({ minimum: 1, maximum: 2_000_000_000 }), related: T.Boolean() }), { maxItems: 20 }) }),
   filing: closed({ ...Object.fromEntries([...papers, ...officeSteps, ...defects].map(name => [name, s.optional(T.Boolean())])),
-    treeAttestationNo: s.optional(text(40)), treeMembers: s.optional(T.Integer({ minimum: 1, maximum: 100 })), ecYears: s.optional(count(60)) }),
+    treeAttestationNo: s.optional(text(40)), treeMembers: s.optional(T.Integer({ minimum: 1, maximum: 100 })), ecYears: s.optional(count(60)), earlierSketches: s.optional(count(50)), bankReply: s.optional(choice(["BANK_ACCEPTED", "BANK_ASKED_MORE", "BANK_REFUSED"] as const)), bankNote: s.optional(text(200)), form21Date: s.optional(T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })), orderDate: s.optional(T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })) }),
   ocr: closed(image),
   document: closed({ docType: choice(docTypes), sha256: s.sha, aadhaarMaskingConfirmed: T.Literal(true), ocrProvider: choice(["GEMINI_VISION_FREE", "MOCK_PRACTICE", "TYPED_BY_STAFF"] as const),
     fields: closed({ membersOnDocument: s.optional(count(60)), unlistedMembers: s.optional(count(60)), kharabBGuntas: s.optional(count(400_000)), col10: s.optional(choice(["NONE", "PTCL_GRANT", "DARKHAST"] as const)),
       col11Liability: s.optional(T.Boolean()), col11CourtStay: s.optional(T.Boolean()), col12Mismatch: s.optional(T.Boolean()) }), note: s.optional(T.String({ maxLength: 600 })) }),
   outcome: closed({ mrNumber: text(40), officialDatePrinted: text(40), officialHeirTokens: T.Array(T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), { maxItems: 40, uniqueItems: true }) }),
-  intent: closed({ tier: choice(["TIER_1A_299", "TIER_1B_499", "TIER_2_BANK_999", "TIER_3_B2G_120"] as const), stage: choice(["RETAINER", "DELIVERY_BALANCE"] as const) }),
+  intent: closed({ tier: choice(["TIER_2_BANK_999", "TIER_3_B2G_120"] as const), stage: choice(["RETAINER", "DELIVERY_BALANCE"] as const) }),
   confirm: closed({ txId: s.id, utr: T.String({ pattern: "^[A-Za-z0-9]{8,40}$" }) }),
   audit: closed({ outcome: choice(["CLEARED", "FROZEN_FRAUD_INVESTIGATION"] as const) }),
   watch: closed({ org: s.id, ...parcel, phone: T.String({ minLength: 10, maxLength: 16, pattern: "^[0-9+\\s-]+$" }), preferredLanguage: choice(["kn", "en", "ta", "te", "mr"] as const),
@@ -51,18 +58,42 @@ export const upgradeBodies = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the app's route helper is generic over its schemas; each body is validated against the schema given here.
 type Route = (definition: any, handler: (context: any) => Promise<unknown>) => void;
 
-export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: Config, limit: (key: string, maximum: number) => void, outreach: Outreach, ai: Ai, myLand: MyLand) {
+export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: Config, limit: (key: string, maximum: number) => void, outreach: Outreach, ai: Ai, myLand: MyLand, guests: Guests, work: AgentWork, cases: Cases) {
   const b = upgradeBodies;
+  route({ method: "GET", path: kase + "/agent-work", summary: "What the case agent did on its last visit", response: any }, async ({ scope }) => work.latest(scope));
+  route({ method: "POST", path: kase + "/agent-work", summary: "Let the case agent work through this file; it proposes, people act", body: s.empty, response: any, mutate: true, match: true },
+    async ({ scope, write }) => work.run(scope, write));
+  route({ method: "GET", path: org + "/today", summary: "The next step for each of my files", response: any }, async ({ scope }) => {
+    const mine = (await cases.list(scope, { limit: 30 })).items as { id: string; goal: string; stage: string }[];
+    return { items: await work.today(mine.filter(row => !["CLOSED", "WITHDRAWN"].includes(row.stage)).slice(0, 12).map(row => ({ id: row.id, goal: row.goal, scope: { ...scope, id: row.id } }))) };
+  });
+  route({ method: "GET", path: kase + "/guest-links", summary: "Links given to a bank, advocate or office, and their answers", response: any }, async ({ scope }) => guests.list(scope));
+  route({ method: "POST", path: kase + "/guest-links", summary: "Make a 7 day link for one professional", body: closed({ role: choice(guestRoles) }), response: any, mutate: true, match: true, status: 201 },
+    async ({ scope, write, body }) => guests.create(scope, write, (body as { role: typeof guestRoles[number] }).role));
+  route({ method: "POST", path: kase + "/guest-links/:token/end", summary: "Stop a link working", body: s.empty, response: any, mutate: true, match: true },
+    async ({ scope, write, params }) => guests.revoke(scope, write, params.token!));
+  route({ method: "GET", path: "/v1/public/guest/:token", public: true, summary: "A file summary without names or numbers", response: any }, async ({ params }) => guests.open(params.token!));
+  route({ method: "POST", path: "/v1/public/guest/:token", public: true, summary: "A professional's answer; it never changes a block", response: any,
+    body: closed({ answer: choice(guestAnswers), needs: T.Array(choice(askable), { maxItems: 30, uniqueItems: true }), note: T.String({ maxLength: 300 }), highestInr: s.optional(T.Integer({ minimum: 1, maximum: 2_000_000_000 })) }) },
+    async ({ params, body }) => guests.reply(params.token!, body as GuestReply));
   const post = (path: string, summary: string, body: TSchema, handler: (context: any) => Promise<unknown>, extra: object = {}) => // eslint-disable-line @typescript-eslint/no-explicit-any
     route({ method: "POST", path, summary, body, response: any, mutate: true, match: true, ...extra }, handler);
   route({ method: "GET", path: kase + "/upgrades", summary: "Land, documents, price, legal gates and holds", response: any }, async ({ scope }) => upgrades.view(scope));
   post(kase + "/land-profile", "Record land registry facts and legal cautions", b.profile, async ({ scope, write, body }) => upgrades.profile(scope, write, body));
   post(kase + "/spatial", "Record RTC and Akarband extents and check the watchlist", b.spatial, async ({ scope, write, body }) => upgrades.spatial(scope, write, body));
+  route({ method: "POST", path: kase + "/graph", summary: "Send this family, tokens only, to the Neo4j graph", body: s.empty, response: any }, async ({ scope }) => upgrades.graph(scope));
   post(kase + "/filing", "Record the papers, office steps and title defects seen", b.filing, async ({ scope, write, body }) => upgrades.filing(scope, write, body as Filing));
   post(kase + "/price", "Record the guidance value and local sales used for price readiness", b.price, async ({ scope, write, body }) => upgrades.price(scope, write, body));
   route({ method: "POST", path: kase + "/documents/ocr", summary: "Read the text of a masked record image; nothing is stored", body: b.ocr, response: any, large: true },
     async ({ scope, body }) => upgrades.ocr(scope, body));
   post(kase + "/documents", "Keep the confirmed values of a record and its differences from the declared family", b.document, async ({ scope, write, body }) => upgrades.document(scope, write, body), { status: 201 });
+  post(kase + "/partition", "Save a proposal for who would take which part", closed({ parts: T.Array(closed({ token: T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), guntas: T.Number({ minimum: 0, maximum: 400_000 }), where: T.String({ maxLength: 80 }) }), { maxItems: 40 }) }),
+    async ({ scope, write, body }) => upgrades.partition(scope, write, body));
+  post(kase + "/dispute", "Record a step in a dispute", closed({ step: choice(disputeSteps), date: T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }), note: T.String({ maxLength: 200 }), nextDate: s.optional(T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })) }),
+    async ({ scope, write, body }) => upgrades.disputeEntry(scope, write, body));
+  post(kase + "/price/appraisal", "Take the bank appraiser's lower figure", closed({ replyId: s.id }), async ({ scope, write, body }) => upgrades.appraisal(scope, write, body));
+  post(kase + "/price/approve", "A second person confirms the guidance value", b.approvePrice, async ({ scope, write, body }) => upgrades.approvePrice(scope, write, body));
+  post(kase + "/holds/:holdId/keep", "Keep a soft watchlist hold after checking it", s.empty, async ({ scope, write, params }) => upgrades.keepHold(scope, write, params.holdId));
   post(kase + "/holds/:holdId/release", "Central or safety staff release a hold", s.empty, async ({ scope, write, params }) => upgrades.releaseHold(scope, write, params.holdId));
   route({ method: "GET", path: kase + "/safety-alerts", summary: "Silent duress alerts for central and safety staff", response: any }, async ({ scope }) => upgrades.safetyAlerts(scope));
   for (const type of packTypes) route({ method: "POST", path: kase + "/dossiers/" + type.toLowerCase().replaceAll("_", "-"), summary: "Seal a printable " + type + " dossier", body: s.empty, response: any, mutate: true },
@@ -80,7 +111,10 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
   route({ method: "POST", path: kase + "/simulate-step", summary: "Press a key in a desk call", body: closed({ attemptToken: s.str(200), digits: T.String({ pattern: "^[0-9*]$" }) }), response: any },
     async ({ scope, body }) => outreach.simulateStep(scope, body));
 
-  post(kase + "/agents", "Ask an upgrade agent for a suggestion", closed({ agent: choice(upgradeAgentKeys),
+  route({ method: "GET", path: kase + "/missing-heirs", summary: "People spoken of who are not on the family list", response: any }, async ({ scope }) => ai.missingList(scope));
+  post(kase + "/missing-heirs", "Read a statement and look for someone left off the list", closed({ statement: T.String({ minLength: 10, maxLength: 1500 }), speakerToken: s.optional(T.String({ pattern: "^H[1-9][0-9]{0,2}$" })) }),
+    async ({ scope, write, body }) => ai.missingHeirs(scope, write, body), { status: 201 });
+  post(kase + "/agents", "Ask an upgrade agent for a suggestion", closed({ agent: choice(upgradeAgentKeys.filter(key => key !== "missing_heir")),
     transcript: s.optional(closed({ heirToken: T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), language: choice(["kn", "en", "ta", "te", "mr"] as const), sttTranscript: text(1500) })) }),
     async ({ scope, write, body }) => ai.suggestUpgrade(scope, write, body.agent, body.transcript), { status: 201 });
 
@@ -95,6 +129,10 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
 
   route({ method: "POST", path: "/v1/public/watchlist", public: true, summary: "Watch a survey number without signing in", body: b.watch, response: any },
     async ({ request, body }) => { limit("watch:" + request.ip, 6); const { org: orgId, ...rest } = body; return upgrades.watch(orgId, rest); });
+  route({ method: "GET", path: "/v1/public/test-pay/:token", public: true, summary: "A test payment's amount and state", response: any },
+    async ({ params }) => upgrades.testPayment(params.token!));
+  route({ method: "POST", path: "/v1/public/test-pay/:token", public: true, summary: "Finish a test payment; no money moves", body: closed({ outcome: choice(["SUCCESS", "FAILURE"] as const) }), response: any },
+    async ({ params, body }) => upgrades.testPay(params.token!, (body as { outcome: "SUCCESS" | "FAILURE" }).outcome));
   route({ method: "GET", path: "/v1/public/verify/:hash", public: true, summary: "Check a sealed dossier; no personal data", response: any },
     async ({ params }) => upgrades.verify(params.hash));
 

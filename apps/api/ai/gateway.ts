@@ -6,7 +6,7 @@ import { redactForAi } from "../../../packages/domain/aiRedact.js";
 import { Core, orgPath } from "../core.js";
 import type { AgentRequest, AgentTransport } from "./fixtures.js";
 import { agentKeys, bannedOutput, inputs, outputs, type AgentKey, type AgentOutput } from "../../../packages/contracts/aiSchemas.js";
-import { inventedFigures, upgradeAgentKeys, upgradeOutputs, type UpgradeAgentKey } from "../../../packages/contracts/upgradeAgents.js";
+import { inventedFigures, offPlan, upgradeAgentKeys, upgradeOutputs, type UpgradeAgentKey } from "../../../packages/contracts/upgradeAgents.js";
 
 const endpoint = "https://agent-prod.studio.lyzr.ai/v3/inference/chat/";
 const maxResponseBytes = 32 * 1024;
@@ -40,6 +40,9 @@ export class LyzrAgentTransport implements AgentTransport {
  */
 export class AiGateway {
   constructor(readonly core: Core, private readonly transport: AgentTransport, private readonly agentIds: Partial<Record<AgentKey, string>> = {}) {}
+
+  /** True only when a real model answers; stand-ins never count as the agent having read anything. */
+  get live() { return this.transport.kind === "LYZR" && Boolean(this.agentIds["missing_heir" as AgentKey]); }
 
   private gate() {
     const { mode, ai } = this.core.config;
@@ -85,7 +88,7 @@ export class AiGateway {
     }
     let output: unknown = null;
     try { output = JSON.parse(raw); } catch { /* invalid JSON is recorded as an invalid answer */ }
-    const valid = output !== null && Value.Check(upgradeOutputs[agentKey], output) && !bannedOutput.test(raw) && !(agentKey === "price_narrator" && inventedFigures(raw, safe));
+    const valid = output !== null && Value.Check(upgradeOutputs[agentKey], output) && !bannedOutput.test(raw) && !(agentKey === "price_narrator" && inventedFigures(raw, safe)) && !(agentKey === "case_planner" && offPlan(output, safe));
     const outputSha = sha(raw);
     await this.core.store.transaction(async tx => {
       const id = this.core.ids();

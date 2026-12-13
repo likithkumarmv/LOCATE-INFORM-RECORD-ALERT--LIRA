@@ -103,7 +103,8 @@ test("M1 family intake, open questions, contact list, sibling list and death cla
     assert.equal(run.statusCode, 200, run.body);
     current = run.json().version;
     const rules = (await app.inject({ url: path + "/rules", headers: headers() })).json();
-    assert.deepEqual(rules.contactList.map((row: { token: string }) => row.token).sort(), ["H1", "H3", "H4"]);
+    // A death typed at intake is only a report, so that person is still contacted.
+    assert.deepEqual(rules.contactList.map((row: { token: string }) => row.token).sort(), ["H1", "H2", "H3", "H4"]);
     assert(rules.routing.includes("WILL_REVIEW"));
     assert(rules.openQuestions.includes("ACQUISITION_TYPE"));
     assert.doesNotMatch(JSON.stringify(rules), /share|fraction|exclud/i);

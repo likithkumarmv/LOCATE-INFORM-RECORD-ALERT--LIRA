@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { block, conflict, hidden, LiRAError } from "../../packages/contracts/errors.js";
 import type { CaseRecord, Person, Role } from "../../packages/contracts/model.js";
 import { unreached } from "../../packages/domain/invariants.js";
@@ -5,11 +6,18 @@ import { normalizeNumber } from "../../packages/domain/numberProvenance.js";
 import type { ContactKeys, TelephonyPort } from "../../packages/domain/ports.js";
 import { canonical } from "../../packages/domain/statements.js";
 import { diffDocument, type DocFields, type docTypes } from "../../packages/domain/v2/documents.js";
+import { syncFamily } from "./adapters/graph.js";
+import { saleEvidence, type Sale } from "../../packages/domain/v2/sales.js";
+import { capFigures, disputeNext, partitionCheck, type DisputeStep, type Part } from "../../packages/domain/v2/paperwork.js";
+import { digipin } from "../../packages/domain/v2/digipin.js";
+import { jurisdiction, type StateCode } from "../../packages/domain/v2/states.js";
 import { legalGates } from "../../packages/domain/v2/gates.js";
-import { assurance, checklist, exceptions, limits, priceWarnings, transferCost, treeMismatch, type Filing } from "../../packages/domain/v2/filing.js";
+import { assurance, checklist, daysSince, nextSteps, exceptions, limits, priceWarnings, transferCost, treeMismatch, type Filing } from "../../packages/domain/v2/filing.js";
 import { buyout, priceReadiness, reconcile, type HeirConsensus, type PriceInput, type SpatialInput } from "../../packages/domain/v2/land.js";
 import { neutralShare, operatorPay, tiers, upiLink, type Tier } from "../../packages/domain/v2/money.js";
 import { certificate, disclaimer, istNow, parcelKey as parcelHash, sealOf, sha256, type Parcel } from "../../packages/domain/v2/seal.js";
+import { sniff } from "../../packages/evidence/importer.js";
+import { clean } from "./field.js";
 import { guardText, ocrImage } from "./adapters/ocr.js";
 import { casePath, Core, orgPath, type Context, type Scope, type WriteInput } from "./core.js";
 import { digest } from "./integrity.js";
@@ -20,14 +28,24 @@ import type { TransLog } from "./translog.js";
 
 export interface Profile {
   landRegistryType: "BHOOMI_RTC" | "ESWATHU_GP" | "EAASTHI_URBAN"; ulpin?: string; fruitsFarmerId?: string; agricultural: boolean;
+  state?: StateCode; scheduledTribe?: boolean;
   forgerySuspected: boolean; notarisedRelinquishment: boolean; willShareOverOneThird: boolean; deceasedUnmutated: boolean;
 }
 export interface SpatialBody extends Omit<SpatialInput, "registry"> {
   soilClass: "DRY" | "WET" | "GARDEN"; irrigation: PriceInput["irrigation"]; roadAccess: PriceInput["roadAccess"]; ptclGrantFlag: boolean;
   col11EncumbranceInr: number; col12CultivatorMismatch: boolean; dishaankGpsPin?: { lat: number; lng: number; accuracyMeters: number }; parcel?: Parcel;
 }
-export interface PriceBody { guidancePerAcreInr: number; guidanceSource: string; localCompRatio: number | null; nComps: number }
+export interface PriceBody { guidancePerAcreInr: number; guidanceSource: string; sales: Sale[]; approvedBy?: string; capInr?: number }
+interface DisputeEntry { id: string; step: DisputeStep; date: string; note: string; nextDate?: string }
 export interface WatchBody extends Parcel { phone: string; preferredLanguage: "kn" | "en" | "ta" | "te" | "mr"; relationshipClaimed: string; consent: true }
+/** A hold ends only when someone releases it: a claim nobody looked at must not disappear by waiting. */
+const open = (hold: { releasedAt?: string }) => !hold.releasedAt;
+/** Anything that lifts a block is a central reviewer's act, never the desk's. */
+const onlyCentral = (ctx: Context, lifting: boolean) => { if (lifting && ctx.member.role !== "CENTRAL_REVIEWER") throw block("ONLY_CENTRAL_CAN_UNBLOCK"); };
+const liftable = ["civilSuit", "unregisteredWill", "inamUnregranted", "gomala", "bagairHukum", "boundaryDispute"] as const;
+const permissions = ["ptclPermission", "minorCourtOrder"] as const;
+const hoursAfter = (now: string, hours: number) => new Date(Date.parse(now) + hours * 3_600_000).toISOString();
+
 export const packTypes = ["VAO_POUTHI", "BANK_COLLATERAL", "DLSA_APPEAL", "POSTAL", "ADVOCATE_EXCEPTION"] as const;
 export type PackType = typeof packTypes[number];
 
@@ -71,31 +89,66 @@ export class Upgrades {
       const gates = legalGates({ ...family?.answers, ...profile, hasMinorHeir: state.people.some(person => person.minor),
         anyHeirNotReached: notReached, anyHeirProtected: state.people.some(person => person.protected) });
       const disputed = state.people.some(person => person.contactStatus === "HEARD_DISPUTED" || person.contactStatus === "OBJECTION_PENDING")
-        || state.freezes.some(freeze => !freeze.liftedAt) || holds.some(hold => !hold.releasedAt);
+        || state.freezes.some(freeze => !freeze.liftedAt) || holds.some(open);
       const heirsStatus: HeirConsensus = disputed ? "DISPUTED" : !state.rules || notReached ? "UNREACHED" : profile.deceasedUnmutated ? "DECEASED_UNMUTATED" : "ALL_CONFIRMED";
       const reconciliation = spatial ? reconcile({ ...spatial, registry: profile.landRegistryType }) : null;
       const [filingRow, visits] = await Promise.all([reader.get<Filing>(this.at(scope.org, scope.id, "v2/filing")),
         reader.list<{ id: string; personId: string; confirmedBy?: string }>(this.at(scope.org, scope.id, "visitChecks"), { limit: 100 })]);
       const filing: Filing = filingRow ?? {};
-      const faults = exceptions(filing, spatial ?? {});
+      // What the record itself says counts, whatever the land form was left saying.
+      const granted = (documents as unknown as { discrepancyFlags?: { code: string }[] }[]).some(doc => doc.discrepancyFlags?.some(flag => flag.code === "GRANT_LAND"));
+      const faults = exceptions(filing, { ...spatial, ptclGrantFlag: Boolean(spatial?.ptclGrantFlag) || granted, forged: profile.forgerySuspected, minor: state.people.some(person => person.minor), village: profile.landRegistryType === "ESWATHU_GP",
+        district: row.material.input.parcel?.district ?? spatial?.parcel?.district, karnataka: !profile.state || profile.state === "KA", ...(reconciliation ? { legalGuntas: reconciliation.legalGrossAcres * 40 } : {}) });
       const visited = new Set(visits.filter(visit => visit.confirmedBy).map(visit => visit.personId));
       const heirs = state.people.filter(person => !person.protected).map(person => ({ token: person.displayToken, assurance: assurance(person.contactStatus, visited.has(person.id)) }));
       // A recorded title defect blocks every figure, whatever the heirs have said.
       const spoiled = faults.some(fault => fault.blocks);
-      const result = spatial && price ? priceReadiness({ ...spatial, landClass: spatial.soilClass, ...price, heirsStatus, ptclFlag: spatial.ptclGrantFlag,
+      // No figure until a second person has read the same guidance value.
+      const evidence = price ? saleEvidence(price.sales ?? [], price.guidancePerAcreInr, now) : null;
+      const result = spatial && price?.approvedBy ? priceReadiness({ ...spatial, landClass: spatial.soilClass, ...price, localCompRatio: evidence!.ratio, nComps: evidence!.count, heirsStatus, ptclFlag: spatial.ptclGrantFlag || granted,
         existingEncumbranceInr: spatial.col11EncumbranceInr, eswathuForm11B: spatial.eswathuForm === "FORM_11B", titleDefect: spoiled }) : null;
+      // Bank routes, stamp duty and survey-office names written for Karnataka must not be shown for another state.
+      const karnataka = !profile.state || profile.state === "KA";
+      const lowered = result ? capFigures(result, price?.capInr, spatial!.col11EncumbranceInr) : null;
+      if (reconciliation && !karnataka && reconciliation.recommendedSurveyRoute !== "NONE") Object.assign(reconciliation, { recommendedSurveyRoute: "SURVEY_OFFICE_CHECK" });
+      const figures = lowered && !karnataka && !lowered.hardBlock ? { ...lowered, lenderVerdict: "Ask the bank what it needs under this state's rules.",
+        creditRailRecommendations: ["Ask about collateral-free KCC up to Rs 2 lakh first.", "For a larger loan the bank's advocate and appraiser must check this state's records."] } : lowered;
+      const [partitionRow, disputeLog, statements] = await Promise.all([reader.get<{ parts: Part[] }>(this.at(scope.org, scope.id, "v2/partition")),
+        reader.list<DisputeEntry>(this.at(scope.org, scope.id, "disputeLog"), { limit: 60 }), Promise.resolve(state.statements)]);
+      const living = state.people.map(person => ({ token: person.displayToken, alive: person.alive.state === "ALIVE", minor: person.minor }));
+      const land = reconciliation ? Math.max(0, reconciliation.legalGrossAcres - reconciliation.kharabBAcres) * 40 : 0;
+      const entries = [...disputeLog].sort((a, b) => a.date.localeCompare(b.date));
+      const objected = statements.filter(row => row.answers.some(answer => ["MISSING_PERSON", "WRONG", "DISPUTE"].includes(answer.value))).map(row => row.createdAt.slice(0, 10));
+      const openedAt = [...objected, ...entries.map(row => row.date)].sort()[0];
+      const dispute = openedAt || disputed ? { log: entries, openedAt: openedAt ?? null, days: daysSince(openedAt, now),
+        next: disputeNext(entries.at(-1)?.step, { boundary: Boolean(filing.boundaryDispute), mediation: gates.mediationEligible }) } : null;
       const loan = row.material.input.loanAmountPaise;
       const confirmed = state.people.filter(person => person.contactStatus === "HEARD_CONFIRMED").length;
-      return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, heirsStatus, result,
-        buyout: result ? buyout(result, confirmed) : null, gates, documents, holds, postMutation: mutation, superflow: superflow ?? null, disclaimer,
+      return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: figures, complete: state.result.state === "COMPLETE",
+        buyout: figures && karnataka ? buyout(figures, confirmed) : null, gates, dispute, partition: partitionRow ? { parts: partitionRow.parts, check: partitionCheck(partitionRow.parts, land, living) } : null, landGuntas: +land.toFixed(2),
+        next: nextSteps({ frozen: state.freezes.some(freeze => !freeze.liftedAt), disputed, blocked: spoiled, reasons: state.result.reasons,
+          papersMissing: checklist(filing).papers.filter(item => !item.done && !["registrable", "ptclPermission", "minorCourtOrder", "akarbandTippan"].includes(item.code)).length,
+          priceWaiting: Boolean(price && !price.approvedBy), ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
+        jurisdiction: jurisdiction({ ...(profile.state ? { state: profile.state } : {}), ...(family?.answers.religion ? { religion: family.answers.religion } : {}), scheduledTribe: Boolean(profile.scheduledTribe), agricultural: profile.agricultural }),
+        digipin: spatial?.dishaankGpsPin ? digipin(spatial.dishaankGpsPin.lat, spatial.dishaankGpsPin.lng) : null,
+        elapsed: { form21: daysSince(filing.form21Date, now), order: daysSince(filing.orderDate, now) }, documents, holds, postMutation: mutation, superflow: superflow ?? null, disclaimer,
         filing, checklist: checklist(filing), exceptions: faults, heirs, limits, treeMismatch: treeMismatch(filing, state.people.length),
         priceWarnings: priceWarnings({ agricultural: profile.agricultural, ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
-        transferCost: result && !result.hardBlock && result.realizableMidInr ? transferCost(result.realizableMidInr) : null };
+        transferCost: karnataka && figures && !figures.hardBlock && figures.realizableMidInr ? transferCost(figures.realizableMidInr) : null };
     }, staff);
   }
 
   async profile(scope: Scope, request: WriteInput, input: Profile) {
-    return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
+    return this.write(scope, request, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
+      const before = await ctx.tx.get<Profile>(this.at(ctx.org, scope.id, "v2/profile"));
+      onlyCentral(ctx, Boolean(before?.forgerySuspected) && !input.forgerySuspected);
+      // The national parcel number, where known, allows one case per parcel however the village is spelt.
+      if (input.ulpin) {
+        const path = orgPath(ctx.org) + "/ulpins/" + digest([input.ulpin.replace(/\W/g, "").toUpperCase()]).slice(0, 32);
+        const taken = await ctx.tx.get<{ caseId: string }>(path);
+        if (taken && taken.caseId !== scope.id) throw conflict("PARCEL_ALREADY_HAS_CASE");
+        ctx.tx.put(path, { caseId: scope.id });
+      }
       ctx.tx.put(this.at(ctx.org, scope.id, "v2/profile"), { id: "profile", ...input });
       return { id: "profile", status: "LAND_PROFILE_SAVED" };
     });
@@ -104,18 +157,39 @@ export class Upgrades {
   /** Saving the parcel also checks the watchlist: a match holds the file and tells the subscriber that a file was opened, nothing more. */
   async spatial(scope: Scope, request: WriteInput, input: SpatialBody) {
     let sends: (() => Promise<unknown>)[] = [];
-    const receipt = await this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
+    const receipt = await this.write(scope, request, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
       sends = [];
-      const hash = input.parcel ? parcelHash(input.parcel) : undefined;
-      const watchers = hash ? await ctx.tx.list<{ id: string; cipher: string }>(orgPath(ctx.org) + "/watchlist", { filters: [["parcelLookupHash", "==", hash]], limit: 20 }) : [];
+      const before = await ctx.tx.get<SpatialBody & { id: string }>(this.at(ctx.org, scope.id, "v2/spatial"));
+      onlyCentral(ctx, Boolean(before?.ptclGrantFlag) && !input.ptclGrantFlag);
+      const price = await ctx.tx.get<PriceBody & { id: string }>(this.at(ctx.org, scope.id, "v2/price"));
+      // Leaving the parcel out of this form must not skip the watchlist: the file already knows it.
+      const parcel = input.parcel ?? ctx.record!.material.input.parcel;
+      const hash = parcel ? parcelHash(parcel) : undefined;
+      const indexPath = hash ? orgPath(ctx.org) + "/parcels/" + hash : undefined;
+      const sharing = indexPath ? (await ctx.tx.get<{ caseIds: string[] }>(indexPath))?.caseIds ?? [] : [];
+      for (const other of sharing.filter(id => id !== scope.id)) {
+        const row = await ctx.tx.get<CaseRecord>(casePath(ctx.org, other));
+        if (row && row.material.input.goal === ctx.record!.material.input.goal && !["CLOSED", "WITHDRAWN"].includes(row.stage)) throw conflict("PARCEL_HAS_OPEN_CASE");
+      }
+      const watchers = hash ? await ctx.tx.list<{ id: string; cipher: string; lastHeartbeatAt?: string; strikes?: number }>(orgPath(ctx.org) + "/watchlist", { filters: [["parcelLookupHash", "==", hash]], limit: 20 }) : [];
+      // A subscription lapses after six months unless it is renewed.
+      const current = watchers.filter(watcher => (watcher.strikes ?? 0) < 2).filter(watcher => !watcher.lastHeartbeatAt || hoursAfter(watcher.lastHeartbeatAt, 24 * 182) > ctx.now);
       const fresh: typeof watchers = [];
-      for (const watcher of watchers) if (!await ctx.tx.get(this.at(ctx.org, scope.id, "holds/watch-" + watcher.id))) fresh.push(watcher);
+      for (const watcher of current) if (!await ctx.tx.get(this.at(ctx.org, scope.id, "holds/watch-" + watcher.id))) fresh.push(watcher);
       for (const watcher of fresh) {
         const to = await this.keys.open(watcher.cipher);
-        ctx.tx.create(this.at(ctx.org, scope.id, "holds/watch-" + watcher.id), { id: "watch-" + watcher.id, code: "WATCHLIST_HEIR_DETECTED", at: ctx.now });
+        ctx.tx.create(this.at(ctx.org, scope.id, "holds/watch-" + watcher.id), { id: "watch-" + watcher.id, code: "WATCHLIST_HEIR_DETECTED", at: ctx.now, expiresAt: hoursAfter(ctx.now, 72) });
         sends.push(() => this.telephony.sendSms({ templateId: "WATCHLIST_KN", vars: {}, to, attemptToken: "watch-" + watcher.id }));
       }
+      if (indexPath && !sharing.includes(scope.id)) ctx.tx.put(indexPath, { id: hash, caseIds: [...sharing, scope.id].slice(-50) });
       ctx.tx.put(this.at(ctx.org, scope.id, "v2/spatial"), { id: "spatial", ...input });
+      // The second person approved a rate for this land. Change the land and it must be approved again.
+      if (price?.approvedBy && canonical({ ...before }) !== canonical({ id: "spatial", ...input })) {
+        const again = { ...price };
+        delete again.approvedBy;
+        delete again.capInr;
+        ctx.tx.put(this.at(ctx.org, scope.id, "v2/price"), again);
+      }
       return { id: "spatial", status: "SPATIAL_RECORD_SAVED" };
     });
     for (const send of sends) await send();
@@ -124,13 +198,15 @@ export class Upgrades {
 
   /** The papers and office steps staff have seen. A family tree that disagrees with the declared list holds the file. */
   async filing(scope: Scope, request: WriteInput, input: Filing) {
-    return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
+    return this.write(scope, request, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
       const people = await ctx.tx.list<Person>(this.at(ctx.org, scope.id, "persons"), { limit: 41 });
+      const before: Filing = await ctx.tx.get<Filing>(this.at(ctx.org, scope.id, "v2/filing")) ?? {};
+      onlyCentral(ctx, liftable.some(code => before[code] && !input[code]) || permissions.some(code => input[code] && !before[code]));
       const path = this.at(ctx.org, scope.id, "holds/family-tree");
       const hold = await ctx.tx.get<{ releasedAt?: string }>(path);
       ctx.tx.put(this.at(ctx.org, scope.id, "v2/filing"), { id: "filing", ...input });
       if (treeMismatch(input, people.length)) ctx.tx.put(path, { id: "family-tree", code: "FAMILY_TREE_MISMATCH", at: ctx.now });
-      else if (hold && !hold.releasedAt) ctx.tx.put(path, { ...hold, releasedAt: ctx.now });
+      else if (hold && !hold.releasedAt && ctx.member.role === "CENTRAL_REVIEWER") ctx.tx.put(path, { ...hold, releasedAt: ctx.now });
       return { id: "filing", status: "FILING_SAVED" };
     });
   }
@@ -138,13 +214,77 @@ export class Upgrades {
   async price(scope: Scope, request: WriteInput, input: PriceBody) {
     return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
       if (!await ctx.tx.get(this.at(ctx.org, scope.id, "v2/spatial"))) throw block("SPATIAL_RECORD_REQUIRED");
-      ctx.tx.put(this.at(ctx.org, scope.id, "v2/price"), { id: "price", ...input });
+      ctx.tx.put(this.at(ctx.org, scope.id, "v2/price"), { id: "price", ...input, enteredBy: ctx.member.uid });
       return { id: "price", status: "PRICE_INPUTS_SAVED" };
+    });
+  }
+
+  /** The second person types the value they read themselves. Under 10% apart passes, 10 to 20% needs a central reviewer, more is refused. */
+  async approvePrice(scope: Scope, request: WriteInput, input: { guidancePerAcreInr: number }) {
+    return this.write(scope, request, ["REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
+      const path = this.at(ctx.org, scope.id, "v2/price");
+      const price = await ctx.tx.get<PriceBody & { enteredBy?: string }>(path);
+      if (!price) throw block("PRICE_INPUTS_REQUIRED");
+      if (price.enteredBy === ctx.member.uid) throw block("SECOND_PERSON_REQUIRED");
+      const gap = Math.abs(input.guidancePerAcreInr - price.guidancePerAcreInr) / price.guidancePerAcreInr;
+      if (gap > 0.2) throw block("GUIDANCE_VALUES_DIFFER");
+      if (gap >= 0.1 && ctx.member.role !== "CENTRAL_REVIEWER") throw block("CENTRAL_REVIEW_REQUIRED");
+      // The lower of the two readings is used.
+      ctx.tx.put(path, { ...price, guidancePerAcreInr: Math.min(price.guidancePerAcreInr, input.guidancePerAcreInr), approvedBy: ctx.member.uid });
+      return { id: "price", status: "PRICE_APPROVED" };
+    });
+  }
+
+  async keepHold(scope: Scope, request: WriteInput, holdId: string) {
+    return this.write(scope, request, ["CENTRAL_REVIEWER", "SAFETY_LEAD"], async ctx => {
+      const path = this.at(ctx.org, scope.id, "holds/" + holdId);
+      const hold = await ctx.tx.get<{ releasedAt?: string; expiresAt?: string }>(path);
+      if (!hold?.expiresAt || !open(hold)) throw hidden();
+      const kept = { ...hold };
+      delete kept.expiresAt;
+      ctx.tx.put(path, { ...kept, verifiedBy: ctx.member.uid });
+      return { id: holdId, status: "HOLD_KEPT" };
+    });
+  }
+
+  /** A proposal for who would take which part. It must fit the land; it decides nothing. */
+  async partition(scope: Scope, request: WriteInput, input: { parts: Part[] }) {
+    const view = await this.view(scope);
+    return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
+      const people = await ctx.tx.list<Person>(this.at(ctx.org, scope.id, "persons"), { limit: 41 });
+      const known = new Set(people.map(person => person.displayToken));
+      if (input.parts.some(part => !known.has(part.token)) || new Set(input.parts.map(part => part.token)).size !== input.parts.length) throw block("FAMILY_GRAPH_INVALID");
+      if (!view.landGuntas) throw block("SPATIAL_RECORD_REQUIRED");
+      if (partitionCheck(input.parts, view.landGuntas, []).over) throw block("PARTITION_OVER_AREA");
+      ctx.tx.put(this.at(ctx.org, scope.id, "v2/partition"), { id: "partition", parts: input.parts.map(part => ({ ...part, where: clean(part.where) })), at: ctx.now });
+      return { id: "partition", status: "PARTITION_SAVED" };
+    });
+  }
+
+  async disputeEntry(scope: Scope, request: WriteInput, input: Omit<DisputeEntry, "id">) {
+    return this.write(scope, request, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
+      if (input.date > ctx.now.slice(0, 10)) throw block("DATE_IN_FUTURE");
+      const id = this.core.ids();
+      ctx.tx.create(this.at(ctx.org, scope.id, "disputeLog/" + id), { id, ...input, note: clean(input.note) });
+      return { id, status: "DISPUTE_STEP_SAVED" };
+    });
+  }
+
+  /** A reviewer may take the appraiser's lower figure. It can never raise anything. */
+  async appraisal(scope: Scope, request: WriteInput, input: { replyId: string }) {
+    return this.write(scope, request, ["REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
+      const reply = await ctx.tx.get<{ role: string; highestInr?: number }>(this.at(ctx.org, scope.id, "guestReplies/" + input.replyId));
+      const path = this.at(ctx.org, scope.id, "v2/price");
+      const price = await ctx.tx.get<PriceBody>(path);
+      if (reply?.role !== "APPRAISER" || !reply.highestInr || !price) throw hidden();
+      ctx.tx.put(path, { ...price, capInr: Math.min(reply.highestInr, price.capInr ?? reply.highestInr) });
+      return { id: "price", status: "APPRAISER_FIGURE_TAKEN" };
     });
   }
 
   async ocr(scope: Scope, image: { base64: string; mime: string }) {
     await this.core.read(scope, async () => undefined, ["OPERATOR", "REVIEWER"]);
+    sniff(Buffer.from(image.base64, "base64"), image.mime);
     return { ...await ocrImage(this.core.config.ocr, image), sha256: sha256(Buffer.from(image.base64, "base64")) };
   }
 
@@ -153,9 +293,14 @@ export class Upgrades {
     return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
       const people = await ctx.tx.list<Person>(this.at(ctx.org, scope.id, "persons"), { limit: 41 });
       const id = this.core.ids();
+      const found = diffDocument(input.fields, people.length);
+      // A record naming more heirs, or showing a court stay, holds the file until a central reviewer releases it.
+      for (const [code, hold] of [["MEMBER_NOT_DECLARED", "RECORD_NAMES_MORE_HEIRS"], ["COURT_STAY", "COURT_STAY_ON_RECORD"]] as const) {
+        if (found.some(flag => flag.code === code)) ctx.tx.create(this.at(ctx.org, scope.id, "holds/doc-" + id + "-" + code), { id: "doc-" + id + "-" + code, code: hold, at: ctx.now });
+      }
       ctx.tx.create(this.at(ctx.org, scope.id, "documents/" + id), { id, docType: input.docType, sha256Hash: input.sha256, aadhaarMaskingVerified: true,
         ocrProvider: input.ocrProvider, structuredFields: input.fields, ...(input.note ? { note: guardText(input.note) } : {}),
-        discrepancyFlags: diffDocument(input.fields, people.length), uploadedByUid: ctx.member.uid, uploadedAtIST: istNow(ctx.now) });
+        discrepancyFlags: found, uploadedByUid: ctx.member.uid, uploadedAtIST: istNow(ctx.now) });
       return { id, status: "DOCUMENT_RECORDED" };
     });
   }
@@ -166,7 +311,10 @@ export class Upgrades {
       const hold = await ctx.tx.get<{ releasedAt?: string }>(path);
       if (!hold) throw hidden();
       if (hold.releasedAt) throw conflict("HOLD_ALREADY_RELEASED");
+      const watcherPath = orgPath(ctx.org) + "/watchlist/" + holdId.slice(6);
+      const watcher = holdId.startsWith("watch-") && (hold as { expiresAt?: string }).expiresAt ? await ctx.tx.get<{ strikes?: number }>(watcherPath) : undefined;
       ctx.tx.put(path, { ...hold, releasedAt: ctx.now, releasedBy: ctx.member.uid });
+      if (watcher) ctx.tx.put(watcherPath, { ...watcher, strikes: (watcher.strikes ?? 0) + 1 });
       return { id: holdId, status: "HOLD_RELEASED" };
     });
   }
@@ -177,6 +325,14 @@ export class Upgrades {
       items: await reader.list<{ id: string; personId: string; at: string }>(this.at(scope.org, scope.id, "safetyAlerts"), { limit: 50 }) }), ["SAFETY_LEAD", "CENTRAL_REVIEWER"]);
   }
 
+  async graph(scope: Scope) {
+    const state = await this.core.read(scope, async (_row, reader) => this.files.state(reader, scope.org, scope.id), ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"]);
+    if (!this.core.config.neo4j) throw block("GRAPH_NOT_CONFIGURED");
+    const token = new Map(state.people.map(person => [person.id, person.displayToken]));
+    return syncFamily(this.core.config.neo4j, "CASE_" + digest([scope.org, scope.id]).slice(0, 8), state.people.map(person => ({ token: person.displayToken, kin: person.relationToDeceased.kin,
+      alive: person.alive.state, ...(person.branchOf ? { parent: token.get(person.branchOf)! } : {}) })));
+  }
+
   // ---------- Sealed dossiers ----------
   async dossier(scope: Scope, request: WriteInput, type: PackType) {
     const view = await this.view(scope);
@@ -184,9 +340,9 @@ export class Upgrades {
       attempts: await reader.list<{ id: string; personId: string; channel: string; outcome: string; scheduledAt: string }>(this.at(scope.org, scope.id, "attempts"), { limit: 200 }) }), staff);
     const { state } = extra;
     const token = new Map(state.people.map(person => [person.id, person.displayToken]));
-    const shielded = new Set(state.people.filter(person => person.protected).map(person => person.id));
+    const shielded = new Set(state.people.filter(person => person.protected && !person.duressAt).map(person => person.id));
     const sure = new Map(view.heirs.map(heir => [heir.token, heir.assurance]));
-    const heirs = state.people.map(person => ({ token: person.displayToken, status: person.protected ? "PROTECTED" : person.contactStatus, assurance: sure.get(person.displayToken) ?? "" }));
+    const heirs = state.people.map(person => ({ token: person.displayToken, status: person.duressAt ? "PENDING_PRIVATE_CONFIRMATION" : person.protected ? "PROTECTED" : person.contactStatus, assurance: sure.get(person.displayToken) ?? "" }));
     const count = (status: string) => state.people.filter(person => person.contactStatus === status).length;
     const disputed = count("HEARD_DISPUTED") + count("OBJECTION_PENDING");
     const payload = {
@@ -195,7 +351,7 @@ export class Upgrades {
       reasons: [...new Set(state.result.reasons.map(reason => reason.split(":").map(part => token.get(part) ?? part).join(":")))], heirs,
       outreach: extra.attempts.filter(row => !shielded.has(row.personId)).map(row => ({ token: token.get(row.personId) ?? "", channel: row.channel, outcome: row.outcome, at: row.scheduledAt })).slice(0, 80),
       ...(type === "VAO_POUTHI" ? { documents: view.documents, land: view.reconciliation } : {}),
-      ...(type === "BANK_COLLATERAL" ? { documents: view.documents, land: view.reconciliation, price: view.result, guidanceSource: view.price?.guidanceSource ?? null } : {}),
+      ...(type === "BANK_COLLATERAL" ? { documents: view.documents, land: view.reconciliation, price: view.complete || view.result?.hardBlock ? view.result : null, guidanceSource: view.price?.guidanceSource ?? null, sales: view.price?.sales ?? [], evidence: view.evidence } : {}),
       ...(type === "DLSA_APPEAL" ? { mediation: { eligible: view.gates.mediationEligible, reasons: view.gates.mediationBlockReasons }, postMutation: view.postMutation,
         appealNote: "Section 136(2) appeal to the Assistant Commissioner: the upgrade specification gives a 60-day window. LiRA does not count days; confirm the last date with DLSA." } : {}),
       ...(type === "ADVOCATE_EXCEPTION" ? { documents: view.documents, land: view.reconciliation, checklist: view.checklist, exceptions: view.exceptions } : {}),
@@ -215,6 +371,7 @@ export class Upgrades {
         hasCoercionShieldActive: shielded.size > 0, valuationHardBlocked: Boolean(type === "BANK_COLLATERAL" && view.result?.hardBlock), sealedAtIST,
         bsaPartACustodianRole: ctx.member.role, bsaPartBSystemNode: "lira-" + this.core.config.mode, disclaimer,
       });
+      ctx.tx.put("verificationCases/" + hash, { org: ctx.org, caseId: scope.id });
       ctx.tx.put(chainPath, { id: "chain", hash, at: ctx.now });
       this.core.audit(ctx, "DOSSIER_SEALED", hash.slice(0, 32));
       return { id: hash.slice(0, 32), status: "DOSSIER_SEALED", version: ctx.record!.version,
@@ -225,7 +382,25 @@ export class Upgrades {
   async verify(hash: string) {
     const record = await this.core.store.get<Record<string, unknown>>("publicVerifications/" + hash);
     if (!record) throw hidden();
-    return record;
+    return { ...record, liveStatus: await this.liveStatus(hash, Number(record.heirCountTotal)) };
+  }
+
+  /** The seal proves what was true then; this says what is true now. */
+  private async liveStatus(hash: string, sealedHeirs: number) {
+    const link = await this.core.store.get<{ org: string; caseId: string }>("verificationCases/" + hash);
+    if (!link) return null;
+    return this.core.store.transaction(async tx => {
+      const state = await this.files.state(tx, link.org, link.caseId);
+      const chain = await tx.get<{ at: string }>(this.at(link.org, link.caseId, "v2/chain"));
+      if (state.freezes.some(freeze => !freeze.liftedAt)) return "FROZEN";
+      if (state.people.some(person => person.contactStatus === "HEARD_DISPUTED" || person.contactStatus === "OBJECTION_PENDING")) return "SUPERSEDED_BY_OBJECTION";
+      // Silence is never shown as "nothing wrong": only a file that is complete today can be relied on.
+      if (!state.rules || state.people.length !== sealedHeirs) return "CHANGED_SINCE_SEALED";
+      const listed = new Set(state.rules.contactList.map(row => row.personId));
+      if (state.people.some(person => listed.has(person.id) && person.contactStatus !== "HEARD_CONFIRMED")) return "NOT_EVERYONE_HEARD";
+      if (state.result.state !== "COMPLETE") return "OPEN_POINTS";
+      return chain && hoursAfter(chain.at, 24 * 30) < this.core.clock() ? "OLDER_THAN_30_DAYS" : "NO_OBJECTION_SINCE";
+    });
   }
 
   // ---------- Pre-emptive watchlist (no sign-in) ----------
@@ -234,15 +409,26 @@ export class Upgrades {
     if (!number) throw block("INVALID_NUMBER");
     const { preferredLanguage, relationshipClaimed, district, taluk, hobli, village, surveyNumber, hissaNumber } = input;
     const parcel = { district, taluk, hobli, village, surveyNumber, hissaNumber };
+    await this.core.served(org);
     const lookup = await this.keys.lookup(number);
     const hash = parcelHash(parcel);
     const id = digest([hash, lookup]).slice(0, 32);
     const cipher = await this.keys.seal(number);
-    await this.core.store.transaction(async tx => {
+    const told = await this.core.store.transaction(async tx => {
       const now = this.core.clock();
-      tx.put(orgPath(org) + "/watchlist/" + id, { id, parcelLookupHash: hash, ...parcel, cipher, phoneLast2: number.slice(-2), preferredLanguage, relationshipClaimed,
+      const path = orgPath(org) + "/watchlist/" + id;
+      // Subscribing again must not wipe the record of earlier false alarms.
+      const strikes = (await tx.get<{ strikes?: number }>(path))?.strikes ?? 0;
+      // The file may already be open: a late subscriber holds it just the same.
+      const caseIds = strikes < 2 ? (await tx.get<{ caseIds: string[] }>(orgPath(org) + "/parcels/" + hash))?.caseIds ?? [] : [];
+      const fresh: string[] = [];
+      for (const caseId of caseIds) if (!await tx.get(this.at(org, caseId, "holds/watch-" + id))) fresh.push(caseId);
+      tx.put(path, { id, parcelLookupHash: hash, ...parcel, cipher, phoneLast2: number.slice(-2), preferredLanguage, relationshipClaimed, strikes,
         dpdpConsentLoggedAt: now, lastHeartbeatAt: now, active: true });
+      for (const caseId of fresh) tx.create(this.at(org, caseId, "holds/watch-" + id), { id: "watch-" + id, code: "WATCHLIST_HEIR_DETECTED", at: now, expiresAt: hoursAfter(now, 72) });
+      return fresh.length;
     });
+    if (told) await this.telephony.sendSms({ templateId: "WATCHLIST_KN", vars: {}, to: number, attemptToken: "watch-" + id });
     // The same answer for a new and a repeat subscription, so it tells nothing about who else watches.
     return { ok: true };
   }
@@ -283,14 +469,16 @@ export class Upgrades {
   }
 
   async upiIntent(scope: Scope, request: WriteInput, input: { tier: Tier; stage: "RETAINER" | "DELIVERY_BALANCE" }) {
-    const vpa = this.core.config.upi?.vpa ?? (this.core.config.mode === "EMULATOR" ? "practice@upi" : "");
-    if (!vpa) throw block("UPI_NOT_CONFIGURED");
+    // With no real UPI ID configured the QR opens LiRA's own test page, never a upi:// link a phone could actually pay.
+    const vpa = this.core.config.upi?.vpa;
     return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
       const amount: number = input.stage === "RETAINER" ? tiers[input.tier].retainer : tiers[input.tier].balance;
       if (!amount) throw block("NOTHING_TO_PAY_AT_THIS_STAGE");
       const id = this.core.ids();
+      const token = vpa ? "" : randomBytes(16).toString("hex");
+      if (token) ctx.tx.put("testPayments/" + token, { org: ctx.org, caseId: scope.id, txId: id });
       ctx.tx.create(orgPath(ctx.org) + "/paymentLedger/" + id, { id, caseId: scope.id, pricingTier: input.tier, stage: input.stage, amountInr: amount, status: "PENDING",
-        upiDeepLink: upiLink(vpa, this.core.config.upi?.payee ?? "LiRA Land Desk", id.slice(0, 20), amount), neutralFundAllocationInr: neutralShare(amount) });
+        ...(vpa ? { upiDeepLink: upiLink(vpa, this.core.config.upi!.payee, id.slice(0, 20), amount) } : { testPayUrl: (this.core.config.testPayBase ?? "") + "/pay/" + token }), neutralFundAllocationInr: neutralShare(amount) });
       return { id, status: "UPI_INTENT_CREATED" };
     });
   }
@@ -314,11 +502,36 @@ export class Upgrades {
     });
   }
 
+  /** What the scanned test page shows: an amount and a state, nothing about the case. */
+  async testPayment(token: string) {
+    const link = await this.core.store.get<{ org: string; txId: string }>("testPayments/" + token);
+    const row = link && await this.core.store.get<{ amountInr: number; status: string }>(orgPath(link.org) + "/paymentLedger/" + link.txId);
+    if (!row) throw hidden();
+    return { amountInr: row.amountInr, status: row.status };
+  }
+
+  /** The person who scanned chooses the outcome. No money moves, so it never counts as VERIFIED and adds nothing to the fund. */
+  async testPay(token: string, outcome: "SUCCESS" | "FAILURE") {
+    const link = await this.core.store.get<{ org: string; caseId: string; txId: string }>("testPayments/" + token);
+    if (!link) throw hidden();
+    await this.core.store.transaction(async tx => {
+      const path = orgPath(link.org) + "/paymentLedger/" + link.txId;
+      const row = await tx.get<{ status: string }>(path);
+      const record = await tx.get<CaseRecord>(casePath(link.org, link.caseId));
+      if (!row || !record) throw hidden();
+      if (row.status !== "PENDING") return;
+      const now = this.core.clock();
+      tx.put(path, { ...row, status: outcome === "SUCCESS" ? "TEST_PAID" : "TEST_FAILED", testReference: "TEST-" + token.slice(0, 12).toUpperCase(), verifiedAtIST: istNow(now) });
+      tx.put(casePath(link.org, link.caseId), { ...record, version: record.version + 1, updatedAt: now });
+    });
+    return this.testPayment(token);
+  }
+
   /** Outreach never waits for money unless the host switches the retainer rule on; safety staff can always override. */
   async assertOutreachAllowed(scope: Scope) {
     if (!this.core.config.requireRetainer) return;
     const { payments } = await this.money(scope);
-    if (!payments.some(row => row.status === "VERIFIED" && row.stage === "RETAINER") && !await this.core.store.get(this.at(scope.org, scope.id, "v2/neutralOverride"))) throw block("RETAINER_REQUIRED");
+    if (!payments.some(row => (row.status === "VERIFIED" || (row.status === "TEST_PAID" && this.core.config.mode === "EMULATOR")) && row.stage === "RETAINER") && !await this.core.store.get(this.at(scope.org, scope.id, "v2/neutralOverride"))) throw block("RETAINER_REQUIRED");
   }
 
   async neutralOverride(scope: Scope, request: WriteInput) {

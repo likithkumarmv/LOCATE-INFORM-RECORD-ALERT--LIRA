@@ -48,6 +48,10 @@ function HeirCard({ kase, person }: { kase: Case; person: Person }) {
           <Select value={tier} onChange={setTier} options={["TIER_B_IN_PERSON", "TIER_B_REFEREE", "TIER_A_HANDSET", "TIER_A_SHARED_PHONE"]} />
           <Button kind="quiet" disabled={kase.busy} onClick={() => void send("identity", { tier })}>{t(is("OPERATOR") ? "proposeIdentity" : "confirmIdentity")}</Button></div>}
         {decides && !person.dnc && <Button kind="danger" disabled={kase.busy} onClick={() => { if (confirm(t("optOutConfirm"))) void send("opt-out"); }}>{t("optOut")}</Button>}
+        {decides && person.alive !== "DEATH_VERIFIED" && <details><summary>{t("recordDeath")}</summary><p className="muted">{t("deathRule")}</p>
+          <Form busy={kase.busy} submit="save" onSubmit={values => send("death-claim", Object.fromEntries(["certificateVerified", "triedOwnNumber", "triedSpouse", "triedChildren"].map(name => [name, values[name] === "on"])))}>
+            {["certificateVerified", "triedOwnNumber", "triedSpouse", "triedChildren"].map(name => <Check key={name} name={name} label={name} />)}
+          </Form></details>}
         {is("CENTRAL_REVIEWER", "SAFETY_LEAD") && !person.protected && <Button kind="danger" disabled={kase.busy} onClick={() => void send("protect")}>{t("protect")}</Button>}
         {is("CENTRAL_REVIEWER", "SAFETY_LEAD") && <div className="row">
           <Select value={kind} onChange={setKind} options={["ACCESS", "CORRECTION", "ERASURE"]} />
@@ -82,7 +86,7 @@ function geohash(lat: number, lon: number, length = 7) {
 
 function Visit({ kase, attempt }: { kase: Case; attempt: string }) {
   const { t } = useText();
-  const [geo, setGeo] = useState("tdr1y0k");
+  const [geo, setGeo] = useState("");
   return <form className="form" onSubmit={async event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -93,7 +97,7 @@ function Visit({ kase, attempt }: { kase: Case; attempt: string }) {
     <Field label="photo" wide><input type="file" name="photo" accept="image/*" capture="environment" required /></Field>
     <Field label="locationCode"><input value={geo} onChange={event => setGeo(event.target.value)} pattern="[0-9b-hjkmnp-z]{5,9}" required /></Field>
     <Button kind="quiet" onClick={() => navigator.geolocation.getCurrentPosition(position => setGeo(geohash(position.coords.latitude, position.coords.longitude)))}>⌖ {t("location")}</Button>
-    <Check name="found" label="found" defaultChecked /><Check name="heirCodeOk" label="heirCodeOk" />
+    <Check name="found" label="found" /><Check name="heirCodeOk" label="heirCodeOk" />
     <button className="btn" disabled={kase.busy}>{t("recordVisit")}</button>
   </form>;
 }
@@ -156,6 +160,7 @@ export function OutreachTab({ kase }: { kase: Case }) {
           if (made) setKeypad(made.attemptToken);
         }}><Icon name="phone" />{t("keypadCall")}</Button>}
         <div className="row between"><span className="avatar">{row.token}</span><Badge tone={toneFor(row.contactStatus)}>{row.contactStatus ? t(row.contactStatus) : t("protected")}</Badge></div>
+        {row.next && <p className="notice notice-warn"><strong>{t("NEXT_LABEL")}:</strong> {t(row.next.code)}{row.next.at ? " · " + day(row.next.at) : ""}</p>}
         {row.attempts ? <>
           {!row.heard && <p className="muted">{t("preconsent")}: {t("smsUsed")} {Math.min(1, used("SMS_HEADSUP"))}/1 · {t("callsUsed")} {Math.min(2, used("PUSH_CALL"))}/2</p>}
           <ol className="timeline">{attempts.map(item => <li key={item.id}><strong>{t(item.channel)}</strong> — {t(item.outcome)}<div className="muted">{day(item.scheduledAt)}</div>
@@ -199,8 +204,8 @@ function Statements({ kase, person }: { kase: Case; person: Person }) {
       list.reload();
       return result;
     }}>
-      <label className="field field-wide"><span>{t("ANYONE_MISSING")}</span><Select name="missing" options={["NONE", "MISSING_PERSON", "DISPUTE"]} /></label>
-      <label className="field field-wide"><span>{t("ANYONE_WRONG")}</span><Select name="wrong" options={["NONE", "WRONG", "DISPUTE"]} /></label>
+      <label className="field field-wide"><span>{t("ANYONE_MISSING")}</span><Select name="missing" options={["NONE", "MISSING_PERSON", "DISPUTE"]} blank required /></label>
+      <label className="field field-wide"><span>{t("ANYONE_WRONG")}</span><Select name="wrong" options={["NONE", "WRONG", "DISPUTE"]} blank required /></label>
       <label className="field field-wide"><span>{t("RELINQUISH_WISH")}</span><Select name="wish" options={["NO", "YES"]} /></label>
       <label className="field field-wide"><span>{t("refereeName")}</span><input name="refereeName" minLength={2} maxLength={80} /></label>
       <Check name="heirCodeOk" label="heirCodeOk" /><Check name="referee" label="referee" /><Check name="consent" label="consentGiven" />

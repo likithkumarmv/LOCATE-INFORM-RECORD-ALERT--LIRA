@@ -12,11 +12,23 @@ export function setSession(next: Session | null) {
 }
 export const org = () => "/v1/orgs/" + (session?.org ?? "lira-demo");
 
+/** Public forms cost the sender a second of computing, which a person never notices and a flood of bots does. */
+async function proof(path: string): Promise<Record<string, string>> {
+  if (!["/v1/public/watchlist", "/v1/public/my-land/code", "/v1/public/feedback", "/desk/reset"].includes(path)) return {};
+  const { challenge, zeros } = await (await fetch("/desk/challenge")).json() as { challenge: string; zeros: string };
+  for (let n = 0; ; n++) {
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(challenge + ":" + n)));
+    if (Array.from(hash.slice(0, 4), byte => byte.toString(16).padStart(2, "0")).join("").startsWith(zeros)) return { "x-lira-proof": challenge + ":" + n };
+  }
+}
+
 export async function request<T>(path: string, options: { body?: unknown; version?: number; key?: string; method?: "PATCH" } = {}): Promise<T> {
   const post = options.body !== undefined;
   let response: Response;
   try {
+    const solved = post ? await proof(path) : {};
     response = await fetch(path, { method: options.method ?? (post ? "POST" : "GET"), headers: {
+      ...solved,
       ...(session ? { authorization: "Bearer " + session.token } : {}),
       ...(post ? { "content-type": "application/json", "idempotency-key": options.key ?? crypto.randomUUID() } : {}),
       ...(options.version ? { "if-match": '"v' + options.version + '"' } : {}),
@@ -55,7 +67,7 @@ export interface Person {
 export interface Readiness { state: "COMPLETE" | "INCOMPLETE"; reasons: string[]; version: number }
 export interface Rules { contactList: { personId: string; token: string }[]; openQuestions: string[]; routing: string[]; flags: { id: string; kind: string; persons: string[]; closed: boolean }[] }
 export interface Attempt { id: string; channel: string; outcome: string; scheduledAt: string }
-export interface Outreach { personId: string; token: string; protected: boolean; contactStatus?: string; heard?: boolean; attempts?: Attempt[] }
+export interface Outreach { personId: string; token: string; protected: boolean; contactStatus?: string; heard?: boolean; attempts?: Attempt[]; next?: { code: string; at?: string } }
 export interface Approval { kind: string; target: string; proposedBy: string; proposedAt: string; state: string; mine: boolean }
 export interface Statement { id: string; version: number; channel: string; status: string; againstInterest: boolean; noLegalEffectNote: boolean; answers: { itemCode: string; mode: string; value: string }[]; identityTierAtTime: string; leafHash: string; createdAt: string; awaitingSecondPerson?: boolean }
 export interface Mutation { id: string; status: string; version?: number; count?: number }

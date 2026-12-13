@@ -1,6 +1,5 @@
 /** Price tiers, the UPI link and operator pay. LiRA never moves money: it writes the link and records what people report. */
 export const tiers = {
-  TIER_1A_299: { retainer: 99, balance: 200 }, TIER_1B_499: { retainer: 149, balance: 350 },
   TIER_2_BANK_999: { retainer: 999, balance: 0 }, TIER_3_B2G_120: { retainer: 120, balance: 0 },
 } as const;
 export type Tier = keyof typeof tiers;

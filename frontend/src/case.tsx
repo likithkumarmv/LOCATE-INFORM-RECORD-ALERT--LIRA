@@ -6,6 +6,7 @@ import { Land } from "./land";
 import { AlertsTab, AssistTab, ChecksTab, DocumentsTab } from "./case-more";
 import { ContactsTab, OutreachTab, StatementsTab } from "./case-people";
 import { FamilyTab } from "./case-family";
+import { AgentCard, MissingHeirCard } from "./agent";
 import { DossiersTab, LandTab, MoneyTab, RecordsTab } from "./upgrade";
 import { Badge, Button, Card, Check, day, Empty, Field, Form, go, Select, State, ToastContext, toneFor, useCases, useLoad, useSave, useText } from "./ui";
 
@@ -74,6 +75,8 @@ function Overview({ kase }: { kase: Case }) {
     <Card title={t("journey")}><ol className="steps">{steps.map(([label, done, tab]) => <li key={label} className={done ? "done" : next?.[0] === label ? "now" : ""}><a href={"#/case/" + kase.id + "/" + tab}>{t(label)}</a></li>)}</ol>
       {next && <div className="row" style={{ marginTop: "1rem" }}><span>{t("nextStep")}: <strong>{t(next[0])}</strong></span><Button onClick={() => go("/case/" + kase.id + "/" + next[2])}>{t("next")} →</Button></div>}
     </Card>
+    <AgentCard kase={kase} />
+    <MissingHeirCard kase={kase} />
     <Pending approvals={kase.approvals} tokens={tokens} />
     <Family kase={kase} />
     <div className="grid">
@@ -153,6 +156,10 @@ function Submit({ kase }: { kase: Case }) {
   </div>;
 }
 
+/** The same screens, in the order the work happens. */
+const stages: [string, string[]][] = [["", ["overview"]], ["grpFamily", ["family", "contacts", "outreach", "statements", "alerts"]], ["grpLand", ["documents", "land", "records", "checks"]],
+  ["grpFinish", ["submit", "dossiers", "money"]], ["grpHelp", ["assist"]]];
+
 export function CasePage({ id, tab }: { id: string; tab: string }) {
   const { t } = useText();
   const toast = useContext(ToastContext);
@@ -195,8 +202,9 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
       </div>
     </header>
     {frozen && <p className="notice notice-bad" role="alert">{t("frozenBanner")}</p>}
-    <nav className="pills tabs rainbow">{tabs.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
-      <Icon name={name} />{t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</nav>
+    <nav className="flowbar">{stages.map(([group, names]) => { const here = names.filter(name => tabs.includes(name)); return here.length > 0 && <div key={group} className="flowstep">
+      {group && <small>{t(group)}</small>}<div className="pills rainbow">{here.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
+        <Icon name={name} />{t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</div></div>; })}</nav>
     {current === "overview" ? <Overview kase={kase} /> : current === "family" ? <FamilyTab kase={kase} /> : current === "documents" ? <DocumentsTab kase={kase} />
       : current === "contacts" ? <ContactsTab kase={kase} /> : current === "outreach" ? <OutreachTab kase={kase} /> : current === "statements" ? <StatementsTab kase={kase} />
       : current === "submit" ? <Submit kase={kase} /> : current === "alerts" ? <AlertsTab kase={kase} /> : current === "checks" ? <ChecksTab kase={kase} />

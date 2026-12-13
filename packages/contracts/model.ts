@@ -118,7 +118,7 @@ export const aliveStates = ["ALIVE", "REPORTED_DECEASED", "DEATH_VERIFIED", "UNK
 export const heirLanguages = ["kn", "en", "ta", "te", "mr", "ur", "tcy", "kok", "lmn", "OTHER"] as const;
 export const channelPlans = ["IN_PERSON_DAY0", "LIVE_CALL_FIRST", "IVR_OK"] as const;
 export const personFlags = ["POSSIBLE_MISSING_HEIR", "SINGLE_SOURCE_NUMBER", "SAME_DAY_FEMALE_CONFIRMATIONS", "GRANT_OR_TRUST_LAND", "LINEAGE_GAP",
-  "DEATH_CLAIM_UNVERIFIED", "GUARDIAN_CONFLICT", "EXISTING_CHARGE", "PERSONAL_LAW_ROUTE"] as const;
+  "DEATH_CLAIM_UNVERIFIED", "GUARDIAN_CONFLICT", "EXISTING_CHARGE", "PERSONAL_LAW_ROUTE", "SHARED_NUMBER"] as const;
 export type ContactStatus = typeof contactStatuses[number];
 export type IdentityTier = typeof identityTiers[number];
 export type ClaimLabel = typeof claimLabels[number];
@@ -190,7 +190,7 @@ export interface ContactPoint {
 // ---------- Outreach ----------
 export const attemptChannels = ["SMS_HEADSUP", "SMS_INFO", "PUSH_CALL", "CALLBACK", "IN_PERSON", "LETTER", "OPERATOR_CALL"] as const;
 export const attemptOutcomes = ["QUEUED", "NO_ANSWER", "BUSY", "FAILED", "ANSWERED_ABANDONED", "PRESSED_9_LATER", "SAFE_CODE_FAIL",
-  "READBACK_COMPLETE", "DELIVERED", "UNDELIVERED", "VISIT_DONE", "VISIT_NOT_FOUND"] as const;
+  "READBACK_COMPLETE", "DELIVERED", "UNDELIVERED", "VISIT_DONE", "VISIT_NOT_FOUND", "NOT_UNDERSTOOD", "NOT_SENT"] as const;
 export type AttemptChannel = typeof attemptChannels[number];
 export type AttemptOutcome = typeof attemptOutcomes[number];
 export interface ContactAttempt {
@@ -199,9 +199,9 @@ export interface ContactAttempt {
   visit?: { operatorUid: string; geoHash: string; photoSha256: string; heirCodeOk: boolean };
   contactPointId?: string; costPaise: number;
   dpdp?: { noticeVersion: string; language: string; at: string; purposeCodes: string[] }; simulated?: boolean;
-  script?: { step: ScriptStep; answers: Partial<Record<"MISSING" | "WRONG", AnswerValue>>; spoken?: ("MISSING" | "WRONG")[]; consent?: boolean; statementId?: string };
+  script?: { step: ScriptStep; answers: Partial<Record<"MISSING" | "WRONG", AnswerValue>>; spoken?: ("MISSING" | "WRONG")[]; consent?: boolean; statementId?: string; misses?: number };
 }
-export const scriptSteps = ["OPENING", "MISSING", "WRONG", "READBACK", "CONSENT", "DONE"] as const;
+export const scriptSteps = ["OPENING", "MISSING", "WRONG", "READBACK", "CHECK", "CONSENT", "TAKEBACK", "DONE"] as const;
 export type ScriptStep = typeof scriptSteps[number];
 
 // ---------- Statements (Record) ----------
@@ -247,7 +247,7 @@ export interface Freeze { id: string; caseId: string; by: "HEIR" | "VA" | "DLSA"
 
 // ---------- Flags, referrals, money ----------
 export interface Flag {
-  id: string; kind: PersonFlag; raisedBy: "RULES" | "OBJECTOR_AGENT" | "STAFF"; persons: string[]; evidence: Pointer[];
+  id: string; kind: PersonFlag; raisedBy: "RULES" | "OBJECTOR_AGENT" | "STAFF" | "AGENT"; persons: string[]; evidence: Pointer[];
   closedBy?: [string, string]; closeReason?: string; createdAt: string;
 }
 export interface Referral {

@@ -4,7 +4,7 @@ import { Land } from "./land";
 import { transition } from "./motion";
 import { org, session, type CaseSummary, type Mutation, type Person, type Readiness } from "./api";
 import { Heirs, Icon } from "./art";
-import { Badge, Button, Check, Count, Empty, Field, Form, go, PageHead, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
+import { Badge, Button, Card, Check, Count, Empty, Field, Form, go, PageHead, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
 
 const lanes = ["DRAFT", "FAMILY", "OUTREACH", "SUBMIT", "FROZEN"] as const;
 const laneOf = (stage: string) => stage === "FROZEN" ? "FROZEN" : stage === "DRAFT" ? "DRAFT" : stage === "OUTREACH" ? "OUTREACH" : ["SUBMITTED_TO_VA", "WATCHING"].includes(stage) ? "SUBMIT" : "FAMILY";
@@ -69,6 +69,15 @@ function Intake({ close }: { close: () => void }) {
   </dialog>;
 }
 
+/** What needs someone today, one plain line per file. */
+function Today() {
+  const { t } = useText();
+  const found = useLoad<{ items: { id: string; goal: string; next: string; complete: boolean }[] }>(["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"].includes(session!.role) ? org() + "/today" : null);
+  if (!found.data?.items.length) return null;
+  return <Card title={t("todayTitle")}><ul className="today">{found.data.items.map(row => <li key={row.id}><button type="button" className="btn btn-quiet" onClick={() => go("/case/" + row.id)}>
+    <strong>{row.id.slice(0, 8)}</strong> · {t("file_" + row.goal)} · {t(row.complete ? "fileDone" : row.next)}</button></li>)}</ul></Card>;
+}
+
 export function CasesPage() {
   const { t } = useText();
   const list = useCases();
@@ -89,6 +98,7 @@ export function CasesPage() {
     <PageHead icon={<Icon name="cases" size={26} />} title={t("navCases")} note={t("casesNote")}>
       <Button kind="quiet" onClick={list.reload}>{t("refresh")}</Button>{session!.role === "OPERATOR" && <Button onClick={() => setCreating(true)}><Icon name="plus" />{t("newCase")}</Button>}</PageHead>
     {creating && <Intake close={() => setCreating(false)} />}
+    <Today />
     {list.data && <div className="realm night">
       <Land selected={pointed} center={t("pilotVillage")} onSelect={id => go("/case/" + id)} nodes={shown.slice(0, 12).map(row => ({ id: row.id, token: row.id.slice(0, 4), kin: row.stage, status: t(row.stage),
         tone: row.stage === "FROZEN" ? "bad" as const : row.stage === "OUTREACH" ? "warn" as const : row.stage === "DRAFT" ? "plain" as const : "ok" as const }))} />

@@ -29,7 +29,10 @@ export class Privacy {
       const row: Dsr = { id, kind: input.kind, caseId: input.caseId, personId: input.personId, state: "RECEIVED", receivedAt: ctx.now,
         dueBy: new Date(Date.parse(ctx.now) + ninetyDays).toISOString(), ...(input.note ? { note: maskAadhaar(input.note) } : {}) };
       const points = await ctx.tx.list<ContactPoint & { dsrErased?: boolean }>(orgPath(ctx.org) + "/contactVault", { filters: [["personId", "==", input.personId]], limit: 50 });
-      if (input.kind === "ERASURE") {
+      const frozen = input.kind === "ERASURE" && (await ctx.tx.list<{ liftedAt?: string }>(orgPath(ctx.org) + "/cases/" + input.caseId + "/freezes", { limit: 20 })).some(freeze => !freeze.liftedAt);
+      const held = frozen || ["HEARD_DISPUTED", "OBJECTION_PENDING"].includes(person.contactStatus);
+      if (input.kind === "ERASURE" && held) row.resolution = "LEGAL_HOLD";
+      if (input.kind === "ERASURE" && !held) {
         for (const point of points.filter(point => point.caseId === input.caseId)) ctx.tx.remove(orgPath(ctx.org) + "/contactVault/" + point.id);
         ctx.tx.put(this.personPath(ctx.org, input.caseId, input.personId), { ...person, contactStatus: "DECLINED_CONTACT" as ContactStatus, erasedAt: ctx.now, version: person.version + 1 });
         row.state = "COMPLETED"; row.completedAt = ctx.now; row.resolution = "ERASED";

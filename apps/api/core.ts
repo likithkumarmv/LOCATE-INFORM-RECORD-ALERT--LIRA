@@ -38,6 +38,11 @@ export class Core {
     this.cursor = new Cursor(config.cursorSecret);
   }
 
+  /** A public form may only write into an organisation this desk actually runs. */
+  async served(org: string) {
+    if (!(await this.store.list(orgPath(org) + "/packs", { limit: 1 })).length) throw hidden();
+  }
+
   async member(reader: Reader, identity: Identity, roles?: Role[]) {
     if (this.config.desk && (this.config.desk.orgId !== identity.org || this.config.desk.validUntil < this.clock().slice(0, 10))) throw hidden();
     const row = await reader.get<Member>(orgPath(identity.org) + "/members/" + identity.uid);

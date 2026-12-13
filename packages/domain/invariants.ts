@@ -6,6 +6,10 @@ export const exportFooter = "Not a title certificate. Not legal notice. Informat
 /** V3: any heir in one of these states makes the file INCOMPLETE. */
 export const blockingStatuses: ContactStatus[] = ["NOT_STARTED", "IN_PROGRESS", "NOT_REACHED_NOT_INFORMED", "PENDING_PRIVATE_CONFIRMATION",
   "HEARD_DISPUTED", "HEARD_NOT_CONFIRMED", "OBJECTION_PENDING"];
+/** Stopping calls must never erase what was already said: an objection or a pending answer stays on the file. */
+export const statusAfterOptOut = (person: { heardAt?: string; contactStatus: ContactStatus }): ContactStatus =>
+  person.heardAt && blockingStatuses.includes(person.contactStatus) ? person.contactStatus : "DECLINED_CONTACT";
+
 export const unreached = (person: Pick<Person, "heardAt" | "contactStatus">) => !person.heardAt || blockingStatuses.includes(person.contactStatus);
 
 /** V13: price outputs never use these words. */

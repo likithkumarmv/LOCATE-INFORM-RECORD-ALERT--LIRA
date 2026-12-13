@@ -65,6 +65,28 @@ export function nextAction(input: { person: Person; attempts: ContactAttempt[]; 
   return next ?? { kind: "CALLBACK_ONLY" };
 }
 
+/**
+ * "Saying no takes one key; saying yes has to be proven." A clean yes is counted only after the heir presses the key the
+ * question names. It is one of 2 to 7, never 1, so pressing 1 all the way through confirms nothing.
+ */
+export const checkKey = (attemptId: string) => [...attemptId].reduce((sum, letter) => sum + letter.charCodeAt(0), 0) % 6 + 2 as 2 | 3 | 4 | 5 | 6 | 7;
+
+/** No dead ends: what happens next for one heir, and when. Null only when there is nothing left to do. */
+export function nextStep(input: Parameters<typeof nextAction>[0]): { code: string; at?: string } | null {
+  const { person, attempts } = input;
+  if (person.contactStatus === "HEARD_CONFIRMED" || person.alive.state === "DEATH_VERIFIED") return null;
+  if (person.contactStatus === "HEARD_DISPUTED" || person.contactStatus === "OBJECTION_PENDING") return { code: "NEXT_REVIEW_OBJECTION" };
+  if (person.contactStatus === "DECLINED_CONTACT") return { code: "NEXT_NO_CONTACT" };
+  if (person.contactStatus === "NOT_REACHED_NOT_INFORMED") return { code: "NEXT_SHOWN_NOT_INFORMED" };
+  if (person.contactStatus === "PENDING_PRIVATE_CONFIRMATION") return { code: "NEXT_PRIVATE_VISIT" };
+  const visit = attempts.find(row => row.channel === "IN_PERSON" && row.outcome === "QUEUED");
+  if (visit) return { code: "NEXT_VISIT_DUE", at: visit.scheduledAt };
+  const action = nextAction(input);
+  if ("at" in action) return { code: action.kind, at: action.at };
+  if (action.kind === "HANDOFF_NEUTRAL_FUND") return { code: "NEXT_NEUTRAL_FUND" };
+  return { code: person.heardAt ? "NEXT_ASK_AGAIN" : "NEXT_TWO_STAFF" };
+}
+
 /** When a heir's missed call is returned: within 15 minutes, inside 08:00–21:00 IST, else at the next opening. */
 export const callbackAt = (now: string, settings = defaultLadder) => inWindow(plus(now, 5), settings.callbackWindow);
 

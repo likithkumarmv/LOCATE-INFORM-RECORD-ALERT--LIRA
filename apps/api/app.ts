@@ -24,6 +24,10 @@ import { Scripts } from "./scripts.js";
 import { Privacy } from "./privacy.js";
 import { Payments } from "./payments.js";
 import { Ledger } from "./ledger.js";
+import { AgentWork } from "./agentWork.js";
+import { Speak } from "./speak.js";
+import { Guests } from "./guest.js";
+import { Field, feedbackInput, fieldNote } from "./field.js";
 import { FakePayments } from "./adapters/payments.js";
 import type { LogSigner, PaymentsPort } from "../../packages/domain/ports.js";
 import { TransLog } from "./translog.js";
@@ -529,6 +533,15 @@ export async function buildApp(deps: Dependencies) {
     async ({ scope, write, body, params }) => privacy.close(scope, write, params.requestId!, body.resolution));
   route({ method: "GET", path: org + "/dsr/:requestId", summary: "Data-rights request and what is held (no numbers)", response: h.dsrView },
     async ({ scope, params }) => privacy.view(scope, params.requestId!));
+  const field = new Field(core);
+  const speak = new Speak(config.speakKey);
+  route({ method: "GET", path: "/v1/public/speak/:lang/:name", public: true, summary: "A fixed screen sentence, spoken", response: T.String({ format: "binary" }) },
+    async ({ params, reply }) => { const clip = await speak.audio(params.lang!, params.name!); reply.header("content-type", "audio/wav"); return clip; });
+  route({ method: "POST", path: "/v1/public/feedback", public: true, summary: "Whether a reader understood a page; no personal data", body: feedbackInput, response: T.Any() },
+    async ({ body }) => field.feedback(body));
+  route({ method: "POST", path: org + "/field-notes", summary: "Record what was learnt on a village visit", body: fieldNote, response: s.mutation, mutate: true, status: 201 },
+    async ({ scope, write, body }) => field.add(scope, write, body));
+  route({ method: "GET", path: org + "/field-notes", summary: "Field answers added up, with no names", response: T.Any() }, async ({ scope }) => field.summary(scope));
   route({ method: "POST", path: org + "/grievances", summary: "Grievance intake from the line or the desk", body: h.grievanceInput, response: s.mutation, mutate: true, status: 201 },
     async ({ scope, write, body }) => privacy.grievance(scope, write, body));
   route({ method: "GET", path: org + "/ops/metrics", summary: "Reach and complaint rates with no personal data", response: h.metricsView },
@@ -603,7 +616,7 @@ export async function buildApp(deps: Dependencies) {
   route({ method: "POST", path: kase + "/retention/restore", summary: "Restore approved metadata to existing closed case", mutate: true, match: true,
     body: s.obj({ capsule: T.String({ minLength: 40, maxLength: 3000, pattern: "^[A-Za-z0-9_-]+$" }) }), response: s.mutation },
   async ({ scope, write, body }) => ops.restore(scope, write, scope.id, body.capsule));
-  registerUpgradeRoutes(route, upgrades, config, limit, outreach, ai, new MyLand(core, files, statements, keys, telephony));
+  registerUpgradeRoutes(route, upgrades, config, limit, outreach, ai, new MyLand(core, files, statements, keys, telephony), new Guests(core, upgrades, files), new AgentWork(core, ai, upgrades, files), cases);
   await app.ready();
   return app;
 }

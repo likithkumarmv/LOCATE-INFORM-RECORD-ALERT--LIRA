@@ -2,11 +2,14 @@
 import { useState } from "react";
 import { ApiError, org, request } from "./api";
 import { Icon } from "./art";
+import { DidYouUnderstand } from "./feedback";
+import { ObjectionLetter } from "./papers";
+import { speak } from "./speak";
 import { Badge, Card, Field, Form, toneFor, useText } from "./ui";
 
 interface File {
   caseId: string; yourCode: string; village?: string; surveyNumber?: string; yourStatus?: string; yourAnswers?: { itemCode: string; value: string }[];
-  toBeTold: number; told: number; open: string[]; complete: boolean; frozen: boolean;
+  toBeTold: number; told: number; record?: { acres?: number; correctionNeeded?: boolean; sketchNeeded?: boolean; deadName: boolean; boundaryDispute: boolean; officeOrder: boolean; bankReply?: string }; open: string[]; complete: boolean; frozen: boolean;
 }
 
 export function MyLandPage() {
@@ -25,14 +28,23 @@ export function MyLandPage() {
   const [found, setFound] = useState<{ token: string; files: File[] }>();
   const [raised, setRaised] = useState("");
   const id = () => org().split("/").at(-1);
+  const plain = (file: File) => { const r = file.record; if (!r) return []; return [
+    ...(r.acres === undefined ? [t("recNotRead")] : [t("recExtent") + " " + r.acres + " " + t("acresWord") + ".", t(r.correctionNeeded ? "recMismatch" : "recAgrees")]),
+    ...(r.deadName ? [t("recDeadName")] : []), ...(r.sketchNeeded ? [t("recSketch")] : []), ...(r.boundaryDispute ? [t("recBoundary")] : []),
+    t(r.officeOrder ? "recOrdered" : "recNotOrdered"), ...(r.bankReply ? [t(r.bankReply)] : []), t("recWhoDecides"),
+  ]; };
   const words = (file: File) => [
     t("youAre") + " " + file.yourCode + ".",
     file.village ? t("village") + " " + file.village + ", " + t("surveyNumber") + " " + file.surveyNumber + "." : "",
     file.told + " / " + file.toBeTold + " " + t("toldCount") + ".",
     t(file.frozen ? "fileFrozen" : file.complete ? "fileDone" : "fileOpen"),
+    ...plain(file),
     t("legalAid"),
   ].filter(Boolean);
-  const speak = (file: File) => { const voice = new SpeechSynthesisUtterance(words(file).join(" ")); voice.lang = lang + "-IN"; speechSynthesis.cancel(); speechSynthesis.speak(voice); };
+  // The real voice reads the fixed sentences about the record; the device voice reads everything if that is not available.
+  const sayFile = (file: File) => { const r = file.record; const keys = r ? [...(r.acres === undefined ? ["recNotRead"] : [r.correctionNeeded ? "recMismatch" : "recAgrees"]), ...(r.deadName ? ["recDeadName"] : []),
+    ...(r.sketchNeeded ? ["recSketch"] : []), ...(r.boundaryDispute ? ["recBoundary"] : []), r.officeOrder ? "recOrdered" : "recNotOrdered", "recWhoDecides", "costFree"] : [];
+    void speak(lang, keys, words(file)); };
   const raise = async (file: File, concern: string) => {
     if (!confirm(t("raiseSure"))) return;
     if (await save("/v1/public/my-land/concern", { org: id(), token: found!.token, caseId: file.caseId, concern })) setRaised(file.caseId);
@@ -53,18 +65,21 @@ export function MyLandPage() {
       </>}
     </Card>}
     {found?.files.map(file => <Card key={file.caseId} title={t("youAre") + " " + file.yourCode} tone={file.complete ? "ok" : "warn"}
-      actions={"speechSynthesis" in window && <button type="button" className="btn btn-quiet" onClick={() => speak(file)}>♪ {t("trySpeak")}</button>}>
+      actions={"speechSynthesis" in window && <button type="button" className="btn btn-quiet" onClick={() => sayFile(file)}>♪ {t("trySpeak")}</button>}>
       {file.village && <p>{t("village")}: <strong>{file.village}</strong> · {t("surveyNumber")}: <strong>{file.surveyNumber}</strong></p>}
       <p><Badge tone={toneFor(file.yourStatus)}>{t(file.yourStatus ?? "NOT_STARTED")}</Badge></p>
       <div className="tally"><b>{file.told}/{file.toBeTold}</b><span>{t("toldCount")}</span><i><em style={{ width: (file.toBeTold ? file.told / file.toBeTold * 100 : 0) + "%" }} /></i></div>
       <p><strong>{t(file.frozen ? "fileFrozen" : file.complete ? "fileDone" : "fileOpen")}</strong></p>
       {file.open.length > 0 && <><h3>{t("stillOpen")}</h3><ul>{file.open.map(code => <li key={code}>{t(code === "FROZEN" ? "FROZEN_REASON" : code)}</li>)}</ul></>}
       {file.yourAnswers && <><h3>{t("yourSaid")}</h3>{file.yourAnswers.map(answer => <p key={answer.itemCode}>{t(answer.itemCode)} <strong>{t(answer.value)}</strong></p>)}</>}
+      <h3>{t("recTitle")}</h3><ul>{plain(file).map(line => <li key={line}>{line}</li>)}</ul>
       <h3>{t("raiseTitle")}</h3>
       {raised === file.caseId ? <p className="notice notice-ok" role="status">{t("raised")}</p>
         : <div className="row">{["MISSING", "WRONG", "OBJECT"].map(concern => <button key={concern} type="button" className={"btn " + (concern === "OBJECT" ? "btn-danger" : "btn-quiet")} disabled={busy} onClick={() => void raise(file, concern)}>{t("raise" + concern)}</button>)}</div>}
-      <ul className="warns">{["myRights", "myDaughters", "myFormal", "myNeverPay"].map(key => <li key={key}>{t(key)}</li>)}</ul>
+      <ObjectionLetter village={file.village} survey={file.surveyNumber} />
+      <ul className="warns">{["myRights", "myDaughters", "myFormal", "myLender", "myNeverPay"].map(key => <li key={key}>{t(key)}</li>)}</ul>
       <p className="notice"><Icon name="partner" /> {t("legalAid")}</p>
     </Card>)}
+    {found && <DidYouUnderstand page="myland" />}
   </div>;
 }

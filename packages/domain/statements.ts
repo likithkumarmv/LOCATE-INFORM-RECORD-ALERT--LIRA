@@ -20,6 +20,8 @@ const istDay = (iso: string) => new Date(Date.parse(iso) + 330 * 60_000).toISOSt
 
 export interface StatementOutcome { status: Statement["status"]; againstInterest: boolean; noLegalEffectNote: boolean; contactStatus: ContactStatus }
 
+export const coolingDays = 14;
+
 export function judge(draft: StatementDraft): StatementOutcome {
   const flagged = draft.answers.some(answer => againstInterest[answer.itemCode as StatementItem]?.includes(answer.value));
   // V6: a relinquishment wish is never accepted by phone (or anywhere here); it is logged as having no legal effect.
@@ -27,7 +29,7 @@ export function judge(draft: StatementDraft): StatementOutcome {
   const spoken = draft.answers.some(answer => answer.mode === "SPOKEN" && !answer.spokenReview);
   // V5: confirmed only by a second, separate private contact, on an earlier day, giving the same against-interest answer.
   const confirmedBefore = draft.history.some(previous => previous.againstInterest && previous.status !== "PENDING_SPOKEN_REVIEW" &&
-    previous.contactRef !== draft.contactRef && istDay(previous.createdAt) < istDay(draft.now) &&
+    previous.contactRef !== draft.contactRef && Date.parse(istDay(draft.now)) - Date.parse(istDay(previous.createdAt)) >= coolingDays * 86_400_000 &&
     previous.answers.some(old => againstInterest[old.itemCode as StatementItem]?.includes(old.value)));
   const status: Statement["status"] = spoken ? "PENDING_SPOKEN_REVIEW" : flagged && !confirmedBefore ? "PENDING_PRIVATE_CONFIRMATION" : "RECORDED";
   const values = draft.answers.filter(answer => answer.itemCode !== "RELINQUISH_WISH").map(answer => answer.value);

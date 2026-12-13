@@ -331,3 +331,9 @@ test("online with no phone provider, nothing answers for a heir", async () => {
     assert.match(answer.body, /NO_PHONE_PROVIDER/);
   } finally { await desk.close(); }
 });
+
+test("endings hang up, and every question waits for a key, including taking a yes back", () => {
+  for (const end of ["CLOSE_RECEIPT_AND_LEGAL_AID", "LATER_GOODBYE", "NOT_CONFIRMED_GOODBYE", "OBJECTION_NOT_FILED"]) assert.doesNotMatch(twiml(end, "https://x.test/n"), /<Gather/, end);
+  assert.match(twiml("STATUS_BACK", "https://x.test/n", { missing: "1", wrong: "1" }), /<Gather[\s\S]*press 3/);
+  assert.match(twiml("CHECK_PRESS_5", "https://x.test/n"), /<Gather[\s\S]*press 5/);
+});

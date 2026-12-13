@@ -4,6 +4,7 @@ import type { CaseRecord, ContactPoint, Person } from "../../packages/contracts/
 import { unreached } from "../../packages/domain/invariants.js";
 import { normalizeNumber } from "../../packages/domain/numberProvenance.js";
 import type { ContactKeys, TelephonyPort } from "../../packages/domain/ports.js";
+import { reconcile } from "../../packages/domain/v2/land.js";
 import { disclaimer } from "../../packages/domain/v2/seal.js";
 import { casePath, Core, orgPath } from "./core.js";
 import { digest } from "./integrity.js";
@@ -30,7 +31,7 @@ export class MyLand {
     for (const point of points.filter(row => row.counts && !row.blocked)) {
       const person = await this.core.store.get<Person>(casePath(org, point.caseId) + "/persons/" + point.personId);
       const record = await this.core.store.get<CaseRecord>(casePath(org, point.caseId));
-      if (person && record && !person.protected && record.stage !== "WITHDRAWN") found.push({ person, record });
+      if (person && record && (!person.protected || person.duressAt) && record.stage !== "WITHDRAWN") found.push({ person, record });
     }
     return found;
   }
@@ -42,6 +43,7 @@ export class MyLand {
     if (!practice && !speak) throw block("CODE_CANNOT_BE_SENT");
     const number = normalizeNumber("MOBILE", phone);
     if (!number) throw block("INVALID_NUMBER");
+    await this.core.served(org);
     const lookup = await this.keys.lookup(number);
     const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
     const hash = await this.keys.lookup("my-land-code:" + lookup + ":" + code);
@@ -85,10 +87,16 @@ export class MyLand {
     const listed = state.people.filter(row => state.rules?.contactList.some(item => item.personId === row.id));
     const mine = state.statements.filter(row => row.personId === person.id).sort((a, b) => a.version - b.version).at(-1);
     const parcel = record.material.input.parcel;
+    const at = (name: string) => this.core.store.get<Record<string, any>>(casePath(org, record.id) + "/v2/" + name); // eslint-disable-line @typescript-eslint/no-explicit-any
+    const [spatial, profile, filing] = await Promise.all([at("spatial"), at("profile"), at("filing")]);
+    const survey = spatial ? reconcile({ ...(spatial as unknown as Parameters<typeof reconcile>[0]), registry: profile?.landRegistryType ?? "BHOOMI_RTC" }) : null;
     return {
+      // The family's own record in plain terms. No price and nothing about any other person.
+      record: { ...(survey ? { acres: survey.legalGrossAcres, correctionNeeded: survey.requiresDurasti, sketchNeeded: survey.requiresPhodiOr11E } : {}),
+        deadName: Boolean(profile?.deceasedUnmutated), boundaryDispute: Boolean(filing?.boundaryDispute), officeOrder: Boolean(filing?.tahsildarOrder), ...(filing?.bankReply ? { bankReply: filing.bankReply as string } : {}) },
       caseId: record.id, yourCode: person.displayToken,
       ...(parcel ? { village: parcel.village, surveyNumber: parcel.surveyNumber + "/" + parcel.hissaNumber } : {}),
-      yourStatus: person.contactStatus, ...(mine ? { yourAnswers: mine.answers.map(answer => ({ itemCode: answer.itemCode, value: answer.value })) } : {}),
+      yourStatus: person.duressAt ? "PENDING_PRIVATE_CONFIRMATION" : person.contactStatus, ...(mine ? { yourAnswers: mine.answers.map(answer => ({ itemCode: answer.itemCode, value: answer.value })) } : {}),
       toBeTold: listed.length, told: listed.filter(row => !unreached(row)).length,
       // Codes of what is still open, with nobody's token or id attached.
       open: [...new Set(state.result.reasons.map(reason => reason.split(":")[0]!))],

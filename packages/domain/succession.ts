@@ -108,9 +108,10 @@ export function succession(people: Person[], deceasedSex: Sex, answers: FamilyAn
   }
   // s.15: with no child, branch or husband reachable, the source of the property decides between parents' and husband's heirs.
   if ((hindu || unknownReligion) && (female || unknownSex)) {
-    const s15 = [...listed.values()].some(basis => basis.has("S15_CHILD_OR_BRANCH") || basis.has("S15_HUSBAND"));
-    if (!s15) {
-      for (const step of steps) if (step.depth === 1 && step.person.relationToDeceased.kin === "PARENT") add(step.person, "S15_PARENT_OR_HUSBAND_HEIR_REVIEW");
+    // s.15(2): with no child, land that came from her father goes back to his heirs even if her husband is alive, so ask them too.
+    const hasChild = [...listed.values()].some(basis => basis.has("S15_CHILD_OR_BRANCH"));
+    if (!hasChild) {
+      for (const step of steps) if (step.depth === 1 && ["PARENT", "SIBLING"].includes(step.person.relationToDeceased.kin)) add(step.person, "S15_PARENT_OR_HUSBAND_HEIR_REVIEW");
       routing.add("S15_SOURCE_OF_PROPERTY_REVIEW");
     }
   }

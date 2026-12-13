@@ -1,10 +1,11 @@
 import { realData } from "./config.js";
+import { statusAfterOptOut } from "../../packages/domain/invariants.js";
 import { block, hidden, LiRAError } from "../../packages/contracts/errors.js";
 import type { AnswerValue, CaseRecord, ContactAttempt, ContactPoint, Person, Role, Statement } from "../../packages/contracts/model.js";
 import { normalizeNumber, dncDays } from "../../packages/domain/numberProvenance.js";
-import { attemptCostPaise, callbackAt, contactGuard, nextAction, type LadderAction } from "../../packages/domain/outreach.js";
+import { attemptCostPaise, callbackAt, checkKey, contactGuard, nextAction, nextStep, type LadderAction } from "../../packages/domain/outreach.js";
 import type { ContactKeys, TaskQueue, TelephonyPort } from "../../packages/domain/ports.js";
-import { seesProtected } from "../../packages/domain/protected.js";
+import { maskDuress, seesProtected } from "../../packages/domain/protected.js";
 import type { Transaction } from "../../packages/firebase/store.js";
 import { casePath, Core, orgPath, type Scope, type WriteInput } from "./core.js";
 import type { Statements } from "./statements.js";
@@ -15,7 +16,7 @@ type Loaded = { tx: Transaction; org: string; caseId: string; person: Person; at
 
 const scriptVersion = "first-contact-kn-v1";
 const prompts = { OPENING: "OPENING_SAFETY_DPDP", MISSING: "ITEM_ANYONE_MISSING", WRONG: "ITEM_ANYONE_WRONG", READBACK: "READBACK_CONFIRM",
-  CONSENT: "CONSENT_RECORD_RETAIN_ALERT", DONE: "CLOSE_RECEIPT_AND_LEGAL_AID" } as const;
+  CHECK: "CHECK_PRESS_3", CONSENT: "CONSENT_RECORD_RETAIN_ALERT", TAKEBACK: "STATUS_BACK", OBJECTED: "OBJECTION_NOT_FILED", DONE: "CLOSE_RECEIPT_AND_LEGAL_AID" } as const;
 const itemAnswer: Record<string, AnswerValue> = { "1": "NONE", "2": "MISSING_PERSON", "3": "DISPUTE" };
 const wrongAnswer: Record<string, AnswerValue> = { "1": "NONE", "2": "WRONG", "3": "DISPUTE" };
 const statusOutcome: Record<string, ContactAttempt["outcome"]> = { "no-answer": "NO_ANSWER", busy: "BUSY", failed: "FAILED" };
@@ -70,10 +71,13 @@ export class Outreach {
     return this.core.read(scope, async (_row, reader, now, member) => {
       const people = await reader.list<Person>(casePath(scope.org, scope.id) + "/persons", { order: "displayToken", limit: 41 });
       const attempts = await reader.list<ContactAttempt>(casePath(scope.org, scope.id) + "/attempts", { limit: 500 });
-      return { checkedAt: now, items: people.filter(person => person.ladder).map(person => person.protected && !seesProtected(member.role)
+      const points = await reader.list<ContactPoint>(orgPath(scope.org) + "/contactVault", { filters: [["caseId", "==", scope.id]], limit: 200 });
+      const next = (person: Person) => nextStep({ person, attempts: attempts.filter(row => row.personId === person.id), now, settings: this.core.config.ladder,
+        hasNumber: points.some(point => point.personId === person.id && point.counts && !point.blocked && Boolean(point.cipher)), consented: Boolean(person.consentId) });
+      return { checkedAt: now, items: people.filter(person => person.ladder).map(row => maskDuress(row, member.role)).map(person => person.protected && !seesProtected(member.role)
         ? { personId: person.id, token: person.displayToken, protected: true }
         : { personId: person.id, token: person.displayToken, protected: person.protected, contactStatus: person.contactStatus,
-          heard: Boolean(person.heardAt), handedOff: Boolean(person.ladder?.handedOffAt),
+          heard: Boolean(person.heardAt), handedOff: Boolean(person.ladder?.handedOffAt), ...(next(person) ? { next: next(person)! } : {}),
           attempts: attempts.filter(row => row.personId === person.id).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))
             .map(row => ({ id: row.id, channel: row.channel, outcome: row.outcome, scheduledAt: row.scheduledAt })) }) };
     }, readers);
@@ -154,7 +158,8 @@ export class Outreach {
     };
     if (action.kind === "SMS_HEADSUP" && point) {
       guard("SMS_HEADSUP");
-      const row = this.attempt(loaded, "SMS_HEADSUP", now, { contactPointId: point.id });
+      const texts = this.telephony.sendsSms !== false;
+      const row = this.attempt(loaded, "SMS_HEADSUP", now, { contactPointId: point.id, ...(texts ? {} : { outcome: "NOT_SENT" as const }) });
       const token = this.token(loaded, row.id);
       const to = await this.keys.open(point.cipher);
       // I07: neutral wording for a phone others may share: village only, no relative names.
@@ -243,7 +248,7 @@ export class Outreach {
       tx.put(orgPath(org) + "/contactVault/" + point.id, { ...point, cipher: "", hint: "", counts: false, blocked: true, blockReason: "DNC" });
       const person = await tx.get<Person>(this.personPath(org, point.caseId, point.personId));
       if (person && !person.dnc) tx.put(this.personPath(org, point.caseId, point.personId),
-        { ...person, dnc: true, contactStatus: "DECLINED_CONTACT", version: person.version + 1 });
+        { ...person, dnc: true, contactStatus: statusAfterOptOut(person), version: person.version + 1 });
       this.audit(tx, org, point.caseId, "CONTACT_DECLINED_BY_HEIR", point.personId, now);
     }
   }
@@ -256,7 +261,7 @@ export class Outreach {
       const now = this.core.clock();
       const script = attempt.script ?? { step: "OPENING" as const, answers: {} };
       const save = (next: ContactAttempt) => tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), next);
-      const reply = (step: keyof typeof prompts) => ({ prompt: prompts[step], done: step === "DONE" });
+      const reply = (step: keyof typeof prompts) => ({ prompt: step === "CHECK" ? "CHECK_PRESS_" + checkKey(attempt.id) : prompts[step], done: step === "DONE" || step === "OBJECTED" });
       if (script.step === "DONE" || (body.digits === undefined && !body.spoken)) return reply(script.step);
       if (body.digits === "*") {
         // Someone is pressing the caller. Record nothing they were made to say, protect them, and sound exactly like a normal ending.
@@ -271,7 +276,7 @@ export class Outreach {
         save({ ...attempt, outcome: "ANSWERED_ABANDONED", endedAt: now, script: { step: "DONE", answers: {} } });
         const own = loaded.points.filter(point => point.lookupHmac);
         if (own.length) for (const point of own) await this.withdraw(tx, loaded.org, point.lookupHmac, [point], now);
-        else tx.put(this.personPath(loaded.org, loaded.caseId, loaded.person.id), { ...loaded.person, dnc: true, contactStatus: "DECLINED_CONTACT", version: loaded.person.version + 1 });
+        else tx.put(this.personPath(loaded.org, loaded.caseId, loaded.person.id), { ...loaded.person, dnc: true, contactStatus: statusAfterOptOut(loaded.person), version: loaded.person.version + 1 });
         return { prompt: "LATER_GOODBYE", done: true };
       }
       if (body.spoken && (script.step === "MISSING" || script.step === "WRONG")) {
@@ -283,6 +288,19 @@ export class Outreach {
         return reply(step);
       }
       const digits = body.digits ?? "";
+      const ask = (key: number) => ({ prompt: "CHECK_PRESS_" + key, done: false });
+      const heard = async () => {
+        const answers = (["MISSING", "WRONG"] as const).filter(item => script.answers[item]).map(item => ({
+          itemCode: item === "MISSING" ? "ANYONE_MISSING" : "ANYONE_WRONG", value: script.answers[item]!,
+          mode: script.spoken?.includes(item) ? "SPOKEN" as const : "DTMF" as const }));
+        const { statement, outcome } = await this.statements.record(tx, { org: loaded.org, caseId: loaded.caseId, person: loaded.person,
+          channel: attempt.channel === "CALLBACK" ? "CALLBACK" : "CALL", contactRef: attempt.id, answers, identityTier: loaded.person.identityTier, now });
+        save({ ...attempt, outcome: "READBACK_COMPLETE", script: { ...script, step: "CONSENT", statementId: statement.id } });
+        loaded.person = { ...loaded.person, heardAt: loaded.person.heardAt ?? now, contactStatus: outcome.contactStatus };
+        this.savePerson(loaded);
+        this.audit(tx, loaded.org, loaded.caseId, "HEIR_READBACK_COMPLETE", loaded.person.id, now);
+        return reply("CONSENT");
+      };
       if (script.step === "OPENING") {
         if (digits === "9" || digits === "0") {
           // Later, or a person later: the answers are never recorded; "0" queues a central operator call.
@@ -300,13 +318,17 @@ export class Outreach {
           const last = (await tx.list<Statement>(casePath(loaded.org, loaded.caseId) + "/statements", { filters: [["personId", "==", loaded.person.id]], limit: 100 }))
             .sort((a, b) => a.version - b.version).at(-1);
           const key = (code: string) => String({ NONE: 1, MISSING_PERSON: 2, WRONG: 2, DISPUTE: 3 }[last?.answers.find(item => item.itemCode === code)?.value as "NONE"] ?? 1);
-          save({ ...attempt, dpdp, endedAt: now, script: { step: "DONE", answers: {} } });
-          return { prompt: "STATUS_BACK", done: true, answers: { missing: key("ANYONE_MISSING"), wrong: key("ANYONE_WRONG") } };
+          save({ ...attempt, dpdp, outcome: "READBACK_COMPLETE", script: { step: "TAKEBACK", answers: {} } });
+          return { prompt: "STATUS_BACK", done: false, answers: { missing: key("ANYONE_MISSING"), wrong: key("ANYONE_WRONG") } };
         }
+        const people = (await tx.list<Person>(casePath(loaded.org, loaded.caseId) + "/persons", { limit: 41 })).filter(row => row.alive.state !== "DEATH_VERIFIED");
+        const child = (sex: Person["sexReported"]) => people.filter(row => row.relationToDeceased.kin === "CHILD" && !row.relationToDeceased.via && row.sexReported === sex).length;
+        const family = { sons: child("M"), daughters: child("F"), spouses: people.filter(row => row.relationToDeceased.kin === "SPOUSE" && !row.relationToDeceased.via).length, others: 0 };
+        family.others = people.length - family.sons - family.daughters - family.spouses;
         save({ ...attempt, dpdp, script: { ...script, step: "MISSING" } });
         loaded.person = consented;
         this.savePerson(loaded);
-        return reply("MISSING");
+        return { ...reply("MISSING"), family };
       }
       if (script.step === "MISSING" || script.step === "WRONG") {
         const value = (script.step === "MISSING" ? itemAnswer : wrongAnswer)[digits];
@@ -318,17 +340,37 @@ export class Outreach {
       if (script.step === "READBACK") {
         if (digits === "2") { save({ ...attempt, script: { step: "MISSING", answers: {} } }); return reply("MISSING"); }
         if (digits !== "1") return reply("READBACK");
-        // V2: only this completed readback marks the heir heard. The statement and its log leaf are written in the same transaction.
-        const answers = (["MISSING", "WRONG"] as const).filter(item => script.answers[item]).map(item => ({
-          itemCode: item === "MISSING" ? "ANYONE_MISSING" : "ANYONE_WRONG", value: script.answers[item]!,
-          mode: script.spoken?.includes(item) ? "SPOKEN" as const : "DTMF" as const }));
-        const { statement, outcome } = await this.statements.record(tx, { org: loaded.org, caseId: loaded.caseId, person: loaded.person,
-          channel: attempt.channel === "CALLBACK" ? "CALLBACK" : "CALL", contactRef: attempt.id, answers, identityTier: loaded.person.identityTier, now });
-        save({ ...attempt, outcome: "READBACK_COMPLETE", script: { ...script, step: "CONSENT", statementId: statement.id } });
-        loaded.person = { ...loaded.person, heardAt: loaded.person.heardAt ?? now, contactStatus: outcome.contactStatus };
+        // A clean yes must be proven. Anything else is recorded at once: no one has to pass a test to object.
+        const spoken = Boolean(script.spoken?.length);
+        if (!spoken && script.answers.MISSING === "NONE" && script.answers.WRONG === "NONE") {
+          save({ ...attempt, script: { ...script, step: "CHECK", misses: 0 } });
+          return ask(checkKey(attempt.id));
+        }
+        return heard();
+      }
+      if (script.step === "TAKEBACK") {
+        // A yes can always be taken back, by the person who gave it, with one key and no reason.
+        save({ ...attempt, endedAt: now, script: { step: "DONE", answers: {} } });
+        if (digits !== "3") return reply("DONE");
+        const { outcome } = await this.statements.record(tx, { org: loaded.org, caseId: loaded.caseId, person: loaded.person, channel: "CALLBACK", contactRef: attempt.id,
+          answers: [{ itemCode: "ANYONE_WRONG", value: "DISPUTE", mode: "DTMF" }], identityTier: loaded.person.identityTier, now });
+        loaded.person = { ...loaded.person, contactStatus: outcome.contactStatus };
         this.savePerson(loaded);
-        this.audit(tx, loaded.org, loaded.caseId, "HEIR_READBACK_COMPLETE", loaded.person.id, now);
-        return reply("CONSENT");
+        this.audit(tx, loaded.org, loaded.caseId, "HEIR_TOOK_BACK_YES", loaded.person.id, now);
+        return reply("OBJECTED");
+      }
+      if (script.step === "CHECK") {
+        const key = checkKey(attempt.id);
+        if (digits === String(key)) return heard();
+        if (!script.misses) { save({ ...attempt, script: { ...script, misses: 1 } }); return ask(key); }
+        // Nothing is recorded as agreed. The ladder carries on and a person goes to explain face to face.
+        save({ ...attempt, outcome: "NOT_UNDERSTOOD", endedAt: now, script: { step: "DONE", answers: {} } });
+        if (!loaded.person.heardAt && ["NOT_STARTED", "IN_PROGRESS", "HEARD_NOT_CONFIRMED"].includes(loaded.person.contactStatus)) {
+          loaded.person = { ...loaded.person, contactStatus: "HEARD_NOT_CONFIRMED", channelPlan: "IN_PERSON_DAY0" };
+          this.savePerson(loaded);
+        }
+        this.audit(tx, loaded.org, loaded.caseId, "HEIR_YES_NOT_PROVEN", loaded.person.id, now);
+        return { prompt: "NOT_CONFIRMED_GOODBYE", done: true };
       }
       if (digits !== "1" && digits !== "2") return reply("CONSENT");
       save({ ...attempt, endedAt: now, script: { ...script, step: "DONE", consent: digits === "1" } });
@@ -343,7 +385,7 @@ export class Outreach {
           receipt = () => this.statements.sendReceipt(point, statement, token);
         }
       }
-      return reply("DONE");
+      return reply(Object.values(script.answers).some(value => value !== "NONE") ? "OBJECTED" : "DONE");
     });
     if (receipt) await receipt();
     return reply;
@@ -357,7 +399,7 @@ export class Outreach {
       const now = this.core.clock();
       // A replayed or late status never rewrites a call that already ended; the ladder is still re-planned.
       if (!attempt.endedAt) {
-        const outcome = statusOutcome[body.status] ?? (["READBACK_COMPLETE", "PRESSED_9_LATER", "ANSWERED_ABANDONED"].includes(attempt.outcome) ? attempt.outcome : "ANSWERED_ABANDONED");
+        const outcome = statusOutcome[body.status] ?? (["READBACK_COMPLETE", "PRESSED_9_LATER", "ANSWERED_ABANDONED", "NOT_UNDERSTOOD"].includes(attempt.outcome) ? attempt.outcome : "ANSWERED_ABANDONED");
         tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, outcome, endedAt: now });
       }
       return { kind: "LADDER" as const, org: row.org, caseId: row.caseId, personId: row.personId, at: now };
@@ -411,7 +453,7 @@ export class Outreach {
     const sends: (() => Promise<void>)[] = [];
     const channels: Record<string, "SMS_INFO" | "LETTER" | "OPERATOR_CALL"> = {};
     // Stand-in telephony tells no one, so with real data every notice goes by letter instead of a pretend SMS.
-    const reaches = this.telephony.provider !== "FAKE" || !realData(this.core.config.mode);
+    const reaches = this.telephony.sendsSms !== false && (this.telephony.provider !== "FAKE" || !realData(this.core.config.mode));
     for (const person of await tx.list<Person>(casePath(org, caseId) + "/persons", { limit: 41 })) {
       if (person.dnc || person.alive.state === "DEATH_VERIFIED" || (only && !only.has(person.id))) continue;
       const loaded = await this.load(tx, org, caseId, person.id);

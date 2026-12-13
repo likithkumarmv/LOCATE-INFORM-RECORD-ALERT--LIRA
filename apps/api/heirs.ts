@@ -4,7 +4,7 @@ import { deathClaim, type DeathEvidence } from "../../packages/domain/deathClaim
 import { siblingCompare } from "../../packages/domain/siblingCompare.js";
 import { branchOf, succession } from "../../packages/domain/succession.js";
 import type { Reader } from "../../packages/firebase/store.js";
-import { projectProtected, seesProtected } from "../../packages/domain/protected.js";
+import { maskDuress, projectProtected, seesProtected } from "../../packages/domain/protected.js";
 import { casePath, caseRoles, Core, orgPath, type Context, type Scope, type WriteInput } from "./core.js";
 import { digest } from "./integrity.js";
 
@@ -29,6 +29,9 @@ export const personView = (row: Person) => ({
   language: row.language, channelPlan: row.channelPlan, contactStatus: row.contactStatus, identityTier: row.identityTier,
   ...(row.heardAt ? { heardAt: row.heardAt } : {}), dnc: row.dnc, flags: row.flags, version: row.version,
 });
+
+/** A death typed by one person never takes anyone off the contact list; only the two-person death claim can. */
+const reported = (alive: Person["alive"]["state"]) => alive === "DEATH_VERIFIED" ? "REPORTED_DECEASED" as const : alive;
 
 /** M1: family graph intake, open questions, the over-inclusive contact list, sibling lists and death claims. */
 export class Heirs {
@@ -55,7 +58,7 @@ export class Heirs {
       const people: Person[] = input.people.map(row => ({
         id: ids.get(row.token)!, displayToken: row.token,
         relationToDeceased: { kin: row.kin, ...(row.via ? { via: ids.get(row.via)! } : {}), label: row.label, claim: "REPORTED_CLAIM", evidence: [] },
-        sexReported: row.sex, alive: { state: row.alive }, minor: row.minor,
+        sexReported: row.sex, alive: { state: reported(row.alive) }, minor: row.minor,
         ...(row.guardian ? { guardianPersonId: ids.get(row.guardian)! } : {}),
         // A guardian who is also the applicant has an interest of their own in the minor's answers.
         guardianConflict: Boolean(row.guardian && input.people.find(other => other.token === row.guardian)?.isApplicant),
@@ -94,7 +97,7 @@ export class Heirs {
       const person: Person = {
         id: this.core.ids(), displayToken: token,
         relationToDeceased: { kin: input.kin, ...(via ? { via: via.id } : {}), label: input.kin.toLowerCase(), claim: "REPORTED_CLAIM", evidence: [] },
-        sexReported: input.sex, alive: { state: input.alive }, minor: input.minor, guardianConflict: false, isApplicant: false, protected: false, language: input.language,
+        sexReported: input.sex, alive: { state: reported(input.alive) }, minor: input.minor, guardianConflict: false, isApplicant: false, protected: false, language: input.language,
         channelPlan: input.elderly || !input.ownPhone ? "IN_PERSON_DAY0" : "LIVE_CALL_FIRST",
         contactStatus: "NOT_STARTED", identityTier: "NONE", dnc: false, flags: [], ownPhone: input.ownPhone, elderly: input.elderly, version: 1,
       };
@@ -114,6 +117,8 @@ export class Heirs {
       const daughters = input.daughters ? { ...family.answers.daughters, ...input.daughters } : family.answers.daughters;
       ctx.tx.put(familyPath(ctx.org, scope.id), { ...family, answers: { ...family.answers, ...input, ...(daughters ? { daughters } : {}) },
         version: family.version + 1, updatedAt: ctx.now });
+      // A new answer (a will, a religion) can change who must be asked: the old list is not kept.
+      ctx.tx.remove(rulesPath(ctx.org, scope.id));
       const next = this.touch(ctx);
       this.core.audit(ctx, "FAMILY_ANSWERS_RECORDED");
       return { id: scope.id, status: "ANSWERS_RECORDED", version: next.version };
@@ -162,7 +167,7 @@ export class Heirs {
     const { rows, role, now } = await this.core.read(scope, async (_row, reader, now, member) =>
       ({ rows: await this.persons(reader, scope.org, scope.id), role: member.role, now }), readers);
     await this.auditProtected(scope, role, rows.filter(row => row.protected).map(row => row.id));
-    return { items: rows.map(row => projectProtected(personView(row), role)), checkedAt: now };
+    return { items: rows.map(row => projectProtected(personView(maskDuress(row, role)), role)), checkedAt: now };
   }
 
   async person(scope: Scope, personId: string) {
@@ -172,7 +177,7 @@ export class Heirs {
       return { row, member };
     }, readers);
     if (row.protected) await this.auditProtected(scope, member.role, [row.id]);
-    return projectProtected(personView(row), member.role);
+    return projectProtected(personView(maskDuress(row, member.role)), member.role);
   }
 
   /** S03: every view of a protected heir's full record by central staff leaves an audit entry. */
@@ -200,19 +205,22 @@ export class Heirs {
   async deathClaim(scope: Scope, request: WriteInput, personId: string, input: DeathEvidence & { certificate?: Pointer }) {
     return this.updatePerson(scope, request, personId, "DEATH_CLAIM_RECORDED", async (row, ctx) => {
       const people = await this.persons(ctx.tx, ctx.org, scope.id);
+      if (row.heardAt && ctx.member.role !== "CENTRAL_REVIEWER") throw block("PERSON_ANSWERED_ALIVE");
       const outcome = deathClaim(row, people, input);
+      const second = ctx.member.role === "CENTRAL_REVIEWER" && Boolean(row.alive.claimBy) && row.alive.claimBy !== ctx.member.uid;
+      if (outcome.state === "DEATH_VERIFIED" && !second) outcome.state = "REPORTED_DECEASED";
       const flags = outcome.state === "DEATH_VERIFIED" ? row.flags.filter(flag => flag !== "DEATH_CLAIM_UNVERIFIED")
         : [...new Set([...row.flags, "DEATH_CLAIM_UNVERIFIED" as const])];
       // shortcut: alerts are queued as records here; delivery arrives with the Alert milestone (M8).
       const claimId = this.core.ids();
       ctx.tx.create(casePath(ctx.org, scope.id) + "/deathClaims/" + claimId, { id: claimId, personId, ...outcome, at: ctx.now, by: ctx.member.uid });
       return { ...row, flags, alive: { state: outcome.state, claimBy: ctx.member.uid, ...(input.certificate ? { evidence: [input.certificate] } : {}) } };
-    });
+    }, [...new Set<Role>([...caseRoles, "CENTRAL_REVIEWER"])]);
   }
 
   private async updatePerson(scope: Scope, request: WriteInput, personId: string, status: string,
-    change: (row: Person, ctx: Context) => Person | Promise<Person>) {
-    return this.core.write(scope, request, { roles: caseRoles, match: true, open: true, case: scope.id }, async ctx => {
+    change: (row: Person, ctx: Context) => Person | Promise<Person>, roles: Role[] = caseRoles) {
+    return this.core.write(scope, request, { roles, match: true, open: true, case: scope.id }, async ctx => {
       const path = personsPath(ctx.org, scope.id) + "/" + personId;
       const row = await ctx.tx.get<Person>(path);
       if (!row) throw hidden();

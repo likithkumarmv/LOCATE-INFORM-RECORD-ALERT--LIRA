@@ -16,7 +16,7 @@ export interface Config {
   hosts: string[]; origins: string[]; cursorSecret: string;
   raw: boolean; reports: boolean; numeric: boolean; sandbox: boolean; gemini: boolean;
   geminiKey?: string; geminiModel?: string; desk?: DeskApproval;
-  ocr?: { apiKey: string; model: string }; upi?: { vpa: string; payee: string }; requireRetainer?: boolean; superflow?: { url: string; secret: string }; callbackSecret?: string; cronSecret?: string;
+  ocr?: { apiKey: string; model: string }; upi?: { vpa: string; payee: string }; testPayBase?: string; speakKey?: string; neo4j?: { uri: string; user: string; password: string; database: string }; requireRetainer?: boolean; superflow?: { url: string; secret: string }; callbackSecret?: string; cronSecret?: string;
   lyzr?: { apiKey: string; agentId: string; callLimit: number };
   /** Real calls through Bolna, to listed numbers only, never in a mode that holds real applicants. */
   bolna?: { apiKey: string; agentId: string; allowed: string[] };
@@ -149,7 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   let live: Config["ai"]["live"];
   if (flag("LIRA_AI_SYNTHETIC_LIVE")) {
     const agentIds: Partial<Record<AgentKey | UpgradeAgentKey, string>> = {};
-    for (const key of ["objector", "staff_explainer", "script_checker", "doc_reader_assist", "referral_drafter", "doc_crosschecker", "gap_audit", "voice_triage", "bank_objector", "price_narrator", "resolution_guide"] as const) {
+    for (const key of ["objector", "staff_explainer", "script_checker", "doc_reader_assist", "referral_drafter", "doc_crosschecker", "gap_audit", "voice_triage", "bank_objector", "price_narrator", "resolution_guide", "case_planner", "missing_heir"] as const) {
       const value = env["LIRA_LYZR_AGENT_" + key.toUpperCase()];
       if (value) agentIds[key] = value;
     }
@@ -216,6 +216,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     // Upgrade settings. OCR sends a record image outside, so it stays off wherever real applicants are held.
     ocr: env.LIRA_OCR_GEMINI_KEY && !realData(mode) ? { apiKey: env.LIRA_OCR_GEMINI_KEY, model: env.LIRA_OCR_MODEL ?? "gemini-2.5-flash-lite" } : undefined,
+    neo4j: env.NEO4J_URI && env.NEO4J_PASSWORD && !realData(mode) && !(env.CI && env.CI !== "false") ? { uri: env.NEO4J_URI, user: env.NEO4J_USERNAME ?? "neo4j", password: env.NEO4J_PASSWORD, database: env.NEO4J_DATABASE ?? "neo4j" } : undefined,
+    speakKey: realData(mode) || (env.CI && env.CI !== "false") ? undefined : env.LIRA_SARVAM_API_KEY,
     upi: /^[\w.-]{2,64}@[A-Za-z]{2,32}$/.test(env.LIRA_UPI_VPA ?? "") ? { vpa: env.LIRA_UPI_VPA!, payee: env.LIRA_UPI_PAYEE_NAME ?? "LiRA Land Desk" } : undefined,
     requireRetainer: env.LIRA_REQUIRE_RETAINER === "true",
     superflow: /^https:\/\//.test(env.LIRA_SUPERFLOW_WEBHOOK_URL ?? "") && (env.LIRA_SUPERFLOW_SECRET ?? "").length >= 16 ? { url: env.LIRA_SUPERFLOW_WEBHOOK_URL!, secret: env.LIRA_SUPERFLOW_SECRET! } : undefined,

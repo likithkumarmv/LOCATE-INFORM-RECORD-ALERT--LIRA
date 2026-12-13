@@ -1,3 +1,4 @@
+import type { FamilyCounts } from "../api/adapters/telephony/callScript.js";
 import { timingSafeEqual } from "node:crypto";
 /**
  * Staff web desk, demo only: serves the pages, forwards staff API calls to the real API in-process, and plays the fake phones.
@@ -6,6 +7,7 @@ import { timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { networkInterfaces } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { deleteApp } from "firebase-admin/app";
 import { firebaseServices } from "../../packages/firebase/admin.js";
@@ -19,6 +21,7 @@ import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telepho
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
 import { TwilioTelephony, twiml } from "../api/adapters/telephony/twilio.js";
 import { MockPhone, type Persona } from "../mock-phone/index.js";
+import { callerIp, createGuard, puzzled } from "./guard.js";
 import { demoOrg, demoPassword, seed } from "../../fixtures/seed.js";
 import { firebaseAccounts, type Accounts } from "./accounts.js";
 
@@ -57,7 +60,9 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   const real = twilio ?? bolna;
   const telephony = real ?? new FakeTelephony(config.webhookToken), tasks = new StoreTaskQueue(store);
   // The demo clock starts at 10:30 IST today (inside the calling window) and only jumps forward.
-  let skew = Date.parse(new Date().toISOString().slice(0, 10) + "T05:00:00.000Z") - Date.now();
+  // Online with a real phone line the clock is the real one, so nobody is rung at night.
+  const live = Boolean(real) && hosted;
+  let skew = live ? 0 : Date.parse(new Date().toISOString().slice(0, 10) + "T05:00:00.000Z") - Date.now();
   const clock = () => new Date(Date.now() + skew).toISOString();
   const app = await buildApp({ config: inner, store, auth, telephony, tasks, clock, rate: 2000 });
   const phone = new MockPhone(app, telephony, config.webhookToken, new Proxy({}, { get: (_target, number) => personaFor(String(number)) }));
@@ -81,7 +86,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     for (let step = 0; step < 500; step++) {
       const next = (await tasks.pending()).filter(task => Date.parse(task.at) <= end).sort((a, b) => a.at.localeCompare(b.at))[0];
       // Never jump the clock while a real phone is ringing, or the ladder would ring it again.
-      if (!next || (real?.live.length && next.at > clock())) break;
+      if (!next || ((live || real?.live.length) && next.at > clock())) break;
       skew = Math.max(skew, Date.parse(next.at) - Date.now());
       await runDue();
       if (practice) await phone.run();
@@ -140,15 +145,19 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     }
     const result = await hook("gather", { attemptToken, ...(digits === undefined ? {} : { digits }) });
     if (result.statusCode >= 300) throw new LiRAError(404, "NOT_FOUND");
-    const { prompt, answers } = result.json() as { prompt: string; answers?: { missing: string; wrong: string } };
+    const { prompt, answers, family } = result.json() as { prompt: string; answers?: { missing: string; wrong: string }; family?: FamilyCounts };
+    if (call && family) call.family = family;
     if (call && answers) call.answers = answers;
     if (call) call.prompt = prompt;
     const action = config.twilio!.publicUrl + "/desk/twilio/gather?call=" + encodeURIComponent(attemptToken);
-    return reply(response, 200, "text/xml; charset=utf-8", twiml(prompt, action, call?.answers, phone, call?.language));
+    return reply(response, 200, "text/xml; charset=utf-8", twiml(prompt, action, call?.answers, phone, call?.language, call?.family));
   }
 
+  const guard = createGuard();
   const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer) => {
     response.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY", "referrer-policy": "no-referrer", "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), payment=(), geolocation=(self)", ...(hosted ? { "strict-transport-security": "max-age=31536000; includeSubDomains" } : {}),
       "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
     response.end(body);
   };
@@ -182,7 +191,32 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     return uid;
   }
 
+  /** A signature alone is not enough to place calls: a removed or read-only member holds a valid one too. */
+  async function caller(request: IncomingMessage) {
+    const uid = await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
+    const member = await store.get<{ role: string; active: boolean }>(orgPath(demoOrg) + "/members/" + uid);
+    if (!member?.active || !["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"].includes(member.role)) throw new LiRAError(403, "FORBIDDEN");
+  }
+
+  /** The page a phone opens from a test QR. Plain HTML, no script, no personal data, and it says TEST everywhere. */
+  async function payPage(request: IncomingMessage, response: ServerResponse) {
+    const token = /^\/pay\/([0-9a-f]{32})$/.exec(request.url ?? "")?.[1];
+    if (!token) return json(response, 404, { error: { code: "NOT_FOUND" } });
+    const outcome = request.method === "POST" ? new URLSearchParams((await body(request)).toString()).get("outcome") : null;
+    const result = await app.inject({ method: outcome ? "POST" : "GET", url: "/v1/public/test-pay/" + token, headers: { host: hosted ? config.hosts[0]! : "127.0.0.1" }, ...(outcome ? { payload: { outcome } } : {}) });
+    if (result.statusCode >= 300) return json(response, 404, { error: { code: "NOT_FOUND" } });
+    const { amountInr, status } = result.json() as { amountInr: number; status: string };
+    const state = status === "TEST_PAID" ? "<h2 class=ok>✓ Test payment successful</h2><p>Reference TEST-" + token.slice(0, 12).toUpperCase() + "</p>"
+      : status === "TEST_FAILED" ? "<h2 class=bad>✕ Test payment failed</h2>"
+      : "<form method=post><button name=outcome value=SUCCESS>Pay (test success)</button><button class=alt name=outcome value=FAILURE>Fail (test)</button></form>";
+    return reply(response, 200, "text/html; charset=utf-8", "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>LiRA test payment</title>"
+      + "<style>body{font-family:system-ui;background:#f4efe3;color:#1d2b22;margin:0;padding:24px;text-align:center}.band{background:#b3461f;color:#fff;padding:12px;border-radius:10px;font-weight:700}"
+      + "h1{font-size:3rem;margin:24px}button{display:block;width:100%;max-width:340px;margin:12px auto;padding:16px;font-size:1.1rem;border:0;border-radius:12px;background:#1f5f7a;color:#fff}.alt{background:#8a7a5c}.ok{color:#14606e}.bad{color:#b3461f}</style>"
+      + "<div class=band>TEST MODE — NO MONEY MOVES</div><p>LiRA Land Desk</p><h1>₹" + Number(amountInr) + "</h1>" + state + "<p>ಇದು ಪರೀಕ್ಷಾ ಪಾವತಿ. ಹಣ ವರ್ಗಾವಣೆ ಆಗುವುದಿಲ್ಲ.</p>");
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse) {
+    if (request.url?.startsWith("/pay/")) return payPage(request, response);
     // Before the browser checks: Twilio is not a browser, and every one of these requests must be signed.
     const callback = /^\/desk\/twilio\/(voice|gather|status)\?/.exec(request.url ?? "");
     if (twilio && callback && request.method === "POST") return twilioHook(twilio, callback[1]!, request, response);
@@ -202,7 +236,24 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     if (!known || (request.headers.origin && request.headers.origin !== (hosted && !loopbackHost(host) ? "https://" : "http://") + host)) {
       return json(response, 403, { error: { code: "INVALID_INGRESS" } });
     }
+    // Plain http never carries a password or a record.
+    if (hosted && request.headers["x-forwarded-proto"] === "http") {
+      response.writeHead(308, { location: "https://" + host + (request.url ?? "/") });
+      return response.end();
+    }
     const url = new URL(request.url ?? "/", "http://desk.invalid");
+    const ip = callerIp(request, hosted);
+    if (request.method === "GET" && url.pathname === "/desk/challenge") { guard.limit("puzzle:" + ip, 60); return json(response, 200, guard.puzzle()); }
+    // The router decodes %6C and friends, so the guards must look at the same path the router will.
+    let asked = url.pathname;
+    try { asked = decodeURIComponent(asked); } catch { /* a broken escape reaches no route */ }
+    if (request.method === "GET" && asked.startsWith("/v1/public/")) guard.limit("get:" + ip, 120);
+    if (request.method === "POST") {
+      if (url.pathname === "/desk/login") { guard.limit("login:" + ip, 10); guard.limit("login:all", 300); }
+      if (url.pathname === "/desk/reset") { guard.limit("reset:" + ip, 3); guard.limit("reset:all", 30, 60); }
+      if (asked.startsWith("/v1/public/")) guard.limit("post:" + ip, 30);
+      if (puzzled.includes(asked)) guard.proof(request.headers["x-lira-proof"]);
+    }
     const method = request.method === "POST" || request.method === "PATCH" ? request.method : "GET";
     if (method === "GET" && !url.pathname.startsWith("/v1/") && !url.pathname.startsWith("/desk/")) {
       const path = resolve(site, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
@@ -234,7 +285,8 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       return json(response, 200, { uid: await addStaff(store, accounts, emailFrom(given.email), given.role as StaffRole, by) });
     }
     if (method === "POST" && (url.pathname === "/desk/calls" || url.pathname === "/desk/calls/sync")) {
-      await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
+      if (canCall) await caller(request);
+      else await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
       return json(response, 200, url.pathname === "/desk/calls" ? await playCalls() : await syncCalls());
     }
     if (url.pathname === "/v1/internal/cron/tick" && request.method === "POST") {
@@ -252,7 +304,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       const value = request.headers[name];
       if (typeof value === "string") headers[name] = value;
     }
-    const result = await app.inject({ method, url: url.pathname + url.search, headers, ...(method !== "GET" ? { payload: await body(request) } : {}) });
+    const result = await app.inject({ method, url: url.pathname + url.search, headers, ...(hosted ? { remoteAddress: ip } : {}), ...(method !== "GET" ? { payload: await body(request) } : {}) });
     reply(response, result.statusCode, String(result.headers["content-type"] ?? "application/json"), result.rawPayload);
   }
 
@@ -262,7 +314,11 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       json(response, error instanceof LiRAError ? error.status : 500, { error: { code: error instanceof LiRAError ? error.code : "INTERNAL_ERROR" } });
     });
   });
-  return { server, close: async () => { server.closeAllConnections(); server.close(); await app.close(); } };
+  // For a phone on the same Wi-Fi: a second listener that can serve the test page and nothing else.
+  const payServer = createServer((request, response) => {
+    payPage(request, response).catch(() => { if (!response.headersSent) json(response, 500, { error: { code: "INTERNAL_ERROR" } }); });
+  });
+  return { server, payServer, close: async () => { server.closeAllConnections(); server.close(); payServer.closeAllConnections(); payServer.close(); await app.close(); } };
 }
 
 if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
@@ -287,10 +343,13 @@ if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
       await firebase.store.transaction(async tx => { tx.put(orgPath(demoOrg) + "/members/" + uid, { uid, role, active: true }); });
     }
   }
-  const desk = await createDesk({ config, store: firebase.store, auth: firebase.tokenAuth, accounts });
   const port = Number(process.env.PORT ?? process.env.LIRA_DESK_WEB_PORT ?? "4310");
   // Open to the network only when a public host name is allowed.
   const online = hosted && !config.hosts.every(loopbackHost);
+  const lan = online ? undefined : Object.entries(networkInterfaces()).filter(([name]) => !/vEthernet|WSL|Virtual|VMware|Docker/i.test(name)).flatMap(([, list]) => list ?? []).find(item => item.family === "IPv4" && !item.internal && /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(item.address))?.address;
+  if (lan) config.testPayBase = "http://" + lan + ":" + (port + 1);
+  const desk = await createDesk({ config, store: firebase.store, auth: firebase.tokenAuth, accounts });
+  if (lan) desk.payServer.listen(port + 1, lan);
   desk.server.listen(port, online ? "0.0.0.0" : "127.0.0.1", () => console.log("\nLiRA staff desk on " + (online ? "port " + port : "http://127.0.0.1:" + port) + "\nPress Ctrl+C to stop."));
   const stop = () => { void desk.close().then(() => deleteApp(firebase.app)); };
   process.once("SIGINT", stop);

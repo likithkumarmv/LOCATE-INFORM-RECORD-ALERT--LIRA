@@ -1,14 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { callLanguage, callScript, clips, type CallLanguage, type Lines } from "./callScript.js";
+import { callLanguage, callScript, clips, familyLine, type CallLanguage, type FamilyCounts, type Lines } from "./callScript.js";
 import { FakeTelephony } from "./fake.js";
 import type { LiveCall } from "./bolna.js";
 
 /** Real voice calls through Twilio, only to numbers listed by the owner of the deployment (docs/TWILIO.md). */
 export interface TwilioSettings { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; sarvamKey?: string }
-export interface TwilioCall extends LiveCall { language?: CallLanguage; prompt?: string; answers: { missing?: string; wrong?: string }; reported?: boolean }
+export interface TwilioCall extends LiveCall { language?: CallLanguage; prompt?: string; answers: { missing?: string; wrong?: string }; family?: FamilyCounts; reported?: boolean }
 
 export class TwilioTelephony extends FakeTelephony {
+  readonly sendsSms = false;
   readonly live: TwilioCall[] = [];
   /** Sarvam recordings of the fixed script, by clip id. No case data is ever in them. */
   private readonly recordings = new Map<string, Buffer>();
@@ -100,26 +101,27 @@ const say = (voice: string, text: string) => '<Say voice="Google.' + voice + '-S
 function linesFor(prompt: keyof Lines | "STATUS_BACK", lines: Lines, answers: TwilioCall["answers"]) {
   if (prompt !== "READBACK_CONFIRM" && prompt !== "STATUS_BACK") return [lines[prompt] as string];
   const missing = lines.missing[Number(answers.missing) - 1], wrong = lines.wrong[Number(answers.wrong) - 1];
-  return missing && wrong ? [lines.youSaid, missing, wrong, prompt === "STATUS_BACK" ? lines.CLOSE_RECEIPT_AND_LEGAL_AID : lines.READBACK_CONFIRM] : undefined;
+  return missing && wrong ? [lines.youSaid, missing, wrong, prompt === "STATUS_BACK" ? lines.CHANGE_PRESS_3 : lines.READBACK_CONFIRM] : undefined;
 }
 
 /**
  * The instructions for one step, spoken from the heir's-language recordings when there are any, otherwise in
  * Kannada then English. Silence repeats the question once, then ends the call without recording an answer.
  */
-export function twiml(prompt: string, action: string, answers: TwilioCall["answers"] = {}, phone?: TwilioTelephony, language?: CallLanguage) {
+export function twiml(prompt: string, action: string, answers: TwilioCall["answers"] = {}, phone?: TwilioTelephony, language?: CallLanguage, family?: FamilyCounts) {
+  const told = (lang: CallLanguage, lines: string[] | undefined) => lines && family && prompt === "ITEM_ANYONE_MISSING" ? [familyLine(lang, family), ...lines] : lines;
   const step = (prompt === "STATUS_BACK" || prompt in callScript.en ? prompt : "LATER_GOODBYE") as keyof Lines | "STATUS_BACK";
-  const own = language && linesFor(step, callScript[language], answers);
+  const own = language && told(language, linesFor(step, callScript[language], answers));
   const urls = own && phone?.playlist(language, own);
   let voiced: string;
   if (urls) voiced = urls.map(url => "<Play>" + xml(url) + "</Play>").join("");
   else {
-    const kannada = linesFor(step, callScript.kn, answers), english = linesFor(step, callScript.en, answers);
+    const kannada = told("kn", linesFor(step, callScript.kn, answers)), english = told("en", linesFor(step, callScript.en, answers));
     // Without both answers there is nothing to read back, so stop here.
     if (!kannada || !english) return "<Response><Hangup/></Response>";
     voiced = say("kn-IN", kannada.join(" ")) + say("en-IN", english.join(" "));
   }
-  if (step === "CLOSE_RECEIPT_AND_LEGAL_AID" || step === "LATER_GOODBYE" || step === "STATUS_BACK") return "<Response>" + voiced + "<Hangup/></Response>";
+  if (["CLOSE_RECEIPT_AND_LEGAL_AID", "LATER_GOODBYE", "NOT_CONFIRMED_GOODBYE", "OBJECTION_NOT_FILED"].includes(step)) return "<Response>" + voiced + "<Hangup/></Response>";
   const ask = '<Gather input="dtmf" numDigits="1" timeout="8" action="' + xml(action) + '">' + voiced + "</Gather>";
   return "<Response>" + ask + ask + "<Hangup/></Response>";
 }

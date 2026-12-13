@@ -94,7 +94,8 @@ test("T43/V5 an against-interest answer needs a second, separate private contact
   assert.equal(judge({ ...draft("visit-1", "2026-12-09T05:00:00.000Z"), history: [] }).status, "PENDING_PRIVATE_CONFIRMATION");
   assert.equal(judge(draft("visit-1", "2026-12-11T05:00:00.000Z")).status, "PENDING_PRIVATE_CONFIRMATION", "same contact");
   assert.equal(judge(draft("visit-2", "2026-12-09T09:00:00.000Z")).status, "PENDING_PRIVATE_CONFIRMATION", "same day, double submission");
-  const later = judge(draft("visit-2", "2026-12-10T05:00:00.000Z"));
+  const later = judge(draft("visit-2", "2026-12-23T05:00:00.000Z"));
+  assert.equal(judge(draft("visit-2", "2026-12-22T05:00:00.000Z")).status, "PENDING_PRIVATE_CONFIRMATION", "inside the 14 day wait");
   assert.equal(later.status, "RECORDED");
   assert.equal(later.noLegalEffectNote, true, "V6: a relinquishment wish never has legal effect");
 });

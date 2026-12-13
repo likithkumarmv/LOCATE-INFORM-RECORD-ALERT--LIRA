@@ -1,4 +1,6 @@
 import { block, conflict, hidden } from "../../packages/contracts/errors.js";
+import { statusAfterOptOut } from "../../packages/domain/invariants.js";
+import { digest } from "./integrity.js";
 import type { ContactPoint, Person, ProvenanceSource } from "../../packages/contracts/model.js";
 import { counts, dncDays, normalizeNumber, reuseWindowDays } from "../../packages/domain/numberProvenance.js";
 import type { ContactKeys } from "../../packages/domain/ports.js";
@@ -66,6 +68,11 @@ export class Contacts {
         counts: !blockReason && counts(merged), blocked: Boolean(blockReason), ...(blockReason ? { blockReason } : {}),
         registeredForReadback: false, hint: blockReason ? "" : normalized.slice(-2), createdAt: existing?.createdAt ?? ctx.now,
       };
+      // Families do share phones, so this is a question for two people rather than a refusal.
+      const other = sameNumber.find(point_ => point_.caseId === scope.id && point_.personId !== personId);
+      const flagId = other && !blockReason ? digest(["SHARED_NUMBER", [other.personId, personId].sort()]).slice(0, 24) : undefined;
+      const flagPath = casePath(ctx.org, scope.id) + "/flags/" + flagId;
+      if (flagId && !await ctx.tx.get(flagPath)) ctx.tx.create(flagPath, { id: flagId, kind: "SHARED_NUMBER", raisedBy: "RULES", persons: [other!.personId, personId], evidence: [], createdAt: ctx.now });
       ctx.tx.put(vault(ctx.org) + "/" + id, point);
       const flags = new Set(row.flags);
       if (point.counts) flags.delete("SINGLE_SOURCE_NUMBER"); else if (!blockReason) flags.add("SINGLE_SOURCE_NUMBER");
@@ -105,6 +112,8 @@ export class Contacts {
   async optOut(scope: Scope, request: WriteInput, personId: string) {
     return this.core.write(scope, request, { roles: ["OPERATOR", "CENTRAL_REVIEWER"], match: true, open: true, case: scope.id }, async ctx => {
       const row = await this.person(ctx, scope.id, personId);
+      // One desk operator must not be able to silence an heir who already said yes, and with it their right to take it back.
+      if (row.contactStatus === "HEARD_CONFIRMED" && ctx.member.role !== "CENTRAL_REVIEWER") throw block("CENTRAL_REVIEW_REQUIRED");
       const until = addDays(ctx.now, dncDays);
       for (const point of (await this.points(ctx, [["personId", "==", personId]])).filter(point => point.caseId === scope.id)) {
         const path = orgPath(ctx.org) + "/dnc/" + point.lookupHmac;
@@ -115,7 +124,7 @@ export class Contacts {
           ctx.tx.put(vault(ctx.org) + "/" + other.id, { ...other, cipher: "", hint: "", counts: false, blocked: true, blockReason: "DNC" });
         }
       }
-      ctx.tx.put(personPath(ctx.org, scope.id, personId), { ...row, dnc: true, contactStatus: "DECLINED_CONTACT", version: row.version + 1 });
+      ctx.tx.put(personPath(ctx.org, scope.id, personId), { ...row, dnc: true, contactStatus: statusAfterOptOut(row), version: row.version + 1 });
       const next = this.bump(ctx);
       this.core.audit(ctx, "CONTACT_DECLINED", personId);
       return { id: personId, status: "DECLINED_CONTACT", version: next.version };

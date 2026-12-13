@@ -53,12 +53,13 @@ export const contactList = obj({ checkedAt: timestamp, items: list(obj({ id, kin
   counts: T.Boolean(), blocked: T.Boolean(), blockReason: optional(code) }), 50) });
 
 export const outreachView = obj({ checkedAt: timestamp, items: list(obj({ personId: id, token, protected: T.Boolean(),
-  contactStatus: optional(enumeration(contactStatuses)), heard: optional(T.Boolean()), handedOff: optional(T.Boolean()),
+  contactStatus: optional(enumeration(contactStatuses)), heard: optional(T.Boolean()), handedOff: optional(T.Boolean()), next: optional(obj({ code, at: optional(timestamp) })),
   attempts: optional(list(obj({ id, channel: enumeration(attemptChannels), outcome: enumeration(attemptOutcomes), scheduledAt: timestamp }), 100)) }), 40) });
 export const visitInput = obj({ found: T.Boolean(), geoHash: T.String({ pattern: "^[0-9b-hjkmnp-z]{5,9}$" }), photoSha256: T.String({ pattern: "^[a-f0-9]{64}$" }), heirCodeOk: T.Boolean() });
 const attemptToken = T.String({ pattern: "^[A-Za-z0-9_-]{16,128}$" });
 export const gatherInput = obj({ attemptToken, digits: optional(T.String({ pattern: "^[0-9*#]{1,4}$" })), spoken: optional(T.Boolean()) });
-export const gatherReply = obj({ prompt: code, done: T.Boolean(), answers: optional(obj({ missing: code, wrong: code })) });
+export const gatherReply = obj({ prompt: code, done: T.Boolean(), answers: optional(obj({ missing: code, wrong: code })),
+  family: optional(obj({ sons: T.Integer(), daughters: T.Integer(), spouses: T.Integer(), others: T.Integer() })) });
 export const statusInput = obj({ attemptToken, status: enumeration(["completed", "no-answer", "busy", "failed"]) });
 export const smsStatusInput = obj({ attemptToken, status: enumeration(["delivered", "undelivered"]) });
 export const inboundInput = obj({ from: T.String({ minLength: 6, maxLength: 20, pattern: "^[0-9+()\\s.-]+$" }), org: id, kind: enumeration(["MISSED_CALL", "OPT_OUT"]) });

@@ -20,7 +20,7 @@ export function legalGates(input: GateInput) {
     if (input.agricultural) warnings.push("ADVOCATE_REQUIRED_MUSLIM_AGRI_CARVEOUT");
     if (input.willShareOverOneThird) warnings.push("MUSLIM_WILL_ONE_THIRD_CAP");
   }
-  if (law === "CHRISTIAN_ISA_1925" && input.will === "YES") warnings.push("PROBATE_LIKELY_REQUIRED_FLAG");
+  if (law === "CHRISTIAN_ISA_1925" && input.will === "YES") warnings.push("PROBATE_OPTIONAL");
   if (law === "UNCERTAIN") warnings.push("PERSONAL_LAW_UNCONFIRMED");
   if (input.hasMinorHeir) warnings.push("MINOR_COURT_PERMISSION_REQUIRED");
   if (input.notarisedRelinquishment) warnings.push("BLOCKER_REGISTERED_RELEASE_REQUIRED");

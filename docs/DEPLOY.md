@@ -70,6 +70,20 @@ Open http://127.0.0.1:4310. The first start writes the policy packs, creates one
 
 A free service sleeps when idle and takes about a minute to wake: open the link before you present. Use the same `LIRA_CURSOR_SECRET` for the laptop and online, or contact numbers saved by one cannot be read by the other.
 
+## Tonight: what Render will also ask for
+
+Copy these from `backend/.env` on your laptop: `LIRA_LYZR_AGENT_CASE_PLANNER` and the other agent IDs, `NEO4J_URI`, `NEO4J_USERNAME`, `NEO4J_PASSWORD`, `NEO4J_DATABASE`, and `LIRA_SARVAM_API_KEY`. Leave `LIRA_UPI_VPA` empty, or the test QR becomes a real payment link. Add `LIRA_OCR_GEMINI_KEY` if you have the key.
+
+The code on your laptop must be committed and pushed first. After the first deploy, open the link and try: a sample case, "Let the agent work", the bank link, and the test payment.
+
 ## What the public link allows
 
 Anyone with the link sees the sign-in screen and the public pages. Only people an admin has added can open a desk; there are no shared accounts. Judges need their own account: add their email on the Admin page. Lyzr calls are capped by `LIRA_AI_MAX_CALLS_PER_DAY` (100 in `render.yaml`). Real applicants need the legal approvals the API enforces; do not enter real data.
+
+## Due calls need a timer
+
+A sleeping free server places no calls on its own. After deploying, set a free timer (for example cron-job.org) to send, every 10 minutes:
+
+`POST https://<your-address>/v1/internal/cron/tick` with the header `x-cron-secret: <the value of LIRA_CRON_SECRET>`
+
+This also keeps the server awake. Online with a real phone line the clock is the real one, so calls wait for calling hours.
