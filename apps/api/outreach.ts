@@ -314,6 +314,15 @@ export class Outreach {
         const dpdp = { noticeVersion: "dpdp-ivr-v2", language: loaded.person.language ?? "kn", at: now, purposeCodes: ["FAMILY_COMPLETENESS", "STATEMENT_RECORD"] };
         const consented = { ...loaded.person, dpdpConsentAt: loaded.person.dpdpConsentAt ?? now };
         if (attempt.channel === "CALLBACK" && loaded.person.heardAt) {
+          // Never on a shared number: whoever picks up would hear her answers and could change them. A person goes instead.
+          const own = loaded.points.find(row => row.id === attempt.contactPointId);
+          const sharers = own?.lookupHmac ? await tx.list<ContactPoint>(orgPath(loaded.org) + "/contactVault", { filters: [["lookupHmac", "==", own.lookupHmac]], limit: 50 }) : [];
+          if (sharers.some(row => row.caseId === loaded.caseId && row.personId !== loaded.person.id)) {
+            this.attempt(loaded, "OPERATOR_CALL", now);
+            save({ ...attempt, dpdp, outcome: "ANSWERED_ABANDONED", endedAt: now, script: { step: "DONE", answers: {} } });
+            this.savePerson(loaded);
+            return { prompt: "LATER_GOODBYE", done: true };
+          }
           // A heir who calls back hears their own last answers again, on their own number.
           const last = (await tx.list<Statement>(casePath(loaded.org, loaded.caseId) + "/statements", { filters: [["personId", "==", loaded.person.id]], limit: 100 }))
             .sort((a, b) => a.version - b.version).at(-1);
@@ -455,11 +464,11 @@ export class Outreach {
     // Stand-in telephony tells no one, so with real data every notice goes by letter instead of a pretend SMS.
     const reaches = this.telephony.sendsSms !== false && (this.telephony.provider !== "FAKE" || !realData(this.core.config.mode));
     for (const person of await tx.list<Person>(casePath(org, caseId) + "/persons", { limit: 41 })) {
-      if (person.dnc || person.alive.state === "DEATH_VERIFIED" || (only && !only.has(person.id))) continue;
+      if ((person.dnc && person.heardAt) || person.alive.state === "DEATH_VERIFIED" || (only && !only.has(person.id))) continue;
       const loaded = await this.load(tx, org, caseId, person.id);
       const point = this.usable(loaded);
       if (person.protected) channels[person.id] = this.attempt(loaded, "OPERATOR_CALL", now).channel as "OPERATOR_CALL";
-      else if (reaches && point && contactGuard(loaded.attempts, "SMS_INFO", Boolean(person.consentId), this.core.config.ladder)) {
+      else if (!person.dnc && reaches && point && contactGuard(loaded.attempts, "SMS_INFO", Boolean(person.consentId), this.core.config.ladder)) {
         const row = this.attempt(loaded, "SMS_INFO", now, { contactPointId: point.id });
         const token = this.token(loaded, row.id);
         const to = await this.keys.open(point.cipher);

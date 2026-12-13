@@ -56853,6 +56853,9 @@
                 "additionalProperties": false,
                 "type": "object",
                 "properties": {
+                  "namesRemoved": {
+                    "type": "boolean"
+                  },
                   "statement": {
                     "minLength": 10,
                     "maxLength": 1500,

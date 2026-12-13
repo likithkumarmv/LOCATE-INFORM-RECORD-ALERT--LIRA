@@ -103,6 +103,8 @@ export function succession(people: Person[], deceasedSex: Sex, answers: FamilyAn
         const kin = step.person.relationToDeceased.kin;
         if (step.depth === 1 && ((kin === "PARENT" && step.person.sexReported === "M") || kin === "SIBLING")) add(step.person, "CLASS_II_NO_CLASS_I_REACHABLE");
       }
+      // A brother or sister who has died leaves children who stand in the queue behind them.
+      for (const step of steps) if (step.depth === 2 && step.person.relationToDeceased.kin === "CHILD" && steps.some(other => other.person.id === step.person.relationToDeceased.via && other.person.relationToDeceased.kin === "SIBLING")) add(step.person, "CLASS_II_NO_CLASS_I_REACHABLE");
       routing.add("CLASS_II_REVIEW");
     }
   }
@@ -112,6 +114,8 @@ export function succession(people: Person[], deceasedSex: Sex, answers: FamilyAn
     const hasChild = [...listed.values()].some(basis => basis.has("S15_CHILD_OR_BRANCH"));
     if (!hasChild) {
       for (const step of steps) if (step.depth === 1 && ["PARENT", "SIBLING"].includes(step.person.relationToDeceased.kin)) add(step.person, "S15_PARENT_OR_HUSBAND_HEIR_REVIEW");
+      // s.15(1)(b): with no child and no husband, her husband's heirs come next.
+      if (!people.some(person => person.relationToDeceased.kin === "SPOUSE" && !person.relationToDeceased.via && person.alive.state === "ALIVE")) for (const step of steps) if (steps.some(other => other.person.id === step.person.relationToDeceased.via && other.person.relationToDeceased.kin === "SPOUSE")) add(step.person, "S15_PARENT_OR_HUSBAND_HEIR_REVIEW");
       routing.add("S15_SOURCE_OF_PROPERTY_REVIEW");
     }
   }

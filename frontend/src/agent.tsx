@@ -59,12 +59,13 @@ export function MissingHeirCard({ kase }: { kase: Case }) {
   return <Card title={t("missTitle")} tone={open.length ? "bad" : undefined}>
     <p>{t("missIntro")}</p>
     <Form busy={kase.busy} submit="missRead" onSubmit={async values => {
-      const made = await kase.write<{ count: number; readBy: string }>("/missing-heirs", { statement: values.statement, ...(values.speakerToken ? { speakerToken: values.speakerToken } : {}) });
+      const made = await kase.write<{ count: number; readBy: string }>("/missing-heirs", { statement: values.statement, namesRemoved: "namesRemoved" in values, ...(values.speakerToken ? { speakerToken: values.speakerToken } : {}) });
       if (made) { setLast(made); found.reload(); }
       return made;
     }}>
       <Field label="missSpeaker"><Select name="speakerToken" blank options={kase.people.map(person => person.displayToken)} label={value => value} /></Field>
       <Field label="missSaid" wide><textarea name="statement" rows={3} minLength={10} maxLength={1500} required placeholder={t("missExample")} /></Field>
+      <label className="check field-wide"><input type="checkbox" name="namesRemoved" /><span>{t("missNamesOut")}</span></label>
     </Form>
     {last && <p className="notice" role="status">{last.count ? t("missFound") + " " + last.count : t("missNone")} · {t(last.readBy)}</p>}
     {open.map(row => <div key={row.id} className="notice notice-bad"><strong>{t("missWho")} {t(row.relation)}{row.sex !== "UNKNOWN" ? " (" + t("miss_" + row.sex) + ")" : ""}{row.alive === "DEAD" ? " · " + t("miss_DEAD") : ""}</strong>

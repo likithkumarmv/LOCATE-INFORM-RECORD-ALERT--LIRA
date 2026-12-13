@@ -1,3 +1,6 @@
+import { verify } from "node:crypto";
+import { LocalLogSigner } from "../apps/api/adapters/signer.js";
+import { callsUsed } from "../packages/domain/outreach.js";
 import { compare, findMentions, merge, quoted, read } from "../packages/domain/missingHeir.js";
 import { nextStep } from "../packages/domain/outreach.js";
 import { contactStatuses } from "../packages/contracts/model.js";
@@ -329,7 +332,8 @@ test("one operator alone cannot make a heir heard and confirmed", async () => {
     assert.equal(made.status, "AWAITING_SECOND_PERSON");
     assert.equal(await status(), "PENDING_PRIVATE_CONFIRMATION");
     assert.equal((await d.post("/statements/" + made.id + "/confirm-visit")).statusCode, 403, "the operator cannot confirm");
-    await d.ok(d.post("/statements/" + made.id + "/confirm-visit", {}, "reviewer"));
+    assert.equal((await d.post("/statements/" + made.id + "/confirm-visit", {}, "reviewer")).json().error.code, "VISIT_PROOF_REQUIRED", "no visit on record: a tick box is not enough");
+    await d.ok(d.post("/statements/" + made.id + "/confirm-visit", {}, "central"));
     assert.equal(await status(), "HEARD_CONFIRMED");
     await d.ok(d.post("/statements/in-person", visit("DISPUTE")));
     assert.equal(await status(), "OBJECTION_PENDING", "a dispute counts at once");
@@ -1072,4 +1076,41 @@ test("missing-heir reader: what the model finds is never cancelled by someone al
   const boy = [{ quote: "The boy from my father's first marriage", relation: "CHILD" as const, sex: "M" as const, alive: "ALIVE" as const }];
   assert.equal(read("The boy from my father's first marriage still comes at harvest.", boy, listedFamily, "H2").missing.length, 1);
   assert.equal(read("My brother agrees.", [{ quote: "a second wife", relation: "SPOUSE", sex: "F", alive: "ALIVE" }], listedFamily, "H2").rejected, 1);
+});
+
+// ---------- Second round of hostile experts ----------
+scenario("experts 2: a number two heirs share never replays one heir's answers to whoever calls back", async d => {
+  await d.call(d.ids.H2!, ["1", "1", "1", "1", "1"]);
+  await d.ok(d.post("/persons/" + d.ids.H3 + "/contacts", { kind: "MOBILE", value: "9845000002", source: "HEIR_SELF" }));
+  const headers = { "x-lira-webhook-token": config.webhookToken };
+  const rang = await d.app.inject({ method: "POST", url: "/v1/telephony/fake/inbound", headers, payload: { org: "org-a", from: "9845000002", kind: "MISSED_CALL" } });
+  assert.equal(rang.statusCode, 200, rang.body);
+  d.time.now = "2026-12-09T06:30:00.000Z";
+  for (const task of await d.tasks.take(d.time.now)) await d.app.inject({ method: "POST", url: "/v1/internal/tasks", headers, payload: task });
+  const rung = d.telephony.calls.slice(-2);
+  assert.equal(rung.length, 2, "the number is rung back for both heirs on it");
+  const prompts = [];
+  for (const made of rung) prompts.push((await d.app.inject({ method: "POST", url: "/v1/telephony/fake/gather", headers, payload: { attemptToken: made.attemptToken, digits: "1" } })).json().prompt);
+  assert.ok(!prompts.includes("STATUS_BACK"), prompts.join(","));
+  assert.ok(prompts.includes("LATER_GOODBYE"), prompts.join(","));
+});
+
+test("experts 2: a childless widow's husband's family is listed, and a dead brother's children when nobody nearer is left", () => {
+  const who = (id: string, kin: string, sex: string, alive = "ALIVE", via?: string) => ({ id, displayToken: id, relationToDeceased: { kin, ...(via ? { via } : {}) }, sexReported: sex, alive: { state: alive }, minor: false, guardianConflict: false });
+  const ids = (people: unknown[], sex: string) => succession(people as never, sex as never, { religion: "HINDU" } as never).contactList.map(row => row.personId).sort();
+  assert.ok(ids([who("h", "SPOUSE", "M", "DEATH_VERIFIED"), who("hb", "SIBLING", "M", "ALIVE", "h")], "F").includes("hb"));
+  assert.ok(ids([who("b", "SIBLING", "M", "DEATH_VERIFIED"), who("n", "CHILD", "M", "ALIVE", "b")], "M").includes("n"));
+});
+
+test("experts 2: a provider's failure is not the heir's turn used up", () => {
+  const call = (outcome: string) => ({ channel: "PUSH_CALL", outcome }) as never;
+  assert.equal(callsUsed([call("FAILED"), call("FAILED")]), 0);
+  assert.equal(callsUsed([call("NO_ANSWER"), call("FAILED")]), 1);
+  assert.equal(callsUsed([call("FAILED"), call("FAILED"), call("FAILED")]), 1);
+});
+
+test("experts 2: signed log heads still verify after a restart", async () => {
+  const before = new LocalLogSigner("a-desk-secret-of-enough-length-0001"), after = new LocalLogSigner("a-desk-secret-of-enough-length-0001");
+  assert.equal(before.publicKeyPem(), after.publicKeyPem());
+  assert.ok(verify("sha256", Buffer.from("head"), after.publicKeyPem(), Buffer.from(await before.sign("head"), "base64")));
 });

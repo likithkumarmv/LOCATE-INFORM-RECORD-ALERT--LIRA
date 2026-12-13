@@ -58,14 +58,16 @@ export function ObjectionLetter({ village = "", survey = "" }: { village?: strin
   const val = (name: string) => words[name] || "____________";
   return <Card title={t("objectTitle")}>
     <p className="notice notice-warn">{t("objectNote")}</p>
-    <div className="grid">{[["me", "applicantName"], ["relation", "relation"], ["dead", "deadPerson"], ["notice", "noticeDate"], ["reason", "objectReason"]].map(([name, label]) =>
+    <div className="grid">{[["me", "applicantName"], ["address", "applicantAddress"], ["relation", "relation"], ["dead", "deadPerson"], ["mutation", "mutationNo"], ["place", "talukHobli"], ["notice", "noticeDate"], ["reason", "objectReason"]].map(([name, label]) =>
       <Field key={name} label={label!}><input autoComplete="off" maxLength={160} value={words[name!] ?? ""} onChange={event => setWords({ ...words, [name!]: event.target.value })} /></Field>)}</div>
     <Button onClick={() => setOpen(true)}>{t("objectMake")}</Button>
     {open && <Sheet title={t("objectHeading")} close={() => setOpen(false)}>
       <p>{t("applyTo")} {t("objectOffice")}</p>
       <p>{t("applicantName")}: <strong>{val("me")}</strong> · {t("relation")}: {val("relation")}</p>
       <p>{t("deadPerson")}: <strong>{val("dead")}</strong> · {t("village")}: {village || "____________"} · {t("surveyNumber")}: {survey || "____________"}</p>
-      <p>{t("noticeDate")}: {val("notice")}</p>
+      <p>{t("applicantAddress")}: {val("address")}</p>
+      <p>{t("mutationNo")}: {val("mutation")} · {t("talukHobli")}: {val("place")} · {t("noticeDate")}: {val("notice")}</p>
+      <p>{t("enclosures")}: {t("objectEnclose")}</p>
       <p>{t("objectBody")}</p><p>{t("objectReason")}: {val("reason")}</p>
       <p>{t("objectAsk")}</p>
       <p>{t("signature")}: ______________ · {t("dateLabel")}: ____________</p>

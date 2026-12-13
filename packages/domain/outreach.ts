@@ -21,12 +21,14 @@ export function inWindow(iso: string, [from, to]: [number, number]) {
   return new Date(midnight + (from + (minute >= to ? 1440 : 0)) * 60_000).toISOString();
 }
 
+/** Calls that used one of the heir's two turns. */
+export const callsUsed = (attempts: ContactAttempt[]) => { const calls = attempts.filter(row => row.channel === "PUSH_CALL"), failed = calls.filter(row => row.outcome === "FAILED").length; return calls.length - Math.min(failed, 2); };
 const preConsent = new Set<AttemptChannel>(["SMS_HEADSUP", "SMS_INFO", "PUSH_CALL"]);
 /** V9: before consent, at most one SMS and two pushed calls per person, ever. Heir-initiated callbacks and visits are not capped. */
 export function contactGuard(attempts: ContactAttempt[], channel: AttemptChannel, consented: boolean, settings = defaultLadder): boolean {
   if (consented || !preConsent.has(channel)) return true;
   const sms = attempts.filter(row => row.channel === "SMS_HEADSUP" || row.channel === "SMS_INFO").length;
-  const calls = attempts.filter(row => row.channel === "PUSH_CALL").length;
+  const calls = callsUsed(attempts);
   return channel === "PUSH_CALL" ? calls < settings.maxCalls : sms < settings.maxSms;
 }
 
@@ -47,7 +49,8 @@ export function nextAction(input: { person: Person; attempts: ContactAttempt[]; 
   const candidates: { kind: LadderStep; at: string }[] = [];
   if (person.channelPlan === "IN_PERSON_DAY0" && count("IN_PERSON") === 0) candidates.push({ kind: "IN_PERSON", at: start });
   // Protected heirs get no pushed calls or letters: someone else may hold that phone or read that post.
-  if (hasNumber && !person.protected && count("PUSH_CALL") < settings.maxCalls && contactGuard(attempts, "PUSH_CALL", input.consented, settings)) {
+  // No pushed calls to someone who has no phone of their own: another person would answer.
+  if (hasNumber && !person.protected && person.ownPhone !== false && callsUsed(attempts) < settings.maxCalls && contactGuard(attempts, "PUSH_CALL", input.consented, settings)) {
     const last = attempts.filter(row => row.channel === "PUSH_CALL").at(-1);
     const callAt = inWindow(last ? plus(last.scheduledAt, 1440) : start, settings.pushWindow);
     const headsUp = attempts.filter(row => row.channel === "SMS_HEADSUP").at(-1);

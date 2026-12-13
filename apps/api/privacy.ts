@@ -33,6 +33,8 @@ export class Privacy {
       const held = frozen || ["HEARD_DISPUTED", "OBJECTION_PENDING"].includes(person.contactStatus);
       if (input.kind === "ERASURE" && held) row.resolution = "LEGAL_HOLD";
       if (input.kind === "ERASURE" && !held) {
+        // Erased must also mean not rung again: the number is refused if someone types it back in.
+        for (const point of points.filter(point => point.lookupHmac)) ctx.tx.put(orgPath(ctx.org) + "/dnc/" + point.lookupHmac, { id: point.lookupHmac, until: new Date(Date.parse(ctx.now) + 90 * 86_400_000).toISOString(), at: ctx.now });
         for (const point of points.filter(point => point.caseId === input.caseId)) ctx.tx.remove(orgPath(ctx.org) + "/contactVault/" + point.id);
         ctx.tx.put(this.personPath(ctx.org, input.caseId, input.personId), { ...person, contactStatus: "DECLINED_CONTACT" as ContactStatus, erasedAt: ctx.now, version: person.version + 1 });
         row.state = "COMPLETED"; row.completedAt = ctx.now; row.resolution = "ERASED";

@@ -78,8 +78,8 @@ export function priceReadiness(input: PriceInput) {
     rails.push("Complete the Pouthi Khata mutation and reach all heirs; ask the bank about collateral-free KCC up to Rs 2 lakh once the cultivator RTC and e-KYC are updated.");
   } else if (input.ptclFlag) {
     ltv = 0.40;
-    verdict = "RESTRICTED: Co-op/PACS/RRB Agri Loan ONLY (PTCL Sec. 7)";
-    rails.push("Approach PACS, DCC Bank or Karnataka Gramin Bank under the PTCL Sec. 7 exemption; do not apply to commercial lenders.");
+    verdict = "RESTRICTED: granted land, an advocate must confirm the lender under PTCL Sec. 7";
+    rails.push("Ask a PACS, DCC Bank, Gramin Bank or your bank whether the PTCL Sec. 7 exemption covers them, and take the answer to an advocate.");
   } else if (mismatch > 0.02 || !input.hissaDemarcated) {
     ltv = 0.45;
     verdict = "CONDITIONAL: Needs Podi/11E or AC Durasti before a formal mortgage";

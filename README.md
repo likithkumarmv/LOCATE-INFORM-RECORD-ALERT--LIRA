@@ -1,4 +1,33 @@
-# LiRA AI backend
+# LiRA: every heir heard, before the land record changes
+
+When a land owner dies, one relative usually applies to move the record. The others, often daughters, may never hear of it.
+LiRA prepares that file so that **silence is never taken as yes**:
+
+- **Locate.** Works out who else should inherit, and listens for anyone spoken of but not listed.
+- **Inform.** Reaches each heir privately, in five languages. A "yes" must be proven and can be taken back.
+- **Record.** Keeps the file incomplete until every heir is accounted for, and says so plainly on its certificate.
+- **Alert.** Holds the file on an objection, and gives the objector a letter to hand in at the Tahsildar office.
+
+It is not a government service, decides no ownership, and is not legal advice. No real family has used it yet and no real phone call has been placed.
+
+## Try it
+
+- Front page: **Hear the call** and **See it find a missing heir** need no sign-in.
+- Staff desk: `npm run desk:web` (practice data), steps in [docs/DEMO.md](docs/DEMO.md). Online: [docs/DEPLOY.md](docs/DEPLOY.md).
+
+## How much the AI adds
+
+Made-up sentences that mention a relative who is not on the family list (`scripts/eval-missing-heir.ts`, one run, written by the builder):
+
+| Set | Word rules found | Rules and AI found | False alarms |
+|---|---|---|---|
+| English, practice | 3 of 7 | 6 of 7 | 0 |
+| English, fresh | 2 of 6 | 5 of 6 | 0 |
+| Kannada | 1 of 5 | 5 of 5 | 0 |
+
+Real speech will be harder. The AI only raises a doubt; the server decides who is listed and a person closes it.
+
+## Engineering notes
 
 Staff web app (source in `frontend`): run `npm run desk:web` and follow [docs/DEMO.md](docs/DEMO.md).
 

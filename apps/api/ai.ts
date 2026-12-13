@@ -62,14 +62,14 @@ export class Ai {
    * The agent reads; the server checks. A quote not found in the text is thrown away, and whether a person is on the list
    * is decided by code. A new doubt holds the file through the existing two-person flag.
    */
-  async missingHeirs(scope: Scope, request: WriteInput, input: { statement: string; speakerToken?: string }) {
+  async missingHeirs(scope: Scope, request: WriteInput, input: { statement: string; speakerToken?: string; namesRemoved?: boolean }) {
     const family = await this.core.read(scope, async (_row, reader) => (await this.files.state(reader, scope.org, scope.id)).people, Ai.upgradeRoles.missing_heir);
     if (!family.length) throw block("FAMILY_REQUIRED");
     const speaker = family.find(person => person.displayToken === input.speakerToken);
     const childSpeaks = !speaker || (speaker.relationToDeceased.kin === "CHILD" && !speaker.relationToDeceased.via);
     const statement = redactForAi(input.statement);
     // With no model connected, or an answer that fails the checks, the word rules still run and the result says so.
-    const answer = await this.gateway.upgrade("missing_heir", { org: scope.org, caseId: scope.id },
+    const answer = !input.namesRemoved ? undefined : await this.gateway.upgrade("missing_heir", { org: scope.org, caseId: scope.id },
       { statement, speaker: speaker ? { relationToDeceased: speaker.relationToDeceased.kin, sex: speaker.sexReported } : "UNKNOWN" }).catch(() => undefined);
     const said = answer?.valid ? (answer.output as { mentions: Mention[] }).mentions : [];
     const listed = family.map(person => ({ token: person.displayToken, kin: person.relationToDeceased.kin, via: Boolean(person.relationToDeceased.via), sex: person.sexReported, alive: person.alive.state }));

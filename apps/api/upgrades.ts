@@ -113,6 +113,9 @@ export class Upgrades {
       if (reconciliation && !karnataka && reconciliation.recommendedSurveyRoute !== "NONE") Object.assign(reconciliation, { recommendedSurveyRoute: "SURVEY_OFFICE_CHECK" });
       const figures = lowered && !karnataka && !lowered.hardBlock ? { ...lowered, lenderVerdict: "Ask the bank what it needs under this state's rules.",
         creditRailRecommendations: ["Ask about collateral-free KCC up to Rs 2 lakh first.", "For a larger loan the bank's advocate and appraiser must check this state's records."] } : lowered;
+      // Heirs heard is not clear title: no loan view until the encumbrance, CERSAI and court searches are all recorded.
+      const searched = (filing.ecYears ?? 0) >= 30 && Boolean(filing.cersaiSearch) && Boolean(filing.courtSearch);
+      const shownFigures = figures && !figures.hardBlock && !searched ? { ...figures, safeLoanCeilingInr: 0, lenderVerdict: "NO LOAN VIEW YET: the encumbrance certificate, CERSAI and court searches are not all recorded." } : figures;
       const [partitionRow, disputeLog, statements] = await Promise.all([reader.get<{ parts: Part[] }>(this.at(scope.org, scope.id, "v2/partition")),
         reader.list<DisputeEntry>(this.at(scope.org, scope.id, "disputeLog"), { limit: 60 }), Promise.resolve(state.statements)]);
       const living = state.people.map(person => ({ token: person.displayToken, alive: person.alive.state === "ALIVE", minor: person.minor }));
@@ -124,7 +127,7 @@ export class Upgrades {
         next: disputeNext(entries.at(-1)?.step, { boundary: Boolean(filing.boundaryDispute), mediation: gates.mediationEligible }) } : null;
       const loan = row.material.input.loanAmountPaise;
       const confirmed = state.people.filter(person => person.contactStatus === "HEARD_CONFIRMED").length;
-      return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: figures, complete: state.result.state === "COMPLETE",
+      return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: shownFigures, complete: state.result.state === "COMPLETE",
         buyout: figures && karnataka ? buyout(figures, confirmed) : null, gates, dispute, partition: partitionRow ? { parts: partitionRow.parts, check: partitionCheck(partitionRow.parts, land, living) } : null, landGuntas: +land.toFixed(2),
         next: nextSteps({ frozen: state.freezes.some(freeze => !freeze.liftedAt), disputed, blocked: spoiled, reasons: state.result.reasons,
           papersMissing: checklist(filing).papers.filter(item => !item.done && !["registrable", "ptclPermission", "minorCourtOrder", "akarbandTippan"].includes(item.code)).length,
@@ -204,7 +207,7 @@ export class Upgrades {
       onlyCentral(ctx, liftable.some(code => before[code] && !input[code]) || permissions.some(code => input[code] && !before[code]));
       const path = this.at(ctx.org, scope.id, "holds/family-tree");
       const hold = await ctx.tx.get<{ releasedAt?: string }>(path);
-      ctx.tx.put(this.at(ctx.org, scope.id, "v2/filing"), { id: "filing", ...input });
+      ctx.tx.put(this.at(ctx.org, scope.id, "v2/filing"), { id: "filing", ...input, ...(ctx.member.role !== "OPERATOR" && input.treeAttestationNo ? { treeChecked: true } : {}) });
       if (treeMismatch(input, people.length)) ctx.tx.put(path, { id: "family-tree", code: "FAMILY_TREE_MISMATCH", at: ctx.now });
       else if (hold && !hold.releasedAt && ctx.member.role === "CENTRAL_REVIEWER") ctx.tx.put(path, { ...hold, releasedAt: ctx.now });
       return { id: "filing", status: "FILING_SAVED" };

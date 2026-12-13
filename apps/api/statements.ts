@@ -154,6 +154,9 @@ export class Statements {
       const versions = await ctx.tx.list<Statement>(statementsPath(ctx.org, scope.id), { filters: [["personId", "==", check.personId]], limit: 100 });
       if (versions.some(row => row.version > statement.version)) throw conflict("STATEMENT_SUPERSEDED");
       const person = (await ctx.tx.get<Person>(personPath(ctx.org, scope.id, check.personId)))!;
+      // A ticked box is not a meeting. Without a recorded visit (photo and place) only a senior reviewer may accept the yes.
+      const visits = await ctx.tx.list<{ channel: string; outcome: string }>(casePath(ctx.org, scope.id) + "/attempts", { filters: [["personId", "==", check.personId]], limit: 200 });
+      if (ctx.member.role !== "CENTRAL_REVIEWER" && !visits.some(row => row.channel === "IN_PERSON" && row.outcome === "VISIT_DONE")) throw block("VISIT_PROOF_REQUIRED");
       const consent = check.consent ? await this.consent(ctx.tx, { org: ctx.org, caseId: scope.id, person, via: "IN_PERSON", now: ctx.now }) : undefined;
       ctx.tx.put(personPath(ctx.org, scope.id, person.id), { ...person, heardAt: person.heardAt ?? ctx.now, contactStatus: "HEARD_CONFIRMED",
         identityTier: check.identityTier === "NONE" ? person.identityTier : check.identityTier, ...(consent ? { consentId: consent.id } : {}), version: person.version + 1 });

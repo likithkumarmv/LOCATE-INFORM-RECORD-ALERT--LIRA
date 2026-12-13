@@ -112,7 +112,7 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
     async ({ scope, body }) => outreach.simulateStep(scope, body));
 
   route({ method: "GET", path: kase + "/missing-heirs", summary: "People spoken of who are not on the family list", response: any }, async ({ scope }) => ai.missingList(scope));
-  post(kase + "/missing-heirs", "Read a statement and look for someone left off the list", closed({ statement: T.String({ minLength: 10, maxLength: 1500 }), speakerToken: s.optional(T.String({ pattern: "^H[1-9][0-9]{0,2}$" })) }),
+  post(kase + "/missing-heirs", "Read a statement and look for someone left off the list", closed({ namesRemoved: s.optional(T.Boolean()), statement: T.String({ minLength: 10, maxLength: 1500 }), speakerToken: s.optional(T.String({ pattern: "^H[1-9][0-9]{0,2}$" })) }),
     async ({ scope, write, body }) => ai.missingHeirs(scope, write, body), { status: 201 });
   post(kase + "/agents", "Ask an upgrade agent for a suggestion", closed({ agent: choice(upgradeAgentKeys.filter(key => key !== "missing_heir")),
     transcript: s.optional(closed({ heirToken: T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), language: choice(["kn", "en", "ta", "te", "mr"] as const), sttTranscript: text(1500) })) }),

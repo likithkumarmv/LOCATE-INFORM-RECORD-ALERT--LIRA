@@ -4,7 +4,7 @@ import { Brand, Icon } from "./art";
 import type { Node } from "./family";
 import { Land } from "./land";
 import { useText } from "./ui";
-import { TryCall } from "./trycall";
+import { MissingDemo, TryCall } from "./trycall";
 import { celebrate } from "./motion";
 
 /** A made-up family: it shows what LiRA does, and the page says so. */
@@ -66,6 +66,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
   // Public pages link to #/signin, which opens the sign-in box straight away.
   const [gate, setGate] = useState(location.hash === "#/signin");
   const [trying, setTrying] = useState(false);
+  const [missing, setMissing] = useState(false);
   useEffect(() => {
     const open = () => { if (location.hash === "#/signin") setGate(true); };
     addEventListener("hashchange", open);
@@ -128,12 +129,13 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
       <h1><span>{t("heroOne")}</span><span className="hot">{t("heroTwo")}</span></h1>
       <p>{t("whatIs")}</p>
       <div className="row">
-        <button type="button" className="btn" onClick={() => setGate(true)}>{t("staffSignIn")}<Icon name="arrow" /></button>
-        <button type="button" className="btn btn-quiet" onClick={() => go(1)}>{t("howWorks")}</button>
+        <button type="button" className="btn" onClick={() => setTrying(true)}><Icon name="phone" />{t("hearCall")}</button>
+        <button type="button" className="btn btn-quiet" onClick={() => setMissing(true)}>{t("seeMissing")}</button>
+        <button type="button" className="btn btn-quiet" onClick={() => setGate(true)}>{t("staffSignIn")}<Icon name="arrow" /></button>
       </div>
       {/* Narrow screens have no top menu, so the same choice sits here as a plain link. */}
       <a className="trylink" href="#/public/myland"><Icon name="family" />{t("pubMyland")}</a>
-      <button type="button" className="trylink" onClick={() => setTrying(true)}><Icon name="phone" />{t("tryCall")}</button>
+      <button type="button" className="trylink" onClick={() => go(1)}>{t("howWorks")}</button>
     </section>
     {[1, 2, 3].map(index => <section key={index} {...section(index)}>
       <b className="count" aria-hidden="true">{index}</b>
@@ -163,6 +165,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
         : <span>{t("sampleHint")}</span>}
     </div>
     {trying && <TryCall close={() => setTrying(false)} />}
+    {missing && <MissingDemo close={() => setMissing(false)} />}
     {gate && <SignIn close={() => { setGate(false); if (location.hash === "#/signin") history.replaceState(null, "", "#/"); }} onDone={onDone} />}
   </main>;
 }

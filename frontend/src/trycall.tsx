@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { callLanguage, callScript, familyLine, type CallLanguage, type Lines } from "../../apps/api/adapters/telephony/callScript";
+import { read, type Listed } from "../../packages/domain/missingHeir";
 import { celebrate } from "./motion";
+import { hush, speak as play } from "./speak";
 import { useText } from "./ui";
 
 const languages: Record<CallLanguage, string> = { kn: "ಕನ್ನಡ", en: "English", ta: "தமிழ்", te: "తెలుగు", mr: "मराठी" };
@@ -49,7 +51,10 @@ export function TryCall({ close, live }: { close: () => void; live?: (key: strin
     }
     else if (step === "CONSENT") { setStep("DONE"); celebrate(innerWidth / 2, innerHeight / 2); }
   };
-  const speak = () => { const voice = new SpeechSynthesisUtterance(said); voice.lang = language + "-IN"; speechSynthesis.cancel(); speechSynthesis.speak(voice); };
+  // Every new line is read by itself, in the server's voice; the device voice is only the fallback.
+  const names = step === "MISSING" && !live ? ["call_FAMILY", "call_ITEM_ANYONE_MISSING"] : step === "CHECK" ? ["call_CHECK_PRESS_" + key_] : step === "READBACK" ? ["call_youSaid", "call_missing_" + missing, "call_wrong_" + wrong, "call_READBACK_CONFIRM"] : ["call_" + prompt[step]];
+  const speak = () => void play(language, names, [said]);
+  useEffect(() => { speak(); return hush; }, [said, language]); // eslint-disable-line react-hooks/exhaustive-deps -- read once per line.
   const status = step === "SILENT" ? ["bad", "trySilent"] : step === "PERSON" ? ["warn", "tryPerson"] : step === "UNPROVEN" ? ["warn", "HEARD_NOT_CONFIRMED"] : missing === 2 || wrong === 2 ? ["bad", "OBJECTION_PENDING"] : missing === 1 || wrong === 1 ? ["warn", "HEARD_DISPUTED"] : ["ok", "HEARD_CONFIRMED"];
   return <dialog ref={ref} className="phone" aria-label={t("tryCall")} onClose={close} onClick={event => { if (event.target === ref.current) close(); }}
     onKeyDown={event => { if (keys[step].includes(event.key)) void press(event.key); }}>
@@ -59,13 +64,41 @@ export function TryCall({ close, live }: { close: () => void; live?: (key: strin
       <div className="seg langs" role="group" aria-label={t("callLang")}>{(Object.keys(languages) as CallLanguage[]).map(code =>
         <button key={code} type="button" aria-pressed={language === code} onClick={() => { speechSynthesis?.cancel(); setLanguage(code); }}>{languages[code]}</button>)}</div>
       <div className="wave" aria-hidden="true">{Array.from({ length: 24 }, (_, index) => <i key={index} style={{ animationDelay: index % 8 * .11 + "s" }} />)}</div>
-      <p className="said" key={step + language} lang={language} aria-live="polite">{said}</p>
-      {"speechSynthesis" in window && <button type="button" className="btn btn-quiet" onClick={speak}>♪ {t("trySpeak")}</button>}
+      <div aria-live="polite"><p className="said" key={step + language} lang={language}>{said}</p></div>
+      <button type="button" className="btn btn-quiet" onClick={speak}>♪ {t("trySpeak")}</button>
       {(step === "DONE" || step === "UNPROVEN" || step === "SILENT" || step === "PERSON") && <p className="row"><span>{t("tryResult")}:</span><span className={"badge badge-" + status[0]}>{t(status[1]!)}</span></p>}
       {keys[step].length
         ? <div className="keypad">{["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"].map(key =>
           <button key={key} type="button" disabled={!keys[step].includes(key)} onClick={() => void press(key)}>{key}</button>)}</div>
         : !live && <button type="button" className="btn" onClick={() => { setStep("OPENING"); setMissing(0); setWrong(0); }}>{t("tryAgain")}</button>}
+    </div>
+  </dialog>;
+}
+
+// A made-up family: one son and two daughters, all living. The second daughter is speaking.
+const sample: Listed[] = [["H1", "M"], ["H2", "F"], ["H3", "F"]].map(([token, sex]) => ({ token: token!, kin: "CHILD", via: false, sex: sex!, alive: "ALIVE" }));
+const examples = ["My late sister's son lives in Pune.", "My father had a second wife in the next village.", "My brother and my sister agree with the list."];
+
+/** What the desk does with a sentence, shown with no sign-in. Only the word rules run here; the AI runs inside the desk. */
+export function MissingDemo({ close }: { close: () => void }) {
+  const { t } = useText();
+  const ref = useRef<HTMLDialogElement>(null);
+  const [text, setText] = useState(examples[0]!);
+  const [shown, setShown] = useState<string>();
+  useEffect(() => { if (!ref.current?.open) ref.current?.showModal(); }, []);
+  const missing = shown === undefined ? undefined : read(shown, [], sample, "H2").missing;
+  return <dialog ref={ref} className="phone" aria-label={t("seeMissing")} onClose={close} onClick={event => { if (event.target === ref.current) close(); }}>
+    <div className="phone-body">
+      <div className="row between"><strong>{t("seeMissing")}</strong><button type="button" className="iconbtn" aria-label={t("cancel")} onClick={close}>✕</button></div>
+      <p>{t("demoList")}</p>
+      <div className="row">{examples.map((line, i) => <button key={line} type="button" className="btn btn-quiet" onClick={() => { setText(line); setShown(undefined); }}>{t("demoExample")} {i + 1}</button>)}</div>
+      <textarea rows={3} maxLength={300} value={text} aria-label={t("missSaid")} onChange={event => { setText(event.target.value); setShown(undefined); }} />
+      <button type="button" className="btn" onClick={() => setShown(text)}>{t("missRead")}</button>
+      {missing && <div role="status">
+        <p><span className={"badge badge-" + (missing.length ? "bad" : "ok")}>{t(missing.length ? "demoHeld" : "demoNone")}</span></p>
+        {missing.map((row, i) => <p key={i} className="notice notice-bad"><strong>{t("missWho")} {t(row.relation)}{row.sex !== "UNKNOWN" ? " (" + t("miss_" + row.sex) + ")" : ""}</strong><br />“{row.quote}”</p>)}
+      </div>}
+      <p className="muted">{t("demoHonest")}</p>
     </div>
   </dialog>;
 }

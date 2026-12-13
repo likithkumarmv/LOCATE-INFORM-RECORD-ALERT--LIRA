@@ -2,6 +2,9 @@
 let playing: HTMLAudioElement | undefined;
 let turn = 0;
 
+/** Silences whatever is being read. */
+export function hush() { turn++; playing?.pause(); globalThis.speechSynthesis?.cancel(); }
+
 export async function speak(lang: string, keys: string[], words: string[]) {
   const mine = ++turn;
   playing?.pause();

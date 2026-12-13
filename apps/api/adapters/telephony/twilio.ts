@@ -78,11 +78,11 @@ export class TwilioTelephony extends FakeTelephony {
 
   recording(id: string) { return this.recordings.get(id); }
 
-  /** The addresses of the recordings for these lines, or nothing unless every one exists. */
+  /** One address or nothing for each line; nothing at all when not one line is recorded. */
   playlist(language: CallLanguage | undefined, lines: string[]) {
     if (!language) return undefined;
-    const ids = lines.map(text => this.clipId(language, text));
-    return ids.every(id => this.recordings.has(id)) ? ids.map(id => this.settings.publicUrl + "/desk/twilio/audio/" + id + ".wav") : undefined;
+    const urls = lines.map(text => this.clipId(language, text)).map(id => this.recordings.has(id) ? this.settings.publicUrl + "/desk/twilio/audio/" + id + ".wav" : undefined);
+    return urls.some(Boolean) ? urls : undefined;
   }
 
   /** Twilio signs the exact public URL plus the sorted form fields with the account's auth token. */
@@ -114,7 +114,7 @@ export function twiml(prompt: string, action: string, answers: TwilioCall["answe
   const own = language && told(language, linesFor(step, callScript[language], answers));
   const urls = own && phone?.playlist(language, own);
   let voiced: string;
-  if (urls) voiced = urls.map(url => "<Play>" + xml(url) + "</Play>").join("");
+  if (urls && own && language) voiced = urls.map((url, i) => url ? "<Play>" + xml(url) + "</Play>" : say(language + "-IN", own[i]!)).join("");
   else {
     const kannada = told("kn", linesFor(step, callScript.kn, answers)), english = told("en", linesFor(step, callScript.en, answers));
     // Without both answers there is nothing to read back, so stop here.

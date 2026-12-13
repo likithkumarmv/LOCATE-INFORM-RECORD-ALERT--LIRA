@@ -85,7 +85,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     bolna = { apiKey: env.LIRA_BOLNA_API_KEY, agentId: env.LIRA_BOLNA_AGENT_ID!, allowed: allowed as string[] };
   }
   let twilio: Config["twilio"];
-  if (env.LIRA_TWILIO_ACCOUNT_SID) {
+  // Calls need a public address for the keys to come back. Without one, Twilio is simply off; a half-typed setup must not stop the desk.
+  if (env.LIRA_TWILIO_ACCOUNT_SID && !env.LIRA_PUBLIC_URL) console.warn("Twilio calls are off: set LIRA_PUBLIC_URL to the online address to turn them on.");
+  if (env.LIRA_TWILIO_ACCOUNT_SID && env.LIRA_PUBLIC_URL) {
     const allowed = (env.LIRA_TWILIO_ALLOWED_NUMBERS ?? "").split(",").filter(item => item.trim()).map(item => normalizeNumber("MOBILE", item));
     const publicUrl = (env.LIRA_PUBLIC_URL ?? "").replace(/\/+$/, "");
     if (realData(mode) || (env.CI && env.CI !== "false") || !/^AC[0-9a-f]{32}$/i.test(env.LIRA_TWILIO_ACCOUNT_SID) || !env.LIRA_TWILIO_AUTH_TOKEN ||

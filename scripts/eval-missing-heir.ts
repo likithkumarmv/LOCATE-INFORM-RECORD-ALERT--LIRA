@@ -28,8 +28,15 @@ const fresh: [text: string, extra: boolean][] = [
 
 const key = process.env.LIRA_LYZR_API_KEY, agentId = process.env.LIRA_LYZR_AGENT_MISSING_HEIR;
 const agent = key && agentId ? new LyzrAgentTransport(key) : undefined;
-for (const [name, set] of [["Practice sentences", cases], ["Fresh sentences", fresh]] as const) {
-const score = { rules: 0, both: 0 };
+// Kannada, written after the rules; no word rule was changed to fit them.
+const kannada: [text: string, extra: boolean][] = [
+  ["ನನ್ನ ತೀರಿಹೋದ ಅಕ್ಕನ ಮಗ ಪುಣೆಯಲ್ಲಿದ್ದಾನೆ.", true], ["ಅಪ್ಪನಿಗೆ ಇನ್ನೊಂದು ಮದುವೆಯಿಂದ ಒಬ್ಬ ಹುಡುಗ ಇದ್ದಾನೆ.", true],
+  ["ನಮ್ಮಲ್ಲಿ ದೊಡ್ಡವಳು ಈಗ ಇಲ್ಲ, ಅವಳ ಮಕ್ಕಳು ಹುಬ್ಬಳ್ಳಿಯಲ್ಲಿದ್ದಾರೆ.", true], ["ದುಬೈಗೆ ಹೋದವನಿಗೂ ಈ ಜಮೀನಿನಲ್ಲಿ ಪಾಲಿದೆ.", true],
+  ["ಅಮ್ಮನ ಸಹಿ ಬೇಕು, ಅವರು ನನ್ನ ಜೊತೆ ಇದ್ದಾರೆ.", true], ["ನನ್ನ ಅಣ್ಣ ಮತ್ತು ತಂಗಿ ಪಟ್ಟಿಗೆ ಒಪ್ಪಿದ್ದಾರೆ.", false],
+  ["ಕಳೆದ ಬೇಸಿಗೆಯಲ್ಲಿ ಸರ್ವೆ ಮಾಡಲಾಯಿತು.", false], ["ನಾನು ನಿನ್ನೆ ಕಚೇರಿಗೆ ಹೋಗಿದ್ದೆ.", false],
+];
+for (const [name, set] of [["Practice sentences", cases], ["Fresh sentences", fresh], ["Kannada sentences", kannada]] as const) {
+const score = { rules: 0, both: 0 }, found = { rules: 0, both: 0 }, falsely = { rules: 0, both: 0 };
 for (const [text, extra] of set) {
   let said: Mention[] = [];
   if (agent) try {
@@ -41,7 +48,11 @@ for (const [text, extra] of set) {
   } catch (error) { console.log("  (agent failed: " + (error as Error).message + ")"); }
   const byRules = read(text, [], listed, "H2").missing.length > 0, together = read(text, said, listed, "H2").missing.length > 0;
   score.rules += Number(byRules === extra); score.both += Number(together === extra);
+  if (extra) { found.rules += Number(byRules); found.both += Number(together); } else { falsely.rules += Number(byRules); falsely.both += Number(together); }
   console.log((byRules === extra ? "ok  " : "MISS") + " rules | " + (agent ? (together === extra ? "ok  " : "MISS") + " with AI | " : "") + text);
 }
-console.log(name + " — rules alone: " + score.rules + "/" + set.length + (agent ? " · rules and AI: " + score.both + "/" + set.length : " · AI agent not configured"));
+const real = set.filter(row => row[1]).length, others = set.length - real;
+console.log(name + ": flagging everything would score " + real + "/" + set.length + ".");
+console.log("  rules alone " + score.rules + "/" + set.length + " · found " + found.rules + "/" + real + " · false alarms " + falsely.rules + "/" + others);
+if (agent) console.log("  rules and AI " + score.both + "/" + set.length + " · found " + found.both + "/" + real + " · false alarms " + falsely.both + "/" + others);
 }

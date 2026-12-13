@@ -35,7 +35,7 @@ function HeirCard({ kase, person }: { kase: Case; person: Person }) {
         {is("OPERATOR", "CENTRAL_REVIEWER") && !person.dnc && <>
           <Form busy={kase.busy} submit="addNumber" onSubmit={values => send("contacts", { kind: "MOBILE", ...values })}>
             <Field label="number" wide><input name="value" type="tel" inputMode="numeric" autoComplete="off" required minLength={6} maxLength={20} /></Field>
-            <Field label="source"><Select name="source" options={["HEIR_SELF", "HEIR_OWN_DOC", "NON_APPLICANT_HEIR", "APPLICANT", "OPERATOR_ENTRY"]} /></Field>
+            <Field label="source"><Select name="source" options={["HEIR_SELF", "HEIR_OWN_DOC", "NON_APPLICANT_HEIR", "APPLICANT", "OPERATOR_ENTRY"]} blank required /></Field>
             <Field label="sourcePerson"><Select name="byToken" options={kase.people.map(row => row.displayToken)} blank label={value => value} /></Field>
           </Form>
           <p className="muted">{t("maskedNote")} {t("numberHint")}</p>

@@ -42,8 +42,8 @@ export class Files {
     for (const row of statements.filter(item => item.status === "RECORDED").sort((a, b) => a.version - b.version)) {
       if (people.find(person => person.id === row.personId)?.contactStatus === "HEARD_CONFIRMED") confirmedAt[row.personId] = row.createdAt;
     }
-    const tree = await reader.get<{ treeMembers?: number }>(this.path(org, caseId, "v2/filing"));
-    const result = readiness({ people, rules: rules ?? undefined, flags, freezes, confirmedAt, listProven: tree?.treeMembers === people.length });
+    const tree = await reader.get<{ treeMembers?: number; treeChecked?: boolean }>(this.path(org, caseId, "v2/filing"));
+    const result = readiness({ people, rules: rules ?? undefined, flags, freezes, confirmedAt, listProven: Boolean(tree?.treeChecked) && tree?.treeMembers === people.length });
     // An open hold (watchlist match, fraud report) keeps the file from reading as complete.
     const held = [...new Set(holds.filter(row => !row.releasedAt).map(row => "HOLD:" + row.code))];
     return { people, rules, flags, freezes, statements, result: held.length ? { state: "INCOMPLETE" as const, reasons: [...result.reasons, ...held] } : result };

@@ -108,7 +108,7 @@ export async function buildApp(deps: Dependencies) {
   const contacts = new Contacts(core, keys);
   const telephony = deps.telephony ?? new FakeTelephony(config.webhookToken);
   // shortcut: local P-256 signer until the Cloud KMS adapter lands (M10).
-  const translog = new TransLog(core, deps.signer ?? new LocalLogSigner());
+  const translog = new TransLog(core, deps.signer ?? new LocalLogSigner(config.cursorSecret));
   const statements = new Statements(core, keys, translog, telephony);
   const outreach = new Outreach(core, keys, telephony, deps.tasks ?? new MemoryTaskQueue(), statements);
   const alerts = new Alerts(core, outreach, translog, statements);
