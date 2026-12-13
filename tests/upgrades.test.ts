@@ -52,6 +52,16 @@ test("A.GG.AA is read as guntas, never as a decimal", () => {
   assert.equal(reconcile({ rtcGross: extent(0, 12), akarbandGross: extent(0, 12), kharabAGuntas: 0, kharabBGuntas: 0, hissaDemarcated: true, multiOwner: false, registry: "ESWATHU_GP", eswathuForm: "FORM_11B" }).smallPlotSiteRuleTriggered, true);
 });
 
+test("kharab area beyond gross extent is flagged and cannot enlarge productive area", () => {
+  const spatial = { rtcGross: extent(1), akarbandGross: extent(1), kharabAGuntas: 400, kharabBGuntas: 0,
+    hissaDemarcated: true, multiOwner: false, registry: "BHOOMI_RTC" as const };
+  const result = reconcile(spatial);
+  assert.equal(result.invalidKharab, true);
+  assert.ok(result.effectiveProductiveAcres <= result.legalGrossAcres);
+  assert.ok(priceReadiness(parcel(spatial)).effectiveAcres <= 1);
+  assert.equal(reconcile({ ...spatial, kharabAGuntas: 40 }).invalidKharab, false);
+});
+
 // The five reference parcels. The specification gives the results; the guidance rates and sale ratios below were chosen to reproduce them.
 test("benchmark 1, Mandya clean canal land", () => {
   const r = priceReadiness(parcel({}));
@@ -230,15 +240,26 @@ test("land, price, watchlist, dossier seal and public check", async () => {
       soilClass: "WET", irrigation: "CANAL_PERENNIAL", roadAccess: "VILLAGE_TAR", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false, parcel: where }));
     assert.equal(d.telephony.sms.at(-1)!.templateId, "WATCHLIST_KN");
     assert.ok((await d.read("/readiness")).reasons.includes("HOLD:WATCHLIST_HEIR_DETECTED"));
-    await d.ok(d.post("/price", { guidancePerAcreInr: 1_800_000, guidanceSource: "typed from the portal", sales: [1, 2, 3, 4].map(n => ({ deedRef: "DEED-" + n, date: "2026-06-0" + n, acres: 1, guntas: 0, priceInr: 2_430_000, related: false })) }));
+    await d.ok(d.post("/price", { guidancePerAcreInr: 1_800_000, guidanceSource: "typed from the portal", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "DEED-" + n, date: "2026-06-0" + n, acres: 1, guntas: 0, priceInr: 2_430_000, related: false })) }));
     await d.ok(d.post("/price/approve", { guidancePerAcreInr: 1_800_000 }, "reviewer"));
     assert.equal((await d.read("/upgrades")).result.hardBlock, true, "an open hold blocks the figures");
+    const blockedPacket = (await d.ok(d.post("/dossiers/bank-collateral"))).sealed.payload;
+    assert.equal(blockedPacket.price.hardBlock, true);
+    assert.equal(blockedPacket.price.guidanceFloorInr, null);
+    assert.deepEqual(blockedPacket.sales, []);
+    assert.equal(blockedPacket.evidence, null);
+    assert.equal(blockedPacket.guidanceSource, null);
     const hold = (await d.read("/upgrades")).holds[0];
     assert.equal((await d.post("/holds/" + hold.id + "/release", {}, "operator")).statusCode, 403);
     await d.ok(d.post("/holds/" + hold.id + "/release", {}, "central"));
     assert.equal((await d.read("/upgrades")).result.hardBlock, false);
 
     const sealed = (await d.ok(d.post("/dossiers/bank-collateral"))).sealed;
+    assert.equal(sealed.payload.readiness, "INCOMPLETE");
+    assert.equal(sealed.payload.price, null);
+    assert.deepEqual(sealed.payload.sales, []);
+    assert.equal(sealed.payload.evidence, null);
+    assert.equal(sealed.payload.guidanceSource, null);
     assert.match(sealed.hash, /^[a-f0-9]{64}$/);
     assert.equal(sealed.certificate.partB.hash, sealed.hash);
     const check = await d.app.inject({ url: "/v1/public/verify/" + sealed.hash });
@@ -287,7 +308,7 @@ test("the six upgrade agents answer in their schemas and a repeat costs nothing"
   try {
     await d.ok(d.post("/spatial", { rtcGross: extent(2), akarbandGross: extent(2), kharabAGuntas: 0, kharabBGuntas: 0, hissaDemarcated: true, multiOwner: false,
       soilClass: "DRY", irrigation: "RAINFED", roadAccess: "CART_TRACK", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false }));
-    await d.ok(d.post("/price", { guidancePerAcreInr: 500_000, guidanceSource: "typed", sales: [] }));
+    await d.ok(d.post("/price", { guidancePerAcreInr: 500_000, guidanceSource: "typed", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "D-" + n, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 500_000, related: false })) }));
     await d.ok(d.post("/price/approve", { guidancePerAcreInr: 500_000 }, "reviewer"));
     for (const agent of upgradeAgentKeys.filter(key => key !== "missing_heir")) {
       const transcript = agent === "voice_triage" ? { heirToken: "H2", language: "en", sttTranscript: "someone is missing" } : undefined;
@@ -399,7 +420,15 @@ test("a family member sees their own file by phone code, can object, and can lea
     assert.equal((await call("concern", { org: "org-a", token, caseId: files[0].caseId, concern: "OBJECT" })).statusCode, 200);
     assert.equal((await d.read("/persons")).items[1].contactStatus, "OBJECTION_PENDING");
 
-    await call("code", { org: "org-a", phone: "9845000002" });
+    const personPath = orgPath("org-a") + "/cases/" + files[0].caseId + "/persons/" + d.ids.H2;
+    await d.store.transaction(async tx => {
+      const person = await tx.get<Record<string, unknown>>(personPath);
+      tx.put(personPath, { ...person, protected: true, duressAt: d.time.now });
+    });
+    const secondCode = (await call("code", { org: "org-a", phone: "9845000002" })).json().practiceCode;
+    const protectedFile = (await call("open", { org: "org-a", phone: "9845000002", code: secondCode })).json().files[0];
+    assert.equal(protectedFile.yourStatus, "PENDING_PRIVATE_CONFIRMATION");
+    assert.equal(protectedFile.yourAnswers, undefined, "a shared phone must not expose earlier answers after duress");
     await call("code", { org: "org-a", phone: "9845000002" });
     assert.deepEqual((await call("code", { org: "org-a", phone: "9845000002" })).json(), { ok: true }, "three codes a day");
   } finally { await d.app.close(); }
@@ -508,7 +537,7 @@ const facts = (over: object = {}) => ({ landRegistryType: "BHOOMI_RTC", agricult
 type Desk = Awaited<ReturnType<typeof desk>>;
 const priced = async (d: Desk, land_: object = survey()) => {
   await d.ok(d.post("/spatial", land_));
-  await d.ok(d.post("/price", { guidancePerAcreInr: 900_000, guidanceSource: "typed", sales: [] }));
+  await d.ok(d.post("/price", { guidancePerAcreInr: 900_000, guidanceSource: "typed", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "D-" + n, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 900_000, related: false })) }));
   await d.ok(d.post("/price/approve", { guidancePerAcreInr: 900_000 }, "reviewer"));
 };
 const shown = async (d: Desk) => (await d.read("/upgrades")).result;
@@ -516,6 +545,56 @@ const record = (fields: object) => ({ docType: "RTC_PAHANI", sha256: "a".repeat(
 const reasons = async (d: Desk) => (await d.read("/readiness")).reasons as string[];
 const subscribe = (d: Desk, parcel: object) => d.app.inject({ method: "POST", url: "/v1/public/watchlist", payload: { org: "org-a", ...parcel, phone: "9845000077", preferredLanguage: "kn", relationshipClaimed: "DAUGHTER", consent: true } });
 const scenario = (name: string, run: (d: Desk) => Promise<void>) => test("hard case: " + name, async () => { const d = await desk(); try { await run(d); } finally { await d.app.close(); } });
+
+scenario("invalid kharab area is rejected and legacy invalid records cannot produce a valuation", async d => {
+  await priced(d);
+  const invalid = survey({ kharabAGuntas: 81 });
+  const rejected = await d.post("/spatial", invalid);
+  assert.equal(rejected.statusCode, 422);
+  assert.equal(rejected.json().error.code, "INVALID_KHARAB_AREA");
+  assert.equal((await d.read("/upgrades")).reconciliation.invalidKharab, false);
+
+  const caseId = d.path.split("/").at(-1)!;
+  await d.store.transaction(async tx => {
+    tx.put(orgPath("org-a") + "/cases/" + caseId + "/v2/spatial", { id: "spatial", ...invalid });
+  });
+  const legacy = await d.read("/upgrades");
+  assert.equal(legacy.reconciliation.invalidKharab, true);
+  assert.equal(legacy.valuationAbstention, "INVALID_KHARAB_AREA");
+  assert.equal(legacy.result, null);
+});
+
+scenario("valuation abstains when sales are missing or scattered and blocks hide guidance values", async d => {
+  await d.ok(d.post("/spatial", survey()));
+  const save = async (sales: object[]) => {
+    await d.ok(d.post("/price", { guidancePerAcreInr: 900_000, guidanceSource: "typed", sales }));
+    await d.ok(d.post("/price/approve", { guidancePerAcreInr: 900_000 }, "reviewer"));
+  };
+  await save([]);
+  let view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "NO_COMPARABLES");
+  assert.equal(view.result, null);
+  const sale = (index: number) => ({ deedRef: "SALE-" + index, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 1_000_000, related: false });
+  await save([1, 2, 3, 4].map(sale));
+  view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "THIN_COMPARABLES");
+  assert.equal(view.result, null);
+  await save([1, 2, 3, 4, 5].map(sale));
+  view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, null);
+  assert.equal(view.result.confidenceBand, "LOW");
+  assert.equal(view.result.confidenceScore, null);
+  assert.equal(view.result.safeLoanCeilingInr, null);
+  await save([1, 4].map((amount, index) => ({ deedRef: "SALE-" + index, date: "2026-06-01", acres: 1, guntas: 0, priceInr: amount * 1_000_000, related: false })));
+  view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "SCATTERED_COMPARABLES");
+  assert.equal(view.result, null);
+  await d.ok(d.post("/filing", { civilSuit: true }));
+  view = await d.read("/upgrades");
+  assert.equal(view.result.hardBlock, true);
+  assert.equal(view.result.guidanceFloorInr, null);
+  assert.equal(view.buyout, null);
+});
 
 scenario("an 'all is fine' from the same phone does not wipe a sister's objection", async d => {
   await d.call(d.ids.H2!, ["1", "2", "1", "1", "1"]);
@@ -673,6 +752,29 @@ scenario("a bank's link shows no person, its answer lifts nothing, and it dies w
   const late = await d.ok(d.post("/guest-links", { role: "ADVOCATE" }));
   d.time.now = "2026-12-30T06:00:00.000Z";
   assert.equal((await d.app.inject({ url: "/v1/public/guest/" + late.id })).statusCode, 404, "expired");
+});
+
+scenario("professional links cannot write when their creator loses case access", async d => {
+  const made = await d.ok(d.post("/guest-links", { role: "BANK" }));
+  const url = "/v1/public/guest/" + made.id;
+  const answer = { answer: "GUEST_ACCEPTS", needs: [], note: "" };
+  const memberPath = orgPath("org-a") + "/members/operator";
+  await d.store.transaction(async tx => {
+    const member = await tx.get<Record<string, unknown>>(memberPath);
+    tx.put(memberPath, { ...member, active: false });
+  });
+  assert.equal((await d.app.inject({ method: "POST", url, payload: answer })).statusCode, 404);
+  assert.equal((await d.app.inject({ url })).statusCode, 404);
+  await d.store.transaction(async tx => {
+    const member = await tx.get<Record<string, unknown>>(memberPath);
+    tx.put(memberPath, { ...member, active: true });
+    const casePath = orgPath("org-a") + "/cases/" + d.path.split("/").at(-1);
+    const record = await tx.get<Record<string, unknown>>(casePath);
+    tx.put(casePath, { ...record, assigned: ["reviewer"] });
+  });
+  assert.equal((await d.app.inject({ method: "POST", url, payload: answer })).statusCode, 404);
+  assert.equal((await d.app.inject({ url })).statusCode, 404);
+  assert.equal((await d.store.list(orgPath("org-a") + "/cases/" + d.path.split("/").at(-1) + "/guestReplies", { limit: 10 })).length, 0);
 });
 
 scenario("an incomplete file shows a lender no rupee figure", async d => {
@@ -1015,6 +1117,7 @@ test("experts: the planner may reorder its steps but not drop one", () => {
   const input = { allowedSteps: ["STEP_HEIRS", "STEP_OFFICE"] }, plan = (...codes: string[]) => ({ orderedSteps: codes.map(code => ({ code })) });
   assert.equal(offPlan(plan("STEP_OFFICE", "STEP_HEIRS"), input), false);
   assert.equal(offPlan(plan("STEP_OFFICE"), input), true);
+  assert.equal(offPlan(plan("STEP_OFFICE", "STEP_HEIRS", "STEP_OFFICE"), input), true);
 });
 
 test("experts: a childless woman's brother is asked even when her husband is alive", () => {

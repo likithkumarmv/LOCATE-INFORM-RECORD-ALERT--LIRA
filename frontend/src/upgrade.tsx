@@ -148,6 +148,7 @@ export function LandTab({ kase }: { kase: Case }) {
     <Readiness data={data} write={write} busy={kase.busy} edit={edit} />
     <Assurance heirs={data.heirs} />
     {rec && <Card title={t("plotMap")} actions={<Badge tone={rec.recommendedSurveyRoute === "NONE" ? "ok" : "warn"}>{t(rec.recommendedSurveyRoute === "NONE" ? "NONE_ROUTE" : rec.recommendedSurveyRoute)}</Badge>}>
+      <p className="notice">{t("plotIllustration")}</p>
       <Land className="night parcel3d" nodes={[]} center="" onSelect={() => undefined} parcel={(() => {
         const total = Math.max(rec.rtcAcres, rec.akarbandAcres, 0.001);
         return [[rec.legalGrossAcres - rec.kharabAAcres - rec.kharabBAcres, 0xf0cb5c], [rec.kharabAAcres, 0xc8854f], [rec.kharabBAcres, 0xd0553a], [Math.abs(rec.rtcAcres - rec.akarbandAcres), 0x57bcc9]]
@@ -162,18 +163,19 @@ export function LandTab({ kase }: { kase: Case }) {
     </Card>}
 
     <Card title={t("readinessPrice")} tone={result?.hardBlock ? "bad" : undefined}>
+      {data.valuationAbstention && <p className="notice notice-warn" role="status">{t(data.valuationAbstention)}</p>}
       {result?.hardBlock && <p className="blocked" role="alert">{t("hardBlocked")}</p>}
       {result?.capped && <p className="notice notice-warn">{t("appraiserCapped")}</p>}
       {result && !result.hardBlock && !data.complete && <p className="notice notice-warn">{t("notForLender")}</p>}
       {result && !result.hardBlock && <div className="stack">
+        <p className="notice notice-warn">{t("valuationHeuristic")}</p>
         <div className="range" role="img" aria-label={t("adjusted")}>
           {([["distress", result.distressLowInr, "#e0764f"], ["realizable", result.realizableMidInr, "#f0cb5c"], ["adjusted", result.adjustedHighInr, "#57bcc9"]] as const).map(([name, value, colour]) =>
             <div key={name}><i style={{ width: Math.max(4, result.adjustedHighInr ? value / result.adjustedHighInr * 100 : 0) + "%", background: colour }} /><span>{t(name)}</span><strong>{rupees(value)}</strong></div>)}
         </div>
         <div className="tiles">
           <Figure label="guidanceFloor" value={rupees(result.guidanceFloorInr)} /><Figure label="equity" value={rupees(result.netRealizableEquityInr)} />
-          <Figure label="safeLoan" value={rupees(result.safeLoanCeilingInr)} big />
-          <div className="tile"><span className="muted">{t("confidence")}</span><div className="ringmeter" style={{ "--p": result.confidenceScore } as React.CSSProperties}><span>{result.confidenceScore}</span></div><span className="muted">{t(result.confidenceBand)}</span></div>
+          <div className="tile"><span className="muted">{t("confidence")}</span><strong>{t(result.confidenceBand)}</strong></div>
         </div>
         {Object.keys(result.haircuts).length > 0 && <div className="row"><strong>{t("defects")}:</strong>{Object.entries(result.haircuts).map(([name, part]) => <Badge key={name} tone="bad">{t(name)} −{Math.round(Number(part) * 100)}%</Badge>)}</div>}
       </div>}
@@ -202,11 +204,7 @@ export function LandTab({ kase }: { kase: Case }) {
       <p className="muted">{t("notPrice")}</p>
     </Card>
 
-    <Card title={t("buyoutTitle")}>{data.buyout ? <div className="tiles">
-      <Figure label="perShare" value={data.buyout.bandPerShareInr.map(rupees).join(" · ")} />
-      <div className="tile"><span className="muted">{t("partitionDeed")}</span><strong className="small">{t("stamp")} {rupees(data.buyout.partitionDeed.stampDutyInr)} · {t("registration")} {rupees(data.buyout.partitionDeed.registrationInr)}</strong></div>
-      <div className="tile"><span className="muted">{t("releaseDeed")}</span><strong className="small">{t("stamp")} {rupees(data.buyout.familyReleaseDeed.stampDutyInr)} · {t("registration")} {rupees(data.buyout.familyReleaseDeed.registrationInr)}</strong></div>
-      <p className="muted">{data.buyout.note}</p></div> : <Empty>{t("needTwo")}</Empty>}</Card>
+    <Card title={t("buyoutTitle")}><p>{t("buyoutReview")}</p></Card>
 
     {edit && <Card title={t("survey")}><Form busy={kase.busy} submit="saveLand" onSubmit={values => {
       const part = (name: string) => mh ? fromHectare(Number(values[name + "_hectare"] ?? 0), Number(values[name + "_are"] ?? 0))
@@ -412,8 +410,10 @@ function Sheet({ sealed, close }: { sealed: any; close: () => void }) {
       {payload.checklist && <><h2>{t("filingTitle")}</h2><Ticks rows={[...payload.checklist.papers, ...payload.checklist.office]} /></>}
       {payload.documents?.length > 0 && <><h2>{t("differences")}</h2><ul>{payload.documents.flatMap((doc: any) => doc.discrepancyFlags.map((flag: any) => <li key={doc.id + flag.code}>{t(doc.docType)}: {lang === "en" ? flag.summaryEn : flag.summaryKn}</li>))}</ul></>}
       {payload.land && <><h2>{t("reconcile")}</h2><p>{t("legalGrossAcres")}: {payload.land.legalGrossAcres} · {t("effectiveProductiveAcres")}: {payload.land.effectiveProductiveAcres} · {t("extentMismatch")}: {(payload.land.extentMismatchPct * 100).toFixed(1)}%</p></>}
+      {payload.valuationAbstention && <p>{t(payload.valuationAbstention)}</p>}
       {payload.price && <><h2>{t("readinessPrice")}</h2>{payload.price.hardBlock ? <p><strong>{t("hardBlocked")}</strong></p> : <>
-        <p>{t("distress")}: {rupees(payload.price.distressLowInr)} · {t("realizable")}: {rupees(payload.price.realizableMidInr)} · {t("adjusted")}: {rupees(payload.price.adjustedHighInr)} · {t("safeLoan")}: {rupees(payload.price.safeLoanCeilingInr)} · {t("confidence")}: {payload.price.confidenceScore}</p>
+        <p>{t("valuationHeuristic")}</p>
+        <p>{t("distress")}: {rupees(payload.price.distressLowInr)} · {t("realizable")}: {rupees(payload.price.realizableMidInr)} · {t("adjusted")}: {rupees(payload.price.adjustedHighInr)} · {t("confidence")}: {t(payload.price.confidenceBand)}</p>
         <ul>{Object.entries(payload.price.haircuts).map(([name, part]) => <li key={name}>{t(name)} −{Math.round(Number(part) * 100)}%</li>)}</ul></>}
         <p>{payload.price.lenderVerdict}</p><p>{t("guidanceSource")}: {payload.guidanceSource}</p></>}
       {payload.mediation && <><h2>{t("gatesTitle")}</h2><p>{t(payload.mediation.eligible ? "mediationOk" : "mediationNo")} {payload.mediation.reasons.map((code: string) => t(code)).join(", ")}</p>

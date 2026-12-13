@@ -1,7 +1,7 @@
 /** One file, shown to one professional through a link: what is settled, what is open, and their answer. */
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
-import { request, session } from "./api";
+import { session } from "./api";
 import type { Case } from "./case";
 import { Badge, Button, Card, Field, Form, Select, State, useLoad, useSave, useText } from "./ui";
 
@@ -21,7 +21,7 @@ export function GuestLinks({ kase }: { kase: Case }) {
   const send = async (path: string, body: unknown) => { await kase.write(path, body); found.reload(); };
   return <Card title={t("guestTitle")}>
     <p className="muted">{t("guestIntro")}</p>
-    <div className="row"><Select value={role} onChange={setRole} options={roles} /><Button disabled={kase.busy} onClick={() => void send("/guest-links", { role })}>{t("guestMake")}</Button></div>
+    <div className="row"><Field label="guestRole"><Select value={role} onChange={setRole} options={roles} /></Field><Button disabled={kase.busy} onClick={() => void send("/guest-links", { role })}>{t("guestMake")}</Button></div>
     {!found.data ? <State loading={found.loading} error={found.error} /> : <div className="grid">{found.data.links.filter((link: any) => link.open).map((link: any) => { const url = location.origin + "/#/public/guest/" + link.token;
       return <div key={link.token} className="person"><strong>{t(link.role)}</strong><LinkCode url={url} /><a href={url} target="_blank" rel="noreferrer">{t("guestOpen")} ↗</a>
         <Button kind="quiet" disabled={kase.busy} onClick={() => void send("/guest-links/" + link.token + "/end", {})}>{t("guestEnd")}</Button></div>; })}</div>}
@@ -35,8 +35,8 @@ export function GuestPage() {
   const { t } = useText();
   const token = location.hash.split("/")[3] ?? "";
   const found = useLoad<any>("/v1/public/guest/" + encodeURIComponent(token));
-  const { busy } = useSave();
   const [done, setDone] = useState(false);
+  const { save, busy } = useSave(() => setDone(true));
   const [needs, setNeeds] = useState<string[]>([]);
   const file = found.data;
   if (!file) return <State loading={found.loading} error={found.error} />;
@@ -49,10 +49,13 @@ export function GuestPage() {
       {file.extent && <p>{t("recExtent")} {file.extent.legalGrossAcres} {t("acresWord")}</p>}
       {file.law && <p><strong>{file.stateName}</strong>: {t(file.law)}</p>}
       {file.cautions?.length > 0 && <ul className="warns">{file.cautions.map((code: string) => <li key={code}>{t(code)}</li>)}</ul>}
-      {file.figures === null && <p className="notice notice-warn">{t("guestNoFigures")}</p>}
+      {file.valuationAbstention && <p className="notice notice-warn">{t(file.valuationAbstention)}</p>}
+      {file.figures === null && !file.valuationAbstention && <p className="notice notice-warn">{t("guestNoFigures")}</p>}
       {file.figures?.hardBlock && <p className="blocked">{t("hardBlocked")}</p>}
       {file.figures?.withheld && <p className="notice notice-warn">{t("guestWithheld")}</p>}
-      {file.figures && !file.figures.hardBlock && !file.figures.withheld && <><p>{rupees(file.figures.lowInr)} – {rupees(file.figures.highInr)} · {t("safeLoan")}: <strong>{rupees(file.figures.safeLoanInr)}</strong> · {t("confidence")}: {file.figures.confidence}</p>
+      {file.figures && !file.figures.hardBlock && !file.figures.withheld && <><p>{rupees(file.figures.lowInr)} – {rupees(file.figures.highInr)} · {t("confidence")}: {t(file.figures.confidenceBand ?? "LOW")}</p>
+        <p className="notice notice-warn">{t("valuationHeuristic")}</p><p>{file.figures.verdict}</p>
+        {file.guidanceSource && <p>{t("guidanceSource")}: {file.guidanceSource}</p>}
         <p className="muted">{t("salesUsed")}: {file.evidence?.used ?? 0}</p>{file.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {rupees(sale.priceInr)}</p>)}</>}
       {file.role === "APPRAISER" && <><p>{t("guidancePerAcreInr")}: <strong>{rupees(file.ratePerAcreInr)}</strong> · {t("salesUsed")}: {file.evidence?.used ?? 0}</p>
         {file.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {sale.acres}.{sale.guntas} · {rupees(sale.priceInr)}</p>)}
@@ -60,8 +63,8 @@ export function GuestPage() {
       {file.partition && <><h3>{t("partitionTitle")}</h3><ul>{file.partition.parts.map((part: any) => <li key={part.token}>{part.token}: {part.guntas} {t("guntas")} · {part.where}</li>)}</ul></>}
       <p><strong>{file.disclaimer}</strong></p>
     </Card>
-    <Card title={t("guestAnswer")}>{done ? <p className="notice notice-ok" role="status">{t("guestThanks")}</p> : <Form busy={busy} submit="save" onSubmit={async values => {
-      await request("/v1/public/guest/" + token, { body: { answer: values.answer, needs, note: values.note ?? "", ...(values.highest ? { highestInr: Number(values.highest) } : {}) } }); setDone(true); }}>
+    <Card title={t("guestAnswer")}>{done ? <p className="notice notice-ok" role="status">{t("guestThanks")}</p> : <Form busy={busy} submit="save" onSubmit={values =>
+      save("/v1/public/guest/" + encodeURIComponent(token), { answer: values.answer, needs, note: values.note ?? "", ...(values.highest ? { highestInr: Number(values.highest) } : {}) })}>
       {file.role === "APPRAISER" && <Field label="highestFigure"><input name="highest" type="number" min={1} /></Field>}
       <Field label="guestAnswer"><Select name="answer" options={["GUEST_ACCEPTS", "GUEST_NEEDS_MORE", "GUEST_CANNOT"]} /></Field>
       {missing.length > 0 && <fieldset><legend>{t("guestWhatMissing")}</legend>{missing.map((row: any) => <label key={row.code} className="check"><input type="checkbox" checked={needs.includes(row.code)}

@@ -30,6 +30,13 @@ async function setup(model?: SyntheticModel, override = config, rate = 240) {
   return { app, store };
 }
 const headers = { authorization: "Bearer " + token, "idempotency-key": "testing-key-01" };
+test("the payment webhook rejects oversized raw bodies before buffering them", async () => {
+  const { app } = await setup();
+  try {
+    const response = await app.inject({ method: "POST", url: "/v1/payments/razorpay/webhook", headers: { "content-type": "application/json" }, payload: '"' + "a".repeat(128 * 1024) + '"' });
+    assert.equal(response.statusCode, 413, response.body);
+  } finally { await app.close(); }
+});
 test("land-law references are jurisdiction and goal scoped, and ask for local checks", async () => {
   const { app } = await setup();
   try {

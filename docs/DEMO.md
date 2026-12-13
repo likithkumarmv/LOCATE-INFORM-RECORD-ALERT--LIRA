@@ -12,11 +12,17 @@ npm run desk:web
 
 This installs and builds the app, then starts everything with an empty case list. Open <http://127.0.0.1:4310>. The page starts in Kannada; the button at the top switches to English. Data is erased when you stop it (Ctrl+C).
 
-**Signing in locally.** Each role has a local account: `demo-operator@lira.invalid`, and the same with `reviewer`, `central`, `safety`, `admin` and `partner`. Their shared local password is `demoPassword` in [fixtures/seed.ts](../fixtures/seed.ts). These accounts exist only in the local emulator. Each "**Role**:" step below means: sign in as that account.
+**Signing in locally.** Each role has a local account: `demo-operator@lira.invalid`, and the same with `reviewer`, `central`, `safety`, `admin` and `partner`. Their shared local password is `fixture-local-password-only` in [fixtures/seed.ts](../fixtures/seed.ts). These accounts exist only in the local emulator. Each "**Role**:" step below means: sign in as that account.
 
 To change the screens with live reload, keep the command above running and run `npm run dev` in `frontend` (<http://127.0.0.1:5173>).
 
-## Demo script (about 4 minutes)
+## Repeatable command-line walkthrough
+
+Run `npm run demo:heirs` from the repository root. The walkthrough creates a fictional family in memory, uses simulated calls and messages, and prints each result. It checks that an unreached heir keeps the file incomplete, two people record the not-reached status, record extents disagree, and valuation abstains when there are no comparable sales. The script checks its results and exits with an error if an assertion fails. It uses no live provider or real family data.
+
+For the visual walkthrough below, start the staff app in advance and rehearse the role changes. The local case list resets when the app stops.
+
+## Staff app walkthrough
 
 Use only made-up numbers. The last digit decides what the fake phone does: 3 no answer, 4 says someone is missing, 5 disputes, any other confirms.
 

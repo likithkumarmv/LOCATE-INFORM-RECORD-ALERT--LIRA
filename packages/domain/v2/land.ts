@@ -19,13 +19,14 @@ export function reconcile(input: SpatialInput) {
   const rtc = toAcres(input.rtcGross), akar = toAcres(input.akarbandGross);
   const legal = Math.min(rtc, akar), mismatch = Math.abs(rtc - akar) / Math.max(akar, 0.001);
   const kharabA = input.kharabAGuntas / 40, kharabB = input.kharabBGuntas / 40;
+  const invalidKharab = kharabA + kharabB > legal + 1e-9;
   const durasti = mismatch > 0.02, phodi = !input.hissaDemarcated && input.multiOwner;
   const route: SurveyRoute = durasti ? "AC_SEC_136_3_DURASTI" : phodi ? "MOJINI_SWAVALAMBI_7_10D" : "NONE";
   const flags: string[] = [];
   if (input.registry === "ESWATHU_GP" && input.eswathuForm === "FORM_11B") flags.push("UNAPPROVED_RURAL_B_KHATA_BANK_INELIGIBLE");
   return {
     rtcAcres: round3(rtc), akarbandAcres: round3(akar), legalGrossAcres: round3(legal),
-    effectiveProductiveAcres: round3(Math.max(0, legal - kharabA - kharabB) + 0.25 * kharabA),
+    effectiveProductiveAcres: round3(Math.min(legal, Math.max(0, legal - kharabA - kharabB) + 0.25 * kharabA)), invalidKharab,
     kharabAAcres: round3(kharabA), kharabBAcres: round3(kharabB), extentMismatchPct: round3(mismatch),
     smallPlotSiteRuleTriggered: legal * 40 <= 12.5, requiresDurasti: durasti, requiresPhodiOr11E: phodi, recommendedSurveyRoute: route, flags,
   };
@@ -43,7 +44,8 @@ export function priceReadiness(input: PriceInput) {
   const rtc = toAcres(input.rtcGross), akar = toAcres(input.akarbandGross);
   const mismatch = Math.abs(rtc - akar) / Math.max(akar, 0.001);
   const kharabA = input.kharabAGuntas / 40;
-  const effective = Math.max(0, Math.min(rtc, akar) - kharabA - input.kharabBGuntas / 40) + 0.25 * kharabA;
+  const legal = Math.min(rtc, akar);
+  const effective = Math.min(legal, Math.max(0, legal - kharabA - input.kharabBGuntas / 40) + 0.25 * kharabA);
   const floor = effective * input.guidancePerAcreInr;
   const irr = irrigationFactor[input.irrigation], road = roadFactor[input.roadAccess];
   const ratio = input.localCompRatio;

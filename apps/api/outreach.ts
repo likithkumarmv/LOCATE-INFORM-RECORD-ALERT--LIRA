@@ -9,6 +9,7 @@ import { maskDuress, seesProtected } from "../../packages/domain/protected.js";
 import type { Transaction } from "../../packages/firebase/store.js";
 import { casePath, Core, orgPath, type Scope, type WriteInput } from "./core.js";
 import type { Statements } from "./statements.js";
+import { StoreTaskQueue } from "./adapters/tasks.js";
 
 type Task = Parameters<TaskQueue["enqueue"]>[0];
 type TokenRow = { id: string; org: string; caseId: string; personId: string; attemptId: string };
@@ -42,6 +43,10 @@ export class Outreach {
     return { tx, org, caseId, person, attempts, points, record };
   }
   private usable(loaded: Loaded) { return loaded.points.find(point => point.counts && !point.blocked && point.cipher); }
+  private schedule(tx: Transaction, task: Task, later: Task[]) {
+    if (this.tasks instanceof StoreTaskQueue) this.tasks.enqueueInTransaction(tx, task);
+    else later.push(task);
+  }
 
   async start(scope: Scope, request: WriteInput) {
     // Fake sends would use up real heirs' pre-consent cap (V9) while reaching no one.
@@ -49,18 +54,20 @@ export class Outreach {
     const queued: Task[] = [];
     const receipt = await this.core.write(scope, request, { roles: ["OPERATOR"], match: true, open: true, case: scope.id }, async ctx => {
       queued.length = 0;
+      let started = 0;
       const rules = await ctx.tx.get<{ contactList: { personId: string }[] }>(casePath(ctx.org, scope.id) + "/heirs/rules");
       if (!rules) throw block("RULES_REQUIRED");
       for (const { personId } of rules.contactList) {
         const person = await ctx.tx.get<Person>(this.personPath(ctx.org, scope.id, personId));
         if (!person || person.ladder || person.dnc) continue;
         ctx.tx.put(this.personPath(ctx.org, scope.id, personId), { ...person, ladder: { startedAt: ctx.now, spentPaise: 0 }, version: person.version + 1 });
-        queued.push({ kind: "LADDER", org: ctx.org, caseId: scope.id, personId, at: ctx.now });
+        this.schedule(ctx.tx, { kind: "LADDER", org: ctx.org, caseId: scope.id, personId, at: ctx.now }, queued);
+        started++;
       }
       const next = { ...ctx.record!, version: ctx.record!.version + 1, stage: "OUTREACH" as const, updatedAt: ctx.now };
       ctx.tx.put(casePath(ctx.org, scope.id), next);
       this.core.audit(ctx, "OUTREACH_STARTED");
-      return { id: scope.id, status: "OUTREACH_STARTED", version: next.version, count: queued.length };
+      return { id: scope.id, status: "OUTREACH_STARTED", version: next.version, count: started };
     });
     for (const task of queued) await this.tasks.enqueue(task);
     return receipt;
@@ -402,7 +409,9 @@ export class Outreach {
 
   async status(headers: Record<string, string | string[] | undefined>, body: { attemptToken: string; status: string }) {
     this.verify(headers);
-    const task = await this.core.store.transaction(async tx => {
+    const queued: Task[] = [];
+    await this.core.store.transaction(async tx => {
+      queued.length = 0;
       const { row, loaded, attempt } = await this.byToken(tx, body.attemptToken);
       if (attempt.channel !== "PUSH_CALL" && attempt.channel !== "CALLBACK") return undefined;
       const now = this.core.clock();
@@ -411,9 +420,9 @@ export class Outreach {
         const outcome = statusOutcome[body.status] ?? (["READBACK_COMPLETE", "PRESSED_9_LATER", "ANSWERED_ABANDONED", "NOT_UNDERSTOOD"].includes(attempt.outcome) ? attempt.outcome : "ANSWERED_ABANDONED");
         tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, outcome, endedAt: now });
       }
-      return { kind: "LADDER" as const, org: row.org, caseId: row.caseId, personId: row.personId, at: now };
+      this.schedule(tx, { kind: "LADDER", org: row.org, caseId: row.caseId, personId: row.personId, at: now }, queued);
     });
-    if (task) await this.tasks.enqueue(task);
+    for (const task of queued) await this.tasks.enqueue(task);
     return { ok: true };
   }
 
@@ -447,7 +456,7 @@ export class Outreach {
         const at = callbackAt(now, this.core.config.ladder);
         const row = this.attempt(loaded, "CALLBACK", at, { contactPointId: point.id, script: { step: "OPENING", answers: {} } });
         this.savePerson(loaded);
-        queued.push({ kind: "CALLBACK", org: body.org, caseId: point.caseId, personId: point.personId, attemptId: row.id, at });
+        this.schedule(tx, { kind: "CALLBACK", org: body.org, caseId: point.caseId, personId: point.personId, attemptId: row.id, at }, queued);
       }
     });
     for (const task of queued) await this.tasks.enqueue(task);

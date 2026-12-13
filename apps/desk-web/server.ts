@@ -73,8 +73,14 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     if (!canCall) return 0;
     let ran = 0;
     for (const task of await tasks.take(clock())) {
-      const done = await app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
-      if (done.statusCode >= 300) await tasks.enqueue(task); else ran++;
+      try {
+        const done = await app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
+        await tasks.finish(task, done.statusCode < 300);
+        if (done.statusCode < 300) ran++;
+      } catch (error) {
+        await tasks.finish(task, false);
+        throw error;
+      }
     }
     return ran;
   }

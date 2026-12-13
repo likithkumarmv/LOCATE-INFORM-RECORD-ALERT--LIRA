@@ -58,7 +58,7 @@ export class Guests {
 
   private async live(token: string) {
     const link = /^[0-9a-f]{32}$/.test(token) ? await this.core.store.get<Link>("guestLinks/" + token) : undefined;
-    if (!link || link.revokedAt || link.expiresAt < this.core.clock()) throw hidden();
+    if (!link || link.revokedAt || link.expiresAt <= this.core.clock()) throw hidden();
     return link;
   }
 
@@ -78,21 +78,25 @@ export class Guests {
       papers: view.checklist.papers, office: view.checklist.office, exceptions: view.exceptions, limits: view.limits, disclaimer: view.disclaimer,
       ...(link.role === "DOCUMENT_WRITER" || link.role === "TALUK_OFFICE" ? { partition: view.partition } : {}),
       // The appraiser is asked to check the figure, so sees the rate, the sales and the range, never a loan amount.
-      ...(link.role === "APPRAISER" ? { ratePerAcreInr: view.price?.guidancePerAcreInr ?? null, evidence: view.evidence, sales: view.price?.sales ?? [],
+      ...(link.role === "APPRAISER" ? { ratePerAcreInr: view.price?.guidancePerAcreInr ?? null, valuationAbstention: view.valuationAbstention, evidence: view.evidence, sales: view.price?.sales ?? [],
         range: result && !result.hardBlock ? { lowInr: result.distressLowInr, highInr: result.adjustedHighInr } : null } : {}),
       ...(link.role === "ADVOCATE" ? { law: view.jurisdiction.law, stateName: view.jurisdiction.name, cautions: view.gates.warnings } : { extent: view.reconciliation }),
       // An outsider sees no rupee figure from a file that still has something open.
-      ...(link.role === "BANK" ? { figures: result && !result.hardBlock && state.result.state !== "COMPLETE" ? { withheld: true } : result ? { hardBlock: result.hardBlock, lowInr: result.distressLowInr, midInr: result.realizableMidInr, highInr: result.adjustedHighInr,
-        safeLoanInr: result.safeLoanCeilingInr, confidence: result.confidenceScore, verdict: result.lenderVerdict } : null,
-        ...(state.result.state === "COMPLETE" ? { evidence: view.evidence, sales: view.price?.sales ?? [] } : {}) } : {}),
+      ...(link.role === "BANK" ? { valuationAbstention: view.valuationAbstention, figures: result && !result.hardBlock && state.result.state !== "COMPLETE" ? { withheld: true } : result ? { hardBlock: result.hardBlock, lowInr: result.distressLowInr, midInr: result.realizableMidInr, highInr: result.adjustedHighInr,
+        safeLoanInr: result.safeLoanCeilingInr, confidence: result.confidenceScore, confidenceBand: result.confidenceBand, verdict: result.lenderVerdict } : null,
+        ...(state.result.state === "COMPLETE" && !result?.hardBlock ? { evidence: view.evidence, sales: view.price?.sales ?? [], guidanceSource: view.price?.guidanceSource ?? null } : {}) } : {}),
     };
   }
 
   async reply(token: string, input: GuestReply) {
     await this.live(token);
     return this.core.store.transaction(async tx => {
-      const link = (await tx.get<Link>("guestLinks/" + token))!;
-      if (link.revokedAt || link.replies >= repliesPerLink) throw block("GUEST_LINK_FULL");
+      const link = await tx.get<Link>("guestLinks/" + token);
+      if (!link || link.revokedAt || link.expiresAt <= this.core.clock()) throw hidden();
+      const scope = { org: link.org, uid: link.uid, id: link.caseId };
+      const member = await this.core.member(tx, scope, staff);
+      await this.core.scoped(tx, scope, member);
+      if (link.replies >= repliesPerLink) throw block("GUEST_LINK_FULL");
       const id = this.core.ids();
       tx.create(casePath(link.org, link.caseId) + "/guestReplies/" + id, { id, role: link.role, answer: input.answer, needs: input.needs, note: clean(input.note), ...(link.role === "APPRAISER" && input.highestInr ? { highestInr: input.highestInr } : {}), at: this.core.clock() });
       tx.put("guestLinks/" + token, { ...link, replies: link.replies + 1 });

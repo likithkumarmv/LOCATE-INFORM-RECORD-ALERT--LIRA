@@ -73,6 +73,20 @@ export async function runHeirStory() {
     const applied = await call("POST", path + "/persons/" + ids.H3 + "/not-reached", "central", {}, await version());
     assert.equal(applied.status, "NOT_REACHED_APPLIED");
     say("TWO-HUMAN", "H3 marked NOT REACHED by two different people; the file stays INCOMPLETE and H3 gets a letter, not silence");
+
+    const extent = (acres: number, guntas: number) => ({ acres, guntas, annas: 0 });
+    await call("POST", path + "/spatial", "operator", { rtcGross: extent(2, 0), akarbandGross: extent(1, 30), kharabAGuntas: 0,
+      kharabBGuntas: 0, hissaDemarcated: false, multiOwner: true, soilClass: "DRY", irrigation: "RAINFED",
+      roadAccess: "VILLAGE_TAR", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false }, await version());
+    await call("POST", path + "/price", "operator", { guidancePerAcreInr: 500000, guidanceSource: "FICTIONAL guidance rate", sales: [] }, await version());
+    await call("POST", path + "/price/approve", "central", { guidancePerAcreInr: 500000 }, await version());
+    const land = await call("GET", path + "/upgrades");
+    assert.equal(land.reconciliation.requiresDurasti, true);
+    assert.equal(land.valuationAbstention, "NO_COMPARABLES");
+    assert.equal(land.result, null);
+    say("LAND", "fictional record extents disagree; the desk flags a survey correction for human review");
+    say("PRICE", "no comparable sales: LiRA abstains from a valuation and lending figure");
+
     await call("POST", path + "/submit-to-va", "operator", {}, await version());
     const submitted = await call("POST", path + "/submit-to-va", "reviewer", {}, await version());
     assert.equal(submitted.status, "SUBMIT_TO_VA_APPLIED");

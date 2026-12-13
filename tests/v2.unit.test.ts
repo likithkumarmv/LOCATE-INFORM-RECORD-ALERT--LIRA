@@ -108,6 +108,7 @@ test("T46/V3 readiness: COMPLETE only when every listed heir heard and confirmed
   const base = { people, rules, flags: [], freezes: [], confirmedAt: { H1: "2026-12-09T05:00:00.000Z", H2: "2026-12-09T06:00:00.000Z", H3: "2026-12-10T06:00:00.000Z" } };
   assert.deepEqual(readiness(base), { state: "COMPLETE", reasons: [] });
   assert.deepEqual(readiness({ ...base, rules: undefined }).reasons, ["RULES_NOT_RUN"]);
+  assert.deepEqual(readiness({ ...base, rules: { ...rules, contactList: [] } }), { state: "INCOMPLETE", reasons: ["NO_CONTACTS_LISTED"] });
   const unheard = { ...people[2]!, contactStatus: "NOT_REACHED_NOT_INFORMED", heardAt: undefined } as unknown as Person;
   assert.deepEqual(readiness({ ...base, people: [people[0]!, people[1]!, unheard] }).reasons, ["HEIR_NOT_REACHED_NOT_INFORMED:H3"], "T76 not reached stays INCOMPLETE");
   const open = readiness({ ...base, rules: { ...rules, openQuestions: ["ACQUISITION_TYPE"], routing: ["WILL_REVIEW"] },

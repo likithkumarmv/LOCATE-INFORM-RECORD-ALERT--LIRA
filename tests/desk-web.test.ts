@@ -151,6 +151,32 @@ test("live agent answers pass the gate only when switched on, and are read throu
   assert.deepEqual(result.output, answer);
 });
 
+test("AI cache distinguishes configured agents and bounds streamed provider responses", async () => {
+  const store = new MemoryStore();
+  const core = { config: loadConfig({ ...hostedEnv, ...lyzrEnv }), store, clock: () => new Date().toISOString(), ids: () => randomUUID() } as unknown as Core;
+  let calls = 0;
+  const fake = (async () => {
+    calls++;
+    return new Response(JSON.stringify({ response: JSON.stringify({ mentions: [] }) }));
+  }) as typeof fetch;
+  const transport = new LyzrAgentTransport("test-key-not-real", fake);
+  const scope = { org: "lira-demo", caseId: "case-1" };
+  const first = new AiGateway(core, transport, { missing_heir: "a".repeat(24) });
+  const second = new AiGateway(core, transport, { missing_heir: "b".repeat(24) });
+  assert.equal((await first.upgrade("missing_heir", scope, { statement: "Another daughter" })).cached, false);
+  assert.equal((await first.upgrade("missing_heir", scope, { statement: "Another daughter" })).cached, true);
+  assert.equal((await second.upgrade("missing_heir", scope, { statement: "Another daughter" })).cached, false);
+  assert.equal(calls, 2);
+
+  let cancelled = false;
+  const large = new LyzrAgentTransport("test", (async () => new Response(new ReadableStream({
+    pull(controller) { controller.enqueue(new Uint8Array(20_000)); },
+    cancel() { cancelled = true; },
+  }))) as typeof fetch);
+  await assert.rejects(large.chat({ agentKey: "missing_heir", agentId: "a", userId: "test", sessionId: "test", message: "{}" }, AbortSignal.timeout(5000)), /AI_RESPONSE_TOO_LARGE/);
+  assert.equal(cancelled, true);
+});
+
 test("real calls go only to listed numbers, and only a confirmed read-back marks an heir heard", async () => {
   const sent: string[] = [];
   const fake = (async (_url: string, init: RequestInit) => { sent.push(String(init.body)); return new Response(JSON.stringify({ execution_id: "exec-1" })); }) as unknown as typeof fetch;

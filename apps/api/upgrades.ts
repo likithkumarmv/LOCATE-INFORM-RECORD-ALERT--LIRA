@@ -13,7 +13,7 @@ import { digipin } from "../../packages/domain/v2/digipin.js";
 import { jurisdiction, type StateCode } from "../../packages/domain/v2/states.js";
 import { legalGates } from "../../packages/domain/v2/gates.js";
 import { assurance, checklist, daysSince, nextSteps, exceptions, limits, priceWarnings, transferCost, treeMismatch, type Filing } from "../../packages/domain/v2/filing.js";
-import { buyout, priceReadiness, reconcile, type HeirConsensus, type PriceInput, type SpatialInput } from "../../packages/domain/v2/land.js";
+import { priceReadiness, reconcile, type HeirConsensus, type PriceInput, type SpatialInput } from "../../packages/domain/v2/land.js";
 import { neutralShare, operatorPay, tiers, upiLink, type Tier } from "../../packages/domain/v2/money.js";
 import { certificate, disclaimer, istNow, parcelKey as parcelHash, sealOf, sha256, type Parcel } from "../../packages/domain/v2/seal.js";
 import { sniff } from "../../packages/evidence/importer.js";
@@ -105,8 +105,12 @@ export class Upgrades {
       const spoiled = faults.some(fault => fault.blocks);
       // No figure until a second person has read the same guidance value.
       const evidence = price ? saleEvidence(price.sales ?? [], price.guidancePerAcreInr, now) : null;
-      const result = spatial && price?.approvedBy ? priceReadiness({ ...spatial, landClass: spatial.soilClass, ...price, localCompRatio: evidence!.ratio, nComps: evidence!.count, heirsStatus, ptclFlag: spatial.ptclGrantFlag || granted,
+      const calculated = spatial && price?.approvedBy && !reconciliation?.invalidKharab ? priceReadiness({ ...spatial, landClass: spatial.soilClass, ...price, localCompRatio: evidence!.ratio, nComps: evidence!.count, heirsStatus, ptclFlag: spatial.ptclGrantFlag || granted,
         existingEncumbranceInr: spatial.col11EncumbranceInr, eswathuForm11B: spatial.eswathuForm === "FORM_11B", titleDefect: spoiled }) : null;
+      // Require the same minimum sample size as the original comparable-sales valuation.
+      const valuationAbstention = reconciliation?.invalidKharab ? "INVALID_KHARAB_AREA" : calculated && !calculated.hardBlock && (evidence?.count ?? 0) < 5
+        ? evidence?.scattered ? "SCATTERED_COMPARABLES" : evidence?.count ? "THIN_COMPARABLES" : "NO_COMPARABLES" : null;
+      const result = valuationAbstention ? null : calculated;
       // Bank routes, stamp duty and survey-office names written for Karnataka must not be shown for another state.
       const karnataka = !profile.state || profile.state === "KA";
       const lowered = result ? capFigures(result, price?.capInr, spatial!.col11EncumbranceInr) : null;
@@ -115,7 +119,12 @@ export class Upgrades {
         creditRailRecommendations: ["Ask about collateral-free KCC up to Rs 2 lakh first.", "For a larger loan the bank's advocate and appraiser must check this state's records."] } : lowered;
       // Heirs heard is not clear title: no loan view until the encumbrance, CERSAI and court searches are all recorded.
       const searched = (filing.ecYears ?? 0) >= 30 && Boolean(filing.cersaiSearch) && Boolean(filing.courtSearch);
-      const shownFigures = figures && !figures.hardBlock && !searched ? { ...figures, safeLoanCeilingInr: 0, lenderVerdict: "NO LOAN VIEW YET: the encumbrance certificate, CERSAI and court searches are not all recorded." } : figures;
+      const shownFigures = figures ? { ...figures, ...(figures.hardBlock ? { guidanceFloorInr: null } : {}),
+        // These model outputs are not calibrated to real valuations or lending decisions.
+        confidenceScore: null, confidenceBand: "LOW" as const, bankableLtv: null, safeLoanCeilingInr: null,
+        lenderVerdict: figures.hardBlock ? figures.lenderVerdict : !searched
+          ? "Ask the bank after checking the encumbrance certificate, CERSAI and court records."
+          : "Ask the bank and a qualified valuer to assess this land." } : null;
       const [partitionRow, disputeLog, statements] = await Promise.all([reader.get<{ parts: Part[] }>(this.at(scope.org, scope.id, "v2/partition")),
         reader.list<DisputeEntry>(this.at(scope.org, scope.id, "disputeLog"), { limit: 60 }), Promise.resolve(state.statements)]);
       const living = state.people.map(person => ({ token: person.displayToken, alive: person.alive.state === "ALIVE", minor: person.minor }));
@@ -126,9 +135,8 @@ export class Upgrades {
       const dispute = openedAt || disputed ? { log: entries, openedAt: openedAt ?? null, days: daysSince(openedAt, now),
         next: disputeNext(entries.at(-1)?.step, { boundary: Boolean(filing.boundaryDispute), mediation: gates.mediationEligible }) } : null;
       const loan = row.material.input.loanAmountPaise;
-      const confirmed = state.people.filter(person => person.contactStatus === "HEARD_CONFIRMED").length;
       return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: shownFigures, complete: state.result.state === "COMPLETE",
-        buyout: figures && karnataka ? buyout(figures, confirmed) : null, gates, dispute, partition: partitionRow ? { parts: partitionRow.parts, check: partitionCheck(partitionRow.parts, land, living) } : null, landGuntas: +land.toFixed(2),
+        valuationAbstention, buyout: null, gates, dispute, partition: partitionRow ? { parts: partitionRow.parts, check: partitionCheck(partitionRow.parts, land, living) } : null, landGuntas: +land.toFixed(2),
         next: nextSteps({ frozen: state.freezes.some(freeze => !freeze.liftedAt), disputed, blocked: spoiled, reasons: state.result.reasons,
           papersMissing: checklist(filing).papers.filter(item => !item.done && !["registrable", "ptclPermission", "minorCourtOrder", "akarbandTippan"].includes(item.code)).length,
           priceWaiting: Boolean(price && !price.approvedBy), ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
@@ -159,6 +167,7 @@ export class Upgrades {
 
   /** Saving the parcel also checks the watchlist: a match holds the file and tells the subscriber that a file was opened, nothing more. */
   async spatial(scope: Scope, request: WriteInput, input: SpatialBody) {
+    if (reconcile({ ...input, registry: "BHOOMI_RTC" }).invalidKharab) throw block("INVALID_KHARAB_AREA");
     let sends: (() => Promise<unknown>)[] = [];
     const receipt = await this.write(scope, request, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
       sends = [];
@@ -354,7 +363,11 @@ export class Upgrades {
       reasons: [...new Set(state.result.reasons.map(reason => reason.split(":").map(part => token.get(part) ?? part).join(":")))], heirs,
       outreach: extra.attempts.filter(row => !shielded.has(row.personId)).map(row => ({ token: token.get(row.personId) ?? "", channel: row.channel, outcome: row.outcome, at: row.scheduledAt })).slice(0, 80),
       ...(type === "VAO_POUTHI" ? { documents: view.documents, land: view.reconciliation } : {}),
-      ...(type === "BANK_COLLATERAL" ? { documents: view.documents, land: view.reconciliation, price: view.complete || view.result?.hardBlock ? view.result : null, guidanceSource: view.price?.guidanceSource ?? null, sales: view.price?.sales ?? [], evidence: view.evidence } : {}),
+      ...(type === "BANK_COLLATERAL" ? { documents: view.documents, land: view.reconciliation, price: view.complete || view.result?.hardBlock ? view.result : null,
+        valuationAbstention: view.valuationAbstention,
+        guidanceSource: view.complete && !view.result?.hardBlock ? view.price?.guidanceSource ?? null : null,
+        sales: view.complete && !view.result?.hardBlock ? view.price?.sales ?? [] : [],
+        evidence: view.complete && !view.result?.hardBlock ? view.evidence : null } : {}),
       ...(type === "DLSA_APPEAL" ? { mediation: { eligible: view.gates.mediationEligible, reasons: view.gates.mediationBlockReasons }, postMutation: view.postMutation,
         appealNote: "Section 136(2) appeal to the Assistant Commissioner: the upgrade specification gives a 60-day window. LiRA does not count days; confirm the last date with DLSA." } : {}),
       ...(type === "ADVOCATE_EXCEPTION" ? { documents: view.documents, land: view.reconciliation, checklist: view.checklist, exceptions: view.exceptions } : {}),

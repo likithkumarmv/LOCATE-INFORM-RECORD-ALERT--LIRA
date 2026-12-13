@@ -33,7 +33,7 @@ export function nextSteps(input: { frozen: boolean; disputed: boolean; blocked: 
     ...(input.frozen ? ["STEP_LEGAL_AID"] : []),
     ...(input.disputed ? ["STEP_MEDIATE"] : []),
     ...(input.blocked ? ["STEP_CLEAR_DEFECT"] : []),
-    ...(input.reasons.some(reason => reason.startsWith("RULES_")) ? ["STEP_RUN_RULES"] : []),
+    ...(input.reasons.some(reason => reason.startsWith("RULES_") || reason === "NO_CONTACTS_LISTED") ? ["STEP_RUN_RULES"] : []),
     ...(input.reasons.some(reason => /^HEIR_/.test(reason)) ? ["STEP_REACH_HEIRS"] : []),
     ...(input.reasons.some(reason => reason.startsWith("IDENTITY_NOT_PROVEN")) ? ["STEP_PROVE_IDENTITY"] : []),
     ...(input.papersMissing ? ["STEP_COLLECT_PAPERS"] : []),

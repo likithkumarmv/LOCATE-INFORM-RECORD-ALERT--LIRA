@@ -114,7 +114,7 @@ export function offPlan(output: unknown, input: unknown) {
   const given = (output as { orderedSteps: { code: string }[] }).orderedSteps.map(step => step.code);
   const stops = allowed.filter(code => ["STEP_LEGAL_AID", "STEP_MEDIATE", "STEP_CLEAR_DEFECT"].includes(code));
   // It may reorder and explain; it may not drop a step or add one.
-  return given.some(code => !allowed.includes(code)) || allowed.some(code => !given.includes(code)) || stops.some((code, index) => given[index] !== code);
+  return given.length !== allowed.length || new Set(given).size !== given.length || given.some(code => !allowed.includes(code)) || allowed.some(code => !given.includes(code)) || stops.some((code, index) => given[index] !== code);
 }
 
 /** The narrator may only repeat figures it was given, and none at all when the file is blocked. */

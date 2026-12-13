@@ -96,7 +96,7 @@ export class MyLand {
         deadName: Boolean(profile?.deceasedUnmutated), boundaryDispute: Boolean(filing?.boundaryDispute), officeOrder: Boolean(filing?.tahsildarOrder), ...(filing?.bankReply ? { bankReply: filing.bankReply as string } : {}) },
       caseId: record.id, yourCode: person.displayToken,
       ...(parcel ? { village: parcel.village, surveyNumber: parcel.surveyNumber + "/" + parcel.hissaNumber } : {}),
-      yourStatus: person.duressAt ? "PENDING_PRIVATE_CONFIRMATION" : person.contactStatus, ...(mine ? { yourAnswers: mine.answers.map(answer => ({ itemCode: answer.itemCode, value: answer.value })) } : {}),
+      yourStatus: person.duressAt ? "PENDING_PRIVATE_CONFIRMATION" : person.contactStatus, ...(!person.duressAt && mine ? { yourAnswers: mine.answers.map(answer => ({ itemCode: answer.itemCode, value: answer.value })) } : {}),
       toBeTold: listed.length, told: listed.filter(row => !unreached(row)).length,
       // Codes of what is still open, with nobody's token or id attached.
       open: [...new Set(state.result.reasons.map(reason => reason.split(":")[0]!))],

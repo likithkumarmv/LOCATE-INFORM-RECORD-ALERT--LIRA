@@ -22,6 +22,7 @@ const istDay = (iso: string) => new Date(Date.parse(iso) + 330 * 60_000).toISOSt
 export function readiness(input: ReadinessInput): Readiness {
   const reasons: string[] = [];
   if (!input.rules) return { state: "INCOMPLETE", reasons: ["RULES_NOT_RUN"] };
+  if (!input.rules.contactList.length) reasons.push("NO_CONTACTS_LISTED");
   const byId = new Map(input.people.map(person => [person.id, person]));
   for (const { personId } of input.rules.contactList) {
     const person = byId.get(personId);

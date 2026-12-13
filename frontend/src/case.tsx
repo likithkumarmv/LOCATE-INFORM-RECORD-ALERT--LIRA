@@ -64,10 +64,25 @@ function Family({ kase }: { kase: Case }) {
 function Overview({ kase }: { kase: Case }) {
   const { t, explain } = useText();
   const { ready, people, rules, outreach, summary, base, tokens } = kase;
+  const [contactsReady, setContactsReady] = useState(false);
+  const contactIds = rules?.contactList.map(row => row.personId).filter(id => {
+    const person = people.find(row => row.id === id);
+    return person && !person.protected && !person.dnc;
+  }).join(",") ?? "";
+  useEffect(() => {
+    let active = true;
+    setContactsReady(Boolean(rules && !contactIds));
+    if (contactIds) {
+      void Promise.all(contactIds.split(",").map(id => request<{ items: { counts: boolean; blocked: boolean }[] }>(base + "/persons/" + encodeURIComponent(id) + "/contacts")))
+        .then(results => { if (active) setContactsReady(results.every(result => result.items.some(item => item.counts && !item.blocked))); })
+        .catch(() => { if (active) setContactsReady(false); });
+    }
+    return () => { active = false; };
+  }, [base, contactIds, ready.version, Boolean(rules)]);
   const payments = useLoad<{ items: { id: string; amountPaise: string; state: string; waiverReason?: string }[] }>(is("OPERATOR", "REVIEWER", "CENTRAL_REVIEWER") ? base + "/payments" : null);
   const reached = people.filter(person => person.heardAt).length;
   const steps = [
-    ["stepFamily", people.length > 0, "family"], ["stepContacts", outreach.length > 0, "contacts"], ["stepRules", Boolean(rules), "family"],
+    ["stepFamily", people.length > 0, "family"], ["stepRules", Boolean(rules), "family"], ["stepContacts", contactsReady || outreach.length > 0, "contacts"],
     ["stepOutreach", reached > 0, "outreach"], ["stepSubmit", ["SUBMITTED_TO_VA", "WATCHING"].includes(summary?.stage ?? ""), "submit"],
   ] as const;
   const next = steps.find(([, done]) => !done);

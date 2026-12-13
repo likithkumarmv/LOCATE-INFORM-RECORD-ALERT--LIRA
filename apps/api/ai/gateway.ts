@@ -25,8 +25,25 @@ export class LyzrAgentTransport implements AgentTransport {
       headers: { "content-type": "application/json", accept: "application/json", "x-api-key": this.apiKey },
       body: JSON.stringify({ user_id: request.userId, agent_id: request.agentId, session_id: request.sessionId, message: request.message }) });
     if (!response.ok) { await response.body?.cancel(); throw new LiRAError(response.status === 429 ? 429 : 503, "AI_PROVIDER_UNAVAILABLE"); }
-    const raw = Buffer.from(await response.arrayBuffer());
-    if (raw.byteLength > maxResponseBytes) throw new LiRAError(503, "AI_RESPONSE_TOO_LARGE");
+    const reader = response.body?.getReader();
+    if (!reader) throw new LiRAError(503, "AI_RESPONSE_INVALID");
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > maxResponseBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new LiRAError(503, "AI_RESPONSE_TOO_LARGE");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const raw = Buffer.concat(chunks, length);
     const body = JSON.parse(raw.toString("utf8")) as { response?: unknown };
     if (typeof body.response !== "string") throw new LiRAError(503, "AI_RESPONSE_INVALID");
     // Models often wrap JSON in a code fence; the schema check still decides whether the answer is used.
@@ -39,10 +56,10 @@ export class LyzrAgentTransport implements AgentTransport {
  * answer. It returns a suggestion and never applies one; a human accepts or rejects each in the service layer.
  */
 export class AiGateway {
-  constructor(readonly core: Core, private readonly transport: AgentTransport, private readonly agentIds: Partial<Record<AgentKey, string>> = {}) {}
+  constructor(readonly core: Core, private readonly transport: AgentTransport, private readonly agentIds: Partial<Record<AgentKey | UpgradeAgentKey, string>> = {}) {}
 
   /** True only when a real model answers; stand-ins never count as the agent having read anything. */
-  get live() { return this.transport.kind === "LYZR" && Boolean(this.agentIds["missing_heir" as AgentKey]); }
+  get live() { return this.transport.kind === "LYZR" && Boolean(this.agentIds.missing_heir); }
 
   private gate() {
     const { mode, ai } = this.core.config;
@@ -70,12 +87,12 @@ export class AiGateway {
   async upgrade(agentKey: UpgradeAgentKey, scope: { org: string; caseId: string }, payload: unknown) {
     if (!(upgradeAgentKeys as readonly string[]).includes(agentKey)) throw new LiRAError(422, "AGENT_NOT_ALLOWED");
     this.gate();
-    const agentId = (this.agentIds as Partial<Record<string, string>>)[agentKey];
+    const agentId = this.agentIds[agentKey];
     if (this.transport.kind === "LYZR" && !agentId) throw block("AI_AGENT_NOT_CONFIGURED");
     const safe = redactForAi(payload);
     const message = JSON.stringify(safe);
     const inputSha = sha(message);
-    const cachePath = orgPath(scope.org) + "/aiCache/" + sha([agentKey, this.core.config.ai.kbVersion ?? "v1", this.transport.kind, message].join("|"));
+    const cachePath = orgPath(scope.org) + "/aiCache/" + sha(JSON.stringify([agentKey, agentId ?? null, this.core.config.ai.kbVersion ?? "v1", this.transport.kind, message]));
     const cached = await this.core.store.get<{ output: unknown; outputSha: string }>(cachePath);
     if (cached) return { agentKey, valid: true, output: cached.output, inputSha, outputSha: cached.outputSha, cached: true };
     await this.reserve(scope.org, scope.caseId);

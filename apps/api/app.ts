@@ -146,7 +146,13 @@ export async function buildApp(deps: Dependencies) {
   app.addHook("preParsing", async (request, _reply, payload) => {
     if (request.url !== "/v1/payments/razorpay/webhook") return payload;
     const chunks: Buffer[] = [];
-    for await (const chunk of payload) chunks.push(Buffer.from(chunk as Uint8Array));
+    let size = 0;
+    for await (const chunk of payload) {
+      const bytes = Buffer.from(chunk as Uint8Array);
+      size += bytes.length;
+      if (size > 128 * 1024) throw new LiRAError(413, "SOURCE_TOO_LARGE");
+      chunks.push(bytes);
+    }
     const raw = Buffer.concat(chunks);
     (request as unknown as { rawBody: Buffer }).rawBody = raw;
     return Readable.from(raw);
