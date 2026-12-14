@@ -177,7 +177,7 @@ export class Upgrades {
   async recordCultivation(scope: Scope, request: WriteInput, input: { asOf: string; description: string; source: string }) {
     return this.write(scope, request, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
       const id = this.core.ids();
-      ctx.tx.create(this.at(ctx.org, scope.id, "v2/cultivation/" + id), { id, ...input, reportedBy: ctx.member.uid, recordedAt: ctx.now });
+      ctx.tx.create(this.at(ctx.org, scope.id, "cultivation/" + id), { id, ...input, reportedBy: ctx.member.uid, recordedAt: ctx.now });
       return { id, status: "CULTIVATION_ACCOUNT_RECORDED" };
     });
   }
@@ -214,7 +214,7 @@ export class Upgrades {
       const view = await this.viewIn(scope, ctx.record!, ctx.tx, ctx.now);
       if (view.digitalTwin.closure.status !== "READY_FOR_HUMAN_CLOSURE" || !view.complete) throw block("CASE_CLOSURE_EVIDENCE_INCOMPLETE");
       const id = this.core.ids();
-      ctx.tx.create(this.at(ctx.org, scope.id, "v2/closureHistory/" + id), {
+      ctx.tx.create(this.at(ctx.org, scope.id, "closureHistory/" + id), {
         id, at: ctx.now, actor: ctx.member.uid, caseVersion: ctx.record!.version,
         evidenceDigest: digest(view.evidenceLoop.nodes), officialReference: view.postMutation[0]?.id ?? null,
         status: "REVIEWED_CLOSURE_SNAPSHOT",
@@ -315,7 +315,7 @@ export class Upgrades {
       const history = await reader.list<{ id: string; version: number; at: string }>(this.at(scope.org, scope.id, "evidenceHistory"), { limit: 100 });
       const evidenceLoop = { nodes, dependencies, baselineAt: baseline?.at ?? null, history: history.map(item => ({ id: item.id, version: item.version, at: item.at })),
         impact: baseline ? evidenceImpact(baseline.nodes, nodes, dependencies) : null, requiresBaseline: !baseline };
-      const closureHistory = await reader.list<{ id: string; at: string; evidenceDigest: string; officialReference: string }>(this.at(scope.org, scope.id, "v2/closureHistory"), { limit: 50 });
+      const closureHistory = await reader.list<{ id: string; at: string; evidenceDigest: string; officialReference: string }>(this.at(scope.org, scope.id, "closureHistory"), { limit: 50 });
       const latestClosure = [...closureHistory].sort((a, b) => b.at.localeCompare(a.at))[0];
       const closureReview = latestClosure ? { id: latestClosure.id, at: latestClosure.at,
         status: latestClosure.evidenceDigest === digest(nodes) && digitalTwin.closure.status === "READY_FOR_HUMAN_CLOSURE" && state.result.state === "COMPLETE" ? "CURRENT" : "STALE" } : null;
@@ -325,7 +325,7 @@ export class Upgrades {
         reviewId: review.id, decision: review.decision,
         status: review.caseEvidence?.find(item => item.id === scope.id)?.digest === digest({ parcel: row.material.input.parcel, sources: row.material.sources }) ? "CURRENT" : "RECHECK_SOURCE",
       }));
-      const cultivation = await reader.list<{ reportedBy: string; asOf: string; description: string; source: string }>(this.at(scope.org, scope.id, "v2/cultivation"), { limit: 100 });
+      const cultivation = await reader.list<{ reportedBy: string; asOf: string; description: string; source: string }>(this.at(scope.org, scope.id, "cultivation"), { limit: 100 });
       return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: shownFigures, complete: state.result.state === "COMPLETE", digitalTwin, evidenceLoop,
         cultivation: cultivationHistory(cultivation), valuationRange: valuationRange(shownFigures ?? {}, evidence?.count ?? 0, valuationAbstention),
         closureReview, collectiveCaseAlerts,

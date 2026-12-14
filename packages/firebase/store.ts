@@ -17,14 +17,22 @@ export interface TokenAuth { verify(token: string): Promise<string> }
 
 type Write = () => void;
 
+function checkPath(path: string, kind: "document" | "collection") {
+  const parts = path.split("/");
+  if (parts.some(part => !part) || parts.length % 2 !== (kind === "collection" ? 1 : 0))
+    throw new Error(`Invalid Firestore ${kind} path: ${path}`);
+}
+
 export class MemoryStore implements Store {
   private readonly entries = new Map<string, object>();
   private tail: Promise<unknown> = Promise.resolve();
 
   async get<T>(path: string): Promise<T | undefined> {
+    checkPath(path, "document");
     return structuredClone(this.entries.get(path)) as T | undefined;
   }
   async list<T>(path: string, query: Query): Promise<T[]> {
+    checkPath(path, "collection");
     const hits: { id: string; row: Record<string, unknown>; key: string }[] = [];
     const cmp = (a: string, b: string) => a === b ? 0 : a < b ? -1 : 1;
     const direction = query.direction === "desc" ? -1 : 1;
@@ -48,13 +56,14 @@ export class MemoryStore implements Store {
       const creates = new Set<string>();
       const result = await callback({
         get: this.get.bind(this), list: this.list.bind(this),
-        put: (path, data) => { writes.push(() => this.entries.set(path, structuredClone(data))); },
+        put: (path, data) => { checkPath(path, "document"); writes.push(() => this.entries.set(path, structuredClone(data))); },
         create: (path, data) => {
+          checkPath(path, "document");
           if (this.entries.has(path) || creates.has(path)) throw new Error("document exists");
           creates.add(path);
           writes.push(() => this.entries.set(path, structuredClone(data)));
         },
-        remove: path => { writes.push(() => this.entries.delete(path)); },
+        remove: path => { checkPath(path, "document"); writes.push(() => this.entries.delete(path)); },
       });
       for (const write of writes) write();
       return result;
