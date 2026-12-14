@@ -120,7 +120,7 @@ export function AdminPage() {
     <div className="split">
       <Card title={t("staffTitle")} actions={<span className="muted">{t("staffNote")}</span>}>
         <State loading={staff.loading} error={staff.error} />
-        {staff.data && <div className="table"><table><thead><tr><th>{t("email")}</th><th>{t("staffRole")}</th><th>{t("accessColumn")}</th><th /></tr></thead>
+        {staff.data && <div className="table"><table className="staff-table"><thead><tr><th>{t("email")}</th><th>{t("staffRole")}</th><th>{t("accessColumn")}</th><th /></tr></thead>
           <tbody>{people.map(row => <tr key={row.uid}><td><span className="who"><i aria-hidden="true">{(row.email || row.uid).slice(0, 1).toUpperCase()}</i>{row.email || row.uid}</span></td><td>{t(row.role)}</td>
             <td><Badge tone={row.active ? "ok" : "bad"}>{t(row.active ? "activeStaff" : "blocked")}</Badge></td>
             <td className="end">{row.uid !== session!.uid && row.role !== "ADMIN" && <Button kind={row.active ? "danger" : "quiet"} disabled={busy} onClick={() => void (async () => {

@@ -60,6 +60,8 @@ export const text: Record<string, [string, string]> = {
   theme: ["Light or dark", "ಬೆಳಕು ಅಥವಾ ಕತ್ತಲು"],
   viewCards: ["Cards", "ಕಾರ್ಡ್‌ಗಳು"],
   viewBoard: ["Pipeline", "ಹಂತಗಳು"],
+  viewLandscape: ["Explore land view", "ಜಮೀನು ನೋಟ ನೋಡಿ"],
+  hideLandscape: ["Hide land view", "ಜಮೀನು ನೋಟ ಮುಚ್ಚಿ"],
   mapTitle: ["The family and its land", "ಕುಟುಂಬ ಮತ್ತು ಜಮೀನು"],
   mapHint: ["Press a person to see where they stand. Drag to turn the land.", "ಸ್ಥಿತಿ ನೋಡಲು ವ್ಯಕ್ತಿಯನ್ನು ಒತ್ತಿ. ಜಮೀನು ತಿರುಗಿಸಲು ಎಳೆಯಿರಿ."],
   openContacts: ["Numbers", "ಸಂಖ್ಯೆಗಳು"],

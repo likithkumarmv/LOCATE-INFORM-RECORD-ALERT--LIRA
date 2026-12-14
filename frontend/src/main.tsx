@@ -15,6 +15,7 @@ import { text } from "./i18n";
 import { startMotion, transition } from "./motion";
 import { Landing } from "./landing";
 import "./styles.css";
+import "./workspace.css";
 import { go, LangContext, ToastContext, useCases, useText, type Lang } from "./ui";
 
 const nav: { path: string; label: string; roles: Role[] }[] = [

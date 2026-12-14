@@ -104,16 +104,9 @@ export const toneFor = (status?: string) => status === "HEARD_CONFIRMED" || stat
   : status === "NOT_REACHED_NOT_INFORMED" || status === "INCOMPLETE" || status === "HEARD_DISPUTED" || status === "FROZEN" || status === "RED" ? "bad"
   : status === "NOT_STARTED" || !status ? "plain" : "warn";
 
-/** The same opening on every desk page: what this is, what you can do, and the figures that matter, over a drawing of the fields. */
+/** A consistent heading for every signed-in desk page. */
 export function PageHead({ icon, title, note, stats = [], children }: { icon: ReactNode; title: string; note?: string; stats?: [string, ReactNode][]; children?: ReactNode }) {
   return <header className="pagehead">
-    <svg className="fields" viewBox="0 0 600 200" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
-      <circle cx="470" cy="62" r="26" fill="#f0cb5c" opacity=".9" />
-      <path d="M0 140C90 96 180 118 270 100s190-44 330-8v108H0z" fill="#2f6b42" opacity=".55" />
-      <path d="M0 168c120-44 240-8 360-34s170-22 240-6v72H0z" fill="#4f9e4c" opacity=".6" />
-      <path d="M140 200c60-40 180-58 300-52M220 200c60-30 150-44 250-38M310 200c50-20 130-30 210-22M410 200c40-10 90-14 140-8" stroke="#f0cb5c" strokeWidth="3" fill="none" opacity=".45" />
-      <path d="M0 190c140-30 300 6 600-22v32H0z" fill="#1d4a37" />
-    </svg>
     <div className="pagehead-main">
       <span className="pagehead-icon">{icon}</span>
       <div><h1>{title}</h1>{note && <p>{note}</p>}</div>

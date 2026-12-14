@@ -28,7 +28,7 @@ function CaseStatus({ id }: { id: string }) {
 
 function CaseCard({ row, detail, delay, point }: { row: CaseSummary; detail: boolean; delay: number; point: (id: string) => void }) {
   const { t } = useText();
-  return <a className={"casecard tilt stage-" + laneOf(row.stage)} href={"#/case/" + row.id} onPointerEnter={() => point(row.id)} onPointerLeave={() => point("")} onFocus={() => point(row.id)} onBlur={() => point("")} style={{ animationDelay: Math.min(delay, 12) * 45 + "ms" }}>
+  return <a className={"casecard stage-" + laneOf(row.stage)} href={"#/case/" + row.id} onPointerEnter={() => point(row.id)} onPointerLeave={() => point("")} onFocus={() => point(row.id)} onBlur={() => point("")} style={{ animationDelay: Math.min(delay, 12) * 45 + "ms" }}>
     <div className="head"><div><h3>{t("file_" + row.goal)}</h3><code>{row.id.slice(0, 8)}</code></div><Badge tone={row.stage === "FROZEN" ? "bad" : "info"}>{t(row.stage)}</Badge></div>
     {/* shortcut: status reads for the first 12 cards only; add a summary endpoint when real volumes need it. */}
     {detail && <CaseStatus id={row.id} />}
@@ -86,6 +86,7 @@ export function CasesPage() {
   const [newest, setNewest] = useState(true);
   const [creating, setCreating] = useState(false);
   const [pointed, setPointed] = useState("");
+  const [landOpen, setLandOpen] = useState(false);
   const [view, setView] = useState(localStorage.getItem("view") === "board" ? "board" : "cards");
   const show = (next: string) => { localStorage.setItem("view", next); transition(() => flushSync(() => setView(next))); };
   const rows = list.data ?? [];
@@ -99,19 +100,20 @@ export function CasesPage() {
       <Button kind="quiet" onClick={list.reload}>{t("refresh")}</Button>{session!.role === "OPERATOR" && <Button onClick={() => setCreating(true)}><Icon name="plus" />{t("newCase")}</Button>}</PageHead>
     {creating && <Intake close={() => setCreating(false)} />}
     <Today />
-    {list.data && <div className="realm night">
-      <Land selected={pointed} center={t("pilotVillage")} onSelect={id => go("/case/" + id)} nodes={shown.slice(0, 12).map(row => ({ id: row.id, token: row.id.slice(0, 4), kin: row.stage, status: t(row.stage),
-        tone: row.stage === "FROZEN" ? "bad" as const : row.stage === "OUTREACH" ? "warn" as const : row.stage === "DRAFT" ? "plain" as const : "ok" as const }))} />
-      <p className="hint">{t("landHint")}</p>
-    </div>}
-    <div className="orbs">{Object.keys(groups).map(key => <button key={key} type="button" className={"orb tilt orb-" + key} aria-pressed={filter === key} onClick={() => transition(() => flushSync(() => setFilter(key)))}>
+    <div className="orbs">{Object.keys(groups).map(key => <button key={key} type="button" className={"orb orb-" + key} aria-pressed={filter === key} onClick={() => transition(() => flushSync(() => setFilter(key)))}>
       <Icon name={key === "allCases" ? "cases" : key === "inOutreach" ? "outreach" : key === "submitted" ? "submit" : "rights"} size={30} />
       <span className="muted">{t(key === "allCases" ? "total" : key)}</span><strong><Count to={rows.filter(groups[key]!).length} /></strong></button>)}</div>
     <div className="toolbar"><input type="search" aria-label={t("search")} placeholder={t("search")} value={query} onChange={event => setQuery(event.target.value)} />
       <span className="muted">{shown.length}</span><span className="grow" />
+      <button type="button" className="btn btn-quiet" onClick={() => setLandOpen(value => !value)} aria-expanded={landOpen}>{t(landOpen ? "hideLandscape" : "viewLandscape")}</button>
       <button type="button" className="iconbtn" onClick={() => setNewest(!newest)}>{t("updated")} {newest ? "↓" : "↑"}</button>
       <div className="seg">{(["cards", "board"] as const).map(name => <button key={name} type="button" aria-pressed={view === name} onClick={() => show(name)}>
         <Icon name={name === "cards" ? "grid" : "board"} />{t(name === "cards" ? "viewCards" : "viewBoard")}</button>)}</div></div>
+    {landOpen && list.data && <div className="realm night">
+      <Land selected={pointed} center={t("pilotVillage")} onSelect={id => go("/case/" + id)} nodes={shown.slice(0, 12).map(row => ({ id: row.id, token: row.id.slice(0, 4), kin: row.stage, status: t(row.stage),
+        tone: row.stage === "FROZEN" ? "bad" as const : row.stage === "OUTREACH" ? "warn" as const : row.stage === "DRAFT" ? "plain" as const : "ok" as const }))} />
+      <p className="hint">{t("landHint")}</p>
+    </div>}
     {list.loading && <div className="deck">{[1, 2, 3].map(n => <div key={n} className="skeleton" />)}</div>}
     {list.error && <State loading={false} error={list.error} />}
     {list.data && !shown.length && <Empty>{t(rows.length ? "empty" : "noCases")}</Empty>}

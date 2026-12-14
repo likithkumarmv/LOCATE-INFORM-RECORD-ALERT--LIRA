@@ -90,6 +90,7 @@ function Family({ kase }: { kase: Case }) {
 function Overview({ kase }: { kase: Case }) {
   const { t, explain } = useText();
   const { ready, people, rules, summary, base, tokens } = kase;
+  const [landOpen, setLandOpen] = useState(false);
   const [contacts, setContacts] = useState<{ key: string; ready: boolean }>({ key: "", ready: false });
   const contactIds = rules?.contactList.map(row => row.personId).filter(id => {
     const person = people.find(row => row.id === id);
@@ -121,7 +122,8 @@ function Overview({ kase }: { kase: Case }) {
     <AgentCard kase={kase} />
     <MissingHeirCard kase={kase} />
     <Pending approvals={kase.approvals} tokens={tokens} />
-    <Family kase={kase} />
+    {people.length > 0 && <div className="landscape-access"><button type="button" className="btn btn-quiet" onClick={() => setLandOpen(value => !value)} aria-expanded={landOpen}>{t(landOpen ? "hideLandscape" : "viewLandscape")}</button></div>}
+    {landOpen && <Family kase={kase} />}
     <div className="grid">
       <Card title={t("readiness")} tone={ready.state === "COMPLETE" ? "ok" : "bad"}>
         <p><strong>{t(ready.state)}</strong> — {t(ready.state === "COMPLETE" ? "completeNote" : "incompleteNote")}</p>
