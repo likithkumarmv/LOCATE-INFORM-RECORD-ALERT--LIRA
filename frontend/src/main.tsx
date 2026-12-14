@@ -14,8 +14,10 @@ import { Brand, Icon } from "./art";
 import { text } from "./i18n";
 import { startMotion, transition } from "./motion";
 import { Landing } from "./landing";
+import { DemoPage } from "./demo";
 import "./styles.css";
 import "./workspace.css";
+import "./demo.css";
 import { go, LangContext, ToastContext, useCases, useText, type Lang } from "./ui";
 
 const nav: { path: string; label: string; roles: Role[] }[] = [
@@ -140,7 +142,8 @@ function App() {
   </>;
   return <LangContext.Provider value={lang}><ToastContext.Provider value={setToast}>
     {!online && <p role="status" className="notice notice-warn">{lang === "en" ? "Offline. Live case records and submissions need a connection. Practice drafts can be saved in this tab." : "ಸಂಪರ್ಕ ಇಲ್ಲ. ಕಡತ ವೀಕ್ಷಣೆ ಮತ್ತು ಸಲ್ಲಿಕೆಗೆ ಸಂಪರ್ಕ ಬೇಕು."}</p>}
-    {parts[0] === "public" ? <Public page={parts[1] ?? "help"} language={tools} />
+    {parts[0] === "demo" ? <DemoPage scenario={parts[1]} language={languageButton} />
+      : parts[0] === "public" ? <Public page={parts[1] ?? "help"} language={tools} />
       : session ? <Shell key={session.uid} route={parts} tools={tools} onSignOut={() => signOut()} />
       : <Landing language={languageButton} onDone={() => { scrollTo(0, 0); setSeat(session?.uid); }} />}
     <div aria-live="polite">{toast && <div className={"toast toast-" + toast.tone}><span>{toast.message}</span>

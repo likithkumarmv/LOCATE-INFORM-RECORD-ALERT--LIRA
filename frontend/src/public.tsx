@@ -19,7 +19,7 @@ export function Public({ page, language }: { page: string; language: ReactNode }
   return <div className="main">
     <header className="top" style={{ justifyContent: "space-between" }}>
       <Brand />
-      <div className="row">{language}<a className="btn" href={session ? "#/" : "#/signin"}>{t(session ? "backDesk" : "staffSignIn")}<Icon name="arrow" /></a></div>
+      <div className="row">{language}<a className="btn btn-quiet" href="#/demo">{t("fullDemo")}</a><a className="btn" href={session ? "#/" : "#/signin"}>{t(session ? "backDesk" : "staffSignIn")}<Icon name="arrow" /></a></div>
     </header>
     <main className="content" id="content">
       <nav className="flowbar">{groups.map(([group, names]) => <div key={group} className="flowstep"><small>{t(group)}</small><div className="pills">{names.map(name => <a key={name} href={"#/public/" + name} aria-current={page === name ? "page" : undefined}>{label(name)}</a>)}</div></div>)}</nav>

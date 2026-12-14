@@ -117,6 +117,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
     <header className="land-top">
       <Brand />
       <nav aria-label={t("appName")}>{[1, 2, 3].map(index => <button key={index} type="button" aria-current={chapter === index ? "step" : undefined} onClick={() => go(index)}>{t(names[index]!)}</button>)}
+        <a href="#/demo">{t("fullDemo")}</a>
         <button type="button" onClick={() => setTrying(true)}>{t("tryCall")}</button></nav>
       <span className="grow" />
       <a href="#/public/myland">{t("pubMyland")}</a>
@@ -129,6 +130,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
       <h1><span>{t("heroOne")}</span><span className="hot">{t("heroTwo")}</span></h1>
       <p>{t("whatIs")}</p>
       <div className="row">
+        <a className="btn" href="#/demo">{t("fullDemo")}<Icon name="arrow" /></a>
         <button type="button" className="btn" onClick={() => setTrying(true)}><Icon name="phone" />{t("hearCall")}</button>
         <button type="button" className="btn btn-quiet" onClick={() => setMissing(true)}>{t("seeMissing")}</button>
         <button type="button" className="btn btn-quiet" onClick={() => setGate(true)}>{t("staffSignIn")}<Icon name="arrow" /></button>
@@ -151,6 +153,7 @@ export function Landing({ onDone, language }: { onDone: () => void; language: Re
       <h2>{t("endTitle")}</h2>
       <p>{t("neverAsk")}</p>
       <div className="row">
+        <a className="btn" href="#/demo">{t("fullDemo")}<Icon name="arrow" /></a>
         <button type="button" className="btn" onClick={() => setGate(true)}>{t("staffSignIn")}<Icon name="arrow" /></button>
         <a className="btn btn-quiet" href="#/public">{t("publicPages")}</a>
       </div>
