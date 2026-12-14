@@ -18,6 +18,7 @@ import { DemoPage } from "./demo";
 import "./styles.css";
 import "./workspace.css";
 import "./demo.css";
+import "./demo-lab.css";
 import { go, LangContext, ToastContext, useCases, useText, type Lang } from "./ui";
 
 const nav: { path: string; label: string; roles: Role[] }[] = [
