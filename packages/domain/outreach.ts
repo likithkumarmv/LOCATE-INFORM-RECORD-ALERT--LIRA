@@ -1,8 +1,8 @@
 import type { AttemptChannel, ContactAttempt, ContactStatus, Person } from "../contracts/model.js";
 
 /** Internal ladder defaults (spec 5.1); every number here is configurable per deployment. Minutes are IST minutes of the day. */
-export interface LadderSettings { pushWindow: [number, number]; callbackWindow: [number, number]; maxSms: number; maxCalls: number; costCapPaise: number }
-export const defaultLadder: LadderSettings = { pushWindow: [600, 1140], callbackWindow: [480, 1260], maxSms: 1, maxCalls: 2, costCapPaise: 150_000 };
+export interface LadderSettings { pushWindow: [number, number]; callbackWindow: [number, number]; maxSms: number; maxCalls: number; costCapPaise: number; headsUpMinutes: number; retryMinutes: number }
+export const defaultLadder: LadderSettings = { pushWindow: [600, 1140], callbackWindow: [480, 1260], maxSms: 1, maxCalls: 2, costCapPaise: 150_000, headsUpMinutes: 10, retryMinutes: 1440 };
 /** Rough internal cost per attempt, used only for the neutral-payer cap; never shown to or charged to the applicant (V17). */
 export const attemptCostPaise: Record<AttemptChannel, number> = {
   SMS_HEADSUP: 25, SMS_INFO: 25, PUSH_CALL: 200, CALLBACK: 200, IN_PERSON: 20_000, LETTER: 4_100, OPERATOR_CALL: 500 };
@@ -56,13 +56,13 @@ export function nextAction(input: { person: Person; attempts: ContactAttempt[]; 
   // No pushed calls to someone who has no phone of their own: another person would answer.
   if (hasNumber && !person.protected && person.ownPhone !== false && callsUsed(attempts) < settings.maxCalls && contactGuard(attempts, "PUSH_CALL", input.consented, settings)) {
     const last = attempts.filter(row => row.channel === "PUSH_CALL").at(-1);
-    const callAt = inWindow(last ? plus(last.scheduledAt, 1440) : start, settings.pushWindow);
+    const callAt = inWindow(last ? plus(last.scheduledAt, settings.retryMinutes) : start, settings.pushWindow);
     const headsUp = attempts.filter(row => row.channel === "SMS_HEADSUP").at(-1);
     if (contactGuard(attempts, "SMS_HEADSUP", input.consented, settings) && (!headsUp || (last && headsUp.scheduledAt <= last.scheduledAt))) {
       candidates.push({ kind: "SMS_HEADSUP", at: callAt });
     } else {
       // The heads-up goes 10 minutes before the call it announces.
-      candidates.push({ kind: "PUSH_CALL", at: headsUp && (!last || headsUp.scheduledAt > last.scheduledAt) ? plus(headsUp.scheduledAt, 10) : callAt });
+      candidates.push({ kind: "PUSH_CALL", at: headsUp && (!last || headsUp.scheduledAt > last.scheduledAt) ? plus(headsUp.scheduledAt, settings.headsUpMinutes) : callAt });
     }
   }
   if (!person.ladder.alternateRequestedAt) candidates.push({ kind: "ALTERNATE_NUMBER_REQUEST", at: plus(start, 2 * 1440) });

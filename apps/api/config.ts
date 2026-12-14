@@ -231,7 +231,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
     mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), ...(twilio ? { twilio } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, kbVersion: env.LIRA_LYZR_KB_VERSION ?? "v2_2026_12", ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
-    ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls },
+    ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls, ...(mode === "HOSTED_FIXTURE" && env.LIRA_DEMO_FAST_CALLS === "true" ? { headsUpMinutes: 1, retryMinutes: 2 } : {}) },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     // Upgrade settings. OCR sends a record image outside, so it stays off wherever real applicants are held.
     ocr: env.LIRA_OCR_GEMINI_KEY && !realData(mode) ? { apiKey: env.LIRA_OCR_GEMINI_KEY, model: env.LIRA_OCR_MODEL ?? "gemini-2.5-flash-lite" } : undefined,

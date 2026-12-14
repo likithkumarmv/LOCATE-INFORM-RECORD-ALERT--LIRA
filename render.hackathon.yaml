@@ -12,6 +12,7 @@ services:
       - { key: NODE_VERSION, value: 24.19.0 }
       - { key: NODE_ENV, value: production }
       - { key: LIRA_MODE, value: HOSTED_FIXTURE }
+      - { key: LIRA_DEMO_FAST_CALLS, value: "true" }
       - { key: ENABLE_RAW_UPLOADS, value: "false" }
       - { key: LIRA_AI_SYNTHETIC_LIVE, value: "false" }
       - { key: LIRA_CURSOR_SECRET, generateValue: true }
@@ -23,4 +24,4 @@ services:
       - { key: LIRA_ADMIN_EMAIL, sync: false }
       - { key: LIRA_HOST_ALLOWLIST, sync: false }
       - { key: LIRA_ORIGIN_ALLOWLIST, sync: false }
-      - { key: LIRA_PUBLIC_URL, value: "https://lirabharat.xyz" }
+      - { key: LIRA_PUBLIC_URL, value: "https://lira-hackathon.onrender.com" }

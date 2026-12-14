@@ -191,7 +191,7 @@ export function Form({ onSubmit, submit, busy, children }: { onSubmit: (values: 
 export function Button({ onClick, children, kind, disabled }: { onClick: () => void; children: ReactNode; kind?: "quiet" | "danger"; disabled?: boolean }) {
   return <button type="button" className={"btn" + (kind ? " btn-" + kind : "")} disabled={disabled} onClick={onClick}>{children}</button>;
 }
-export const day = (iso: string) => iso.slice(0, 10) + " " + iso.slice(11, 16);
+export const day = (iso: string) => new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(iso)) + " IST";
 export const go = (path: string) => { location.hash = path; };
 
 /** A number that counts up to its value. */
