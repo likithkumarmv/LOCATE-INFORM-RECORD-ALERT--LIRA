@@ -48,7 +48,7 @@ export function DocumentsTab({ kase }: { kase: Case }) {
       </Card>
       <Card title={t("attachFixture")}>
         <Form busy={kase.busy} submit="add" onSubmit={values => attach("/sources/fixture", { fixtureId: values.fixtureId })}>
-          <Field label="reference"><select name="fixtureId">{["rtc-deceased-holder-v1", "rtc-clean-v1", "mutation-clean-v1", "mutation-conflict-v1", "relationship-v1", "deed-v1", "encumbrance-v1", "sketch-v1", "stale-rtc-v1"].map(id => <option key={id}>{id}</option>)}</select></Field>
+          <Field label="reference"><select name="fixtureId">{["rtc-deceased-holder-v1", "rtc-clean-v1", "mutation-clean-v1", "mutation-conflict-v1", "relationship-v1", "notice-v1", "official-status-v1", "deed-v1", "encumbrance-v1", "sketch-v1", "stale-rtc-v1"].map(id => <option key={id}>{id}</option>)}</select></Field>
         </Form>
       </Card>
     </div>}
