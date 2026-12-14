@@ -1,7 +1,7 @@
 import { realData } from "./config.js";
 import { statusAfterOptOut } from "../../packages/domain/invariants.js";
 import { block, hidden, LiRAError } from "../../packages/contracts/errors.js";
-import type { AnswerValue, CaseRecord, ContactAttempt, ContactPoint, Person, Role, Statement } from "../../packages/contracts/model.js";
+import type { AlertDelivery, AnswerValue, CaseRecord, ContactAttempt, ContactPoint, Person, Role, Statement } from "../../packages/contracts/model.js";
 import { normalizeNumber, dncDays } from "../../packages/domain/numberProvenance.js";
 import { attemptCostPaise, callbackAt, checkKey, contactGuard, nextAction, nextStep, type LadderAction } from "../../packages/domain/outreach.js";
 import type { ContactKeys, TaskQueue, TelephonyPort } from "../../packages/domain/ports.js";
@@ -128,7 +128,9 @@ export class Outreach {
       const attempt = await ctx.tx.get<ContactAttempt>(path);
       if (!attempt || !["SMS_HEADSUP", "SMS_INFO"].includes(attempt.channel)) throw hidden();
       if (!attempt.startedAt || attempt.endedAt || Date.parse(ctx.now) - Date.parse(attempt.startedAt) < 120_000) throw block("SMS_NOT_UNCERTAIN");
+      const alertRows = await this.alertRows(ctx.tx, ctx.org, attempt.id);
       ctx.tx.put(path, { ...attempt, outcome, endedAt: ctx.now, smsReconciledAt: ctx.now });
+      this.updateAlertState(ctx.tx, ctx.org, alertRows, outcome === "DELIVERED" ? "DELIVERED" : outcome === "UNDELIVERED" ? "UNDELIVERED" : "NOT_SENT");
       if (attempt.channel === "SMS_HEADSUP") this.schedule(ctx.tx, { kind: "LADDER", org: ctx.org, caseId: scope.id, personId: attempt.personId, at: ctx.now }, queued);
       this.core.audit(ctx, "SMS_RECONCILED", attemptId);
       const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
@@ -268,24 +270,41 @@ export class Outreach {
 
   private async dispatchSms(loaded: Loaded, attempt: ContactAttempt, input: Parameters<TelephonyPort["sendSms"]>[0]) {
     const { providerRef } = await this.telephony.sendSms(input);
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(providerRef) || ["unknown", "failed", "not-allowed"].includes(providerRef)) return;
-    const providerRefCipher = await this.keys.seal(providerRef);
+    const accepted = /^[A-Za-z0-9_-]{1,100}$/.test(providerRef) && !["unknown", "failed", "not-allowed"].includes(providerRef);
+    const providerRefCipher = accepted ? await this.keys.seal(providerRef) : undefined;
     const later: Task[] = [];
     await this.core.store.transaction(async tx => {
       later.length = 0;
       const current = await this.load(tx, loaded.org, loaded.caseId, loaded.person.id);
       const row = current.attempts.find(item => item.id === attempt.id);
-      if (!row || row.endedAt || row.providerRefHash) return;
-      row.providerRefHash = digest([providerRef]);
-      row.providerRefCipher = providerRefCipher;
-      tx.put(this.attemptPath(loaded.org, loaded.caseId, row.id), row);
-      if (row.channel === "SMS_HEADSUP") {
+      if (!row) return;
+      const alertRows = await this.alertRows(tx, loaded.org, row.id);
+      if (accepted && !row.endedAt && !row.providerRefHash) {
+        row.providerRefHash = digest([providerRef]);
+        row.providerRefCipher = providerRefCipher;
+        tx.put(this.attemptPath(loaded.org, loaded.caseId, row.id), row);
+      } else if (!accepted && providerRef !== "unknown" && !row.endedAt) {
+        tx.put(this.attemptPath(loaded.org, loaded.caseId, row.id), { ...row, outcome: providerRef === "not-allowed" ? "NOT_SENT" : "FAILED", endedAt: this.core.clock() });
+      }
+      this.updateAlertState(tx, loaded.org, alertRows, accepted ? "PROVIDER_ACCEPTED" : providerRef === "unknown" ? "DELIVERY_UNKNOWN" : providerRef === "not-allowed" ? "NOT_SENT" : "FAILED", true);
+      if (accepted && !row.endedAt && row.channel === "SMS_HEADSUP") {
         const next = this.next(current, this.core.clock());
         if ("at" in next) this.schedule(tx, { kind: "LADDER", org: loaded.org, caseId: loaded.caseId, personId: loaded.person.id, at: next.at }, later);
       }
     });
     for (const task of later) await this.tasks.enqueue(task);
     if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
+  }
+
+  private alertRows(tx: Transaction, org: string, attemptId: string) {
+    return tx.list<AlertDelivery>(orgPath(org) + "/alertOutbox", { filters: [["attemptId", "==", attemptId]], limit: 2 });
+  }
+  private updateAlertState(tx: Transaction, org: string, rows: AlertDelivery[], state: "PROVIDER_ACCEPTED" | "DELIVERED" | "UNDELIVERED" | "DELIVERY_UNKNOWN" | "NOT_SENT" | "FAILED", onlyQueued = false) {
+    for (const row of rows) {
+      if (onlyQueued && row.state !== "QUEUED") continue;
+      if (!onlyQueued && ["DELIVERED", "UNDELIVERED", "NOT_SENT", "FAILED"].includes(row.state)) continue;
+      tx.put(orgPath(org) + "/alertOutbox/" + row.id, { ...row, state });
+    }
   }
 
   private verify(headers: Record<string, string | string[] | undefined>) {
@@ -522,6 +541,7 @@ export class Outreach {
       if (!["SMS_HEADSUP", "SMS_INFO"].includes(attempt.channel)) return;
       const now = this.core.clock();
       const providerOutcome = body.status === "delivered" ? "DELIVERED" : "UNDELIVERED";
+      const alertRows = await this.alertRows(tx, loaded.org, attempt.id);
       if (attempt.endedAt) {
         if (attempt.smsReconciledAt && attempt.outcome !== providerOutcome && attempt.lateSmsOutcome !== providerOutcome) {
           tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, lateSmsOutcome: providerOutcome, lateSmsOutcomeAt: now });
@@ -530,6 +550,7 @@ export class Outreach {
         return;
       }
       tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, outcome: providerOutcome, endedAt: now });
+      this.updateAlertState(tx, loaded.org, alertRows, providerOutcome);
       if (attempt.channel === "SMS_HEADSUP" && attempt.startedAt && !attempt.providerRefHash) {
         this.schedule(tx, { kind: "LADDER", org: loaded.org, caseId: loaded.caseId, personId: loaded.person.id, at: now }, queued);
       }
@@ -575,6 +596,7 @@ export class Outreach {
   async notifyAll(tx: Transaction, org: string, caseId: string, templateId: string, vars: Record<string, string>, now: string, only?: Set<string>) {
     const sends: (() => Promise<void>)[] = [];
     const channels: Record<string, "SMS_INFO" | "LETTER" | "OPERATOR_CALL"> = {};
+    const attemptIds: Record<string, string> = {};
     // Stand-in telephony tells no one, so with real data every notice goes by letter instead of a pretend SMS.
     const reaches = this.telephony.sendsSms !== false && (this.telephony.canSendSms?.(templateId) ?? true) && (this.telephony.provider !== "FAKE" || !realData(this.core.config.mode));
     for (const person of await tx.list<Person>(casePath(org, caseId) + "/persons", { limit: 41 })) {
@@ -588,10 +610,11 @@ export class Outreach {
         const to = await this.keys.open(point.cipher);
         sends.push(() => this.dispatchSms(loaded, row, { templateId, vars, to, attemptToken: token }));
         channels[person.id] = "SMS_INFO";
+        attemptIds[person.id] = row.id;
       } else channels[person.id] = this.attempt(loaded, "LETTER", now).channel as "LETTER";
       this.savePerson(loaded);
     }
-    return { sends, channels };
+    return { sends, channels, attemptIds };
   }
 
   /** In-person visit record: geo-hash and photo hash only, never the photo (spec 6.1). */

@@ -509,9 +509,17 @@ test("M6 T66/T67/T68 watchers, same-moment official date, protected suppression,
     const told = telephony.sms.slice(before);
     assert.deepEqual(told.map(row => row.to).sort(), ["+919845000001", "+919845000003"]);
     assert(told.every(row => row.templateId === "NOTICE_DATE_KN" && JSON.stringify(row.vars) === JSON.stringify({ officialDate: printed })));
-    const outbox = (await app.inject({ url: path + "/alert-outbox", headers: headers() })).json().items as { personId: string; state: string; channel: string; createdAt: string }[];
+    const outboxResponse = await app.inject({ url: path + "/alert-outbox", headers: headers() });
+    assert.equal(outboxResponse.statusCode, 200, outboxResponse.body);
+    const outbox = outboxResponse.json().items as { personId: string; state: string; channel: string; createdAt: string }[];
     assert.equal(new Set(outbox.map(row => row.createdAt)).size, 1, "same moment for everyone");
     assert.deepEqual(outbox.find(row => row.personId === ids.H2), { ...outbox.find(row => row.personId === ids.H2), channel: "CALL", state: "SUPPRESSED_PROTECTED" });
+    assert.equal(outbox.find(row => row.personId === ids.H1)?.state, "PROVIDER_ACCEPTED", "provider acceptance is not delivery");
+    const delivered = await app.inject({ method: "POST", url: "/v1/sms/FAKE/status", headers: { "x-lira-webhook-token": config.webhookToken },
+      payload: { attemptToken: told.find(row => row.to === "+919845000001")!.attemptToken, status: "delivered" } });
+    assert.equal(delivered.statusCode, 200, delivered.body);
+    const afterDelivery = (await app.inject({ url: path + "/alert-outbox", headers: headers() })).json().items as { personId: string; state: string }[];
+    assert.equal(afterDelivery.find(row => row.personId === ids.H1)?.state, "DELIVERED");
 
     // I09: the public index shows the printed name, village and date, and nothing about heirs.
     const index = (await app.inject({ url: "/v1/public/index?village=ka-demo&q=ramaiah" })).json();

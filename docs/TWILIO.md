@@ -36,7 +36,7 @@ A sleeping free host cannot execute its timer. The existing secret-authenticated
 
 Run `node --env-file-if-exists=.env scripts/contact-readiness.mjs` for a non-secret configuration report. This checks presence only and does not send a call or SMS. Keep verified numbers in the private `.env` allowlist. Use your verified phone for one demo participant and never interpret one phone's answers as independent confirmation from multiple heirs.
 
-The string `sms_appointment_reminders` from a curl `Body=` parameter would be sent as literal message text. It is not an SMS template SID and is not a LiRA message. Do not use it for family notices.
+Twilio trial SMS accepts predefined `Body=` template names such as `sms_account_alerts`; custom LiRA text is unavailable during the trial. The trial WhatsApp sender similarly accepts only its predefined Content Template SIDs. Its Appointment Reminders template proves connectivity but must not be used as a land-case notice. LiRA's official alert flow therefore stays on Letter until a suitable LiRA-specific sender and template are approved and configured. See [Twilio trial SMS](https://www.twilio.com/docs/usage/trials/try-out-sms) and [WhatsApp Sandbox](https://www.twilio.com/docs/whatsapp/sandbox).
 
 ## Quick test call
 

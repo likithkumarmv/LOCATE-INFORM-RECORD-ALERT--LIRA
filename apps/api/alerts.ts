@@ -76,7 +76,8 @@ export class Alerts {
         const channel = told.channels[watch.personId];
         if (!channel) continue;
         const delivery: AlertDelivery = { id: id + "-" + watch.personId, watchId: watch.id, personId: watch.personId, template, officialDateText: vars.officialDate,
-          channel: channelOf[channel], state: people.get(watch.personId)?.protected ? "SUPPRESSED_PROTECTED" : "QUEUED", createdAt: ctx.now };
+          channel: channelOf[channel], ...(told.attemptIds[watch.personId] ? { attemptId: told.attemptIds[watch.personId] } : {}),
+          state: people.get(watch.personId)?.protected ? "SUPPRESSED_PROTECTED" : "QUEUED", createdAt: ctx.now };
         ctx.tx.create(orgPath(ctx.org) + "/alertOutbox/" + delivery.id, { ...delivery, caseId: scope.id });
       }
       ctx.tx.create(casePath(ctx.org, scope.id) + "/officialAlerts/" + id, { id, kind: input.kind, officialDateText: vars.officialDate, by: ctx.member.uid, at: ctx.now,

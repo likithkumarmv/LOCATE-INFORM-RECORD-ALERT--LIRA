@@ -70,7 +70,7 @@ export function AlertsTab({ kase }: { kase: Case }) {
         {kind === "OFFICIAL_NOTICE_DATE" && <Field label="deceasedName"><input name="name" maxLength={120} /></Field>}
       </Form> : <p className="muted">{t("reviewerRecords")}</p>}
     </Card>
-    <Card title={t("alertHistory")}>
+    <Card title={t("alertHistory")} actions={<Button onClick={() => outbox.reload()}>{t("refresh")}</Button>}>
       <State loading={outbox.loading} error={outbox.error} />
       {outbox.data && !outbox.data.items.length && <Empty />}
       <ol className="timeline">{outbox.data?.items.map(row => <li key={row.id}><strong>{kase.tokens[row.personId] ?? "—"}</strong> · {t(row.channel)} · <Badge tone="info">{t(row.state)}</Badge>

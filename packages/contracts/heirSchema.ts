@@ -102,7 +102,7 @@ export const officialAlertInput = obj({ kind: enumeration(["OFFICIAL_NOTICE_DATE
   officialDateText: T.String({ minLength: 1, maxLength: 40 }), outcomeTokens: optional(list(token, 40)),
   unlistedInOutcome: optional(T.Integer({ minimum: 0, maximum: 40 })), noticeName: optional(str(120)) });
 export const outbox = obj({ checkedAt: timestamp, items: list(obj({ id: code, personId: id, template: code, channel: enumeration(["SMS", "CALL", "LETTER"]),
-  state: enumeration(["QUEUED", "SENT", "FAILED", "SUPPRESSED_PROTECTED"]), officialDateText: optional(T.String({ maxLength: 40 })), createdAt: timestamp }), 500) });
+  state: enumeration(["QUEUED", "PROVIDER_ACCEPTED", "DELIVERED", "UNDELIVERED", "DELIVERY_UNKNOWN", "NOT_SENT", "SENT", "FAILED", "SUPPRESSED_PROTECTED"]), officialDateText: optional(T.String({ maxLength: 40 })), createdAt: timestamp }), 500) });
 export const publicIndex = obj({ items: list(obj({ deceasedName: str(120), village: id, noticeDate: T.String({ maxLength: 40 }) }), 50) });
 
 // ---------- M7: borrow first step, sell checks ----------

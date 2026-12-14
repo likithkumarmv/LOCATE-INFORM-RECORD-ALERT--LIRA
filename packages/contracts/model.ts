@@ -242,7 +242,8 @@ export interface Parcel { id: string; ulpin?: string; surveyNumber: string; hiss
 export interface Watch { id: string; parcelId: string; personId: string; kinds: ("STAGE" | "NAME" | "CHARGE")[]; createdBy: "FILE" | "HEIR_REQUEST"; active: boolean }
 export interface AlertDelivery {
   id: string; watchId: string; personId: string; template: string; officialDateText?: string; channel: "SMS" | "CALL" | "LETTER";
-  state: "QUEUED" | "SENT" | "FAILED" | "SUPPRESSED_PROTECTED"; createdAt: string;
+  attemptId?: string;
+  state: "QUEUED" | "PROVIDER_ACCEPTED" | "DELIVERED" | "UNDELIVERED" | "DELIVERY_UNKNOWN" | "NOT_SENT" | "SENT" | "FAILED" | "SUPPRESSED_PROTECTED"; createdAt: string;
 }
 export interface Freeze { id: string; caseId: string; by: "HEIR" | "VA" | "DLSA" | "REVIEWER"; at: string; reasonCode: string; leafIndex: number; liftedAt?: string }
 

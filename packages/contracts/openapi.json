@@ -46358,6 +46358,36 @@
                               {
                                 "type": "string",
                                 "enum": [
+                                  "PROVIDER_ACCEPTED"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "DELIVERED"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "UNDELIVERED"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "DELIVERY_UNKNOWN"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "NOT_SENT"
+                                ]
+                              },
+                              {
+                                "type": "string",
+                                "enum": [
                                   "SENT"
                                 ]
                               },
