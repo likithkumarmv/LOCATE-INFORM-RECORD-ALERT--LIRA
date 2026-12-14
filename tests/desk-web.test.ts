@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { createDesk } from "../apps/desk-web/server.js";
 import type { Accounts } from "../apps/desk-web/accounts.js";
 import { AiGateway, LyzrAgentTransport } from "../apps/api/ai/gateway.js";
-import { BolnaTelephony, callSteps } from "../apps/api/adapters/telephony/bolna.js";
+import { BolnaTelephony, callSteps, finishedCall } from "../apps/api/adapters/telephony/bolna.js";
 import type { Core } from "../apps/api/core.js";
 import { loadConfig } from "../apps/api/config.js";
 import { orgPath } from "../apps/api/core.js";
@@ -43,6 +43,7 @@ test("web desk: the heir journey, role limits and no full phone numbers", async 
     auth: { async verify(value) { const seat = seats.find(item => token(item) === value); if (!seat) throw new LiRAError(401, "UNAUTHENTICATED"); return "demo-" + seat; } } });
   await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + (desk.server.address() as AddressInfo).port;
+  assert.equal((await fetch(origin + "/api/health")).status, 200, "hosting health check must bypass static file routing");
   const seen: string[] = [];
   const call = async (seat: Seat, path: string, body?: object, version?: number, expected = 0) => {
     const response = await fetch(origin + path, { method: body ? "POST" : "GET", headers: { authorization: "Bearer " + token(seat),
@@ -133,6 +134,10 @@ test("web desk online: only its own host, and live agents only on fictional data
     assert.equal(await status({ host: "lira.example", origin: "https://lira.example" }), 200);
     assert.equal(await status({ host: "evil.example" }), 403);
     assert.equal(await status({ host: "lira.example", origin: "https://evil.example" }), 403);
+    const earlyPath = (path: string, host: string) => new Promise<number>((resolve, reject) =>
+      httpRequest({ port, host: "127.0.0.1", method: "GET", path, headers: { host } }, response => { response.resume(); resolve(response.statusCode!); }).on("error", reject).end());
+    assert.equal(await earlyPath("/pay/" + "a".repeat(32), "evil.example"), 403);
+    assert.equal(await earlyPath("/desk/twilio/audio/" + "a".repeat(32) + ".wav", "evil.example"), 403);
   } finally { await desk.close(); }
   assert.equal(loadConfig({ ...hostedEnv, ...lyzrEnv }).ai.live?.agentIds.objector, "a".repeat(24));
   assert.throws(() => loadConfig({ ...hostedEnv, ...lyzrEnv, LIRA_LYZR_AGENT_OBJECTOR: "" }), /Lyzr requires/);
@@ -175,6 +180,28 @@ test("AI cache distinguishes configured agents and bounds streamed provider resp
   }))) as typeof fetch);
   await assert.rejects(large.chat({ agentKey: "missing_heir", agentId: "a", userId: "test", sessionId: "test", message: "{}" }, AbortSignal.timeout(5000)), /AI_RESPONSE_TOO_LARGE/);
   assert.equal(cancelled, true);
+});
+
+test("free-form voice transcripts are never sent to live AI", async () => {
+  const core = { config: loadConfig({ ...hostedEnv, ...lyzrEnv }), store: new MemoryStore(), clock: () => new Date().toISOString(), ids: () => randomUUID() } as unknown as Core;
+  let sent = false;
+  const transport = new LyzrAgentTransport("test", (async () => { sent = true; return new Response("{}"); }) as typeof fetch);
+  const gateway = new AiGateway(core, transport, { voice_triage: "a".repeat(24) });
+  await assert.rejects(gateway.upgrade("voice_triage", { org: "lira-demo", caseId: "case-1" }, { sttTranscript: "My name is Kavya and I live in Mysuru" }), /AI_TRANSCRIPT_NOT_SUPPORTED/);
+  assert.equal(sent, false);
+});
+
+test("real-case free text does not reach live AI agents", async () => {
+  const base = loadConfig({ ...hostedEnv, ...lyzrEnv });
+  const core = { config: { ...base, mode: "AUTHORIZED_DESK", ai: { ...base.ai, realDataApproved: true } }, store: new MemoryStore(), clock: () => new Date().toISOString(), ids: () => randomUUID() } as unknown as Core;
+  let sent = false;
+  const transport = new LyzrAgentTransport("test", (async () => { sent = true; return new Response("{}"); }) as typeof fetch);
+  const gateway = new AiGateway(core, transport);
+  for (const agent of ["doc_reader_assist", "referral_drafter", "script_checker"] as const) {
+    await assert.rejects(gateway.call(agent, { org: "lira-demo", caseId: "case-1" }, {}), /AI_TRANSCRIPT_NOT_SUPPORTED/);
+  }
+  await assert.rejects(gateway.upgrade("missing_heir", { org: "lira-demo", caseId: "case-1" }, { statement: "My name is Kavya" }), /AI_TRANSCRIPT_NOT_SUPPORTED/);
+  assert.equal(sent, false);
 });
 
 test("real calls go only to listed numbers, and only a confirmed read-back marks an heir heard", async () => {
@@ -321,6 +348,21 @@ test("web desk with Twilio: signed key presses mark the heir heard, unsigned one
   } finally { globalThis.fetch = realFetch; await desk.close(); }
 });
 
+test("call provider timeouts and server failures remain uncertain and are not reported as failed", async () => {
+  const number = "+919845000001";
+  const twilioSettings = { accountSid: "AC", authToken: "secret", from: "+15005550006", allowed: [number], publicUrl: "https://desk.example.test" };
+  const bolnaSettings = { apiKey: "key", agentId: "agent", allowed: [number] };
+  const timeout = (async () => { throw new Error("timeout after request was sent"); }) as typeof fetch;
+  const serverError = (async () => new Response("{}", { status: 503 })) as typeof fetch;
+  for (const provider of [timeout, serverError]) {
+    for (const phone of [new TwilioTelephony("token", twilioSettings, provider), new BolnaTelephony("token", bolnaSettings, provider)]) {
+      await phone.startCall({ attemptToken: "attempt-token", to: number, scriptVersion: "v1" });
+      assert.equal(phone.live[0]!.status, "unknown");
+      assert.equal(finishedCall.has(phone.live[0]!.status), false);
+    }
+  }
+});
+
 test("Twilio with Sarvam speaks the heir's language, and falls back if Sarvam fails", async () => {
   const settings = { accountSid: "AC", authToken: "secret", from: "+15005550006", allowed: ["+919845000001"], publicUrl: "https://desk.example.test", sarvamKey: "key" };
   const languages = new Set<string>();
@@ -344,7 +386,8 @@ test("Twilio with Sarvam speaks the heir's language, and falls back if Sarvam fa
 });
 
 test("online with no phone provider, nothing answers for a heir", async () => {
-  const desk = await createDesk({ config: loadConfig(hostedEnv), store: new MemoryStore(), accounts, auth: { async verify() { return "demo-operator"; } } });
+  const store = new MemoryStore();
+  const desk = await createDesk({ config: loadConfig(hostedEnv), store, accounts, auth: { async verify() { return "demo-operator"; } } });
   const port = await new Promise<number>(resolve => desk.server.listen(0, "127.0.0.1", () => resolve((desk.server.address() as { port: number }).port)));
   try {
     const answer = await new Promise<{ status: number; body: string }>((resolve, reject) => {
@@ -353,8 +396,16 @@ test("online with no phone provider, nothing answers for a heir", async () => {
       });
       request.on("error", reject); request.end("{}");
     });
-    assert.equal(answer.status, 422, answer.body);
-    assert.match(answer.body, /NO_PHONE_PROVIDER/);
+    assert.equal(answer.status, 403, answer.body);
+    await store.transaction(async tx => tx.put(orgPath("lira-demo") + "/members/demo-operator", { uid: "demo-operator", role: "OPERATOR", active: true }));
+    const approved = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const request = httpRequest({ host: "127.0.0.1", port, path: "/desk/calls", method: "POST", headers: { host: loadConfig(hostedEnv).hosts[0]!, authorization: "Bearer x" } }, response => {
+        let body = ""; response.on("data", chunk => body += chunk); response.on("end", () => resolve({ status: response.statusCode!, body }));
+      });
+      request.on("error", reject); request.end("{}");
+    });
+    assert.equal(approved.status, 422, approved.body);
+    assert.match(approved.body, /NO_PHONE_PROVIDER/);
   } finally { await desk.close(); }
 });
 

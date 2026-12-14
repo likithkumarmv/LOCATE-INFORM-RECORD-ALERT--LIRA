@@ -1,14 +1,39 @@
-# LiRA: every heir heard, before the land record changes
+# LiRA — Locate, Inform, Record, Alert
+
+LiRA helps prepare a land-record case by connecting reported family relationships, parcel details, document discrepancies and evidence history. Its synthetic hackathon demo shows how an evidence change affects earlier plans and packets.
+
+## Hackathon demonstration
+
+Start with [the judge guide and pitch](docs/HACKATHON.md). Use [the setup instructions](docs/HACKATHON_SETUP.md) to reproduce the demo, and [the domain deployment guide](docs/DOMAIN_DEPLOYMENT.md) for `lirabharat.xyz`.
+
+The ten new product features, their demo screens, tests and evidence limits are mapped in [the ten-feature audit](docs/TEN_FEATURES_AUDIT.md). For a browser check without recording video, run `npx tsx scripts/verify-case-browser.ts` after building the frontend.
+The later founder review additions, including intervention priorities, expense deferral, valuation range and renewal analysis, are mapped in [the founder improvement status](docs/FOUNDER_TEN_STATUS.md).
+For the latest local security, frontend/backend and call-webhook checks, see the [14 December readiness audit](docs/SECURITY_AND_READINESS_AUDIT_2026-12-14.md). Run `npm run check:public-webhook` before any live call.
+
+```powershell
+npm ci
+npm --prefix frontend ci
+npm --prefix frontend run build
+npm run demo:hackathon
+```
+
+This command creates a fictional case in memory, rehearses the browser flow, asserts the results and records `artifacts/hackathon/lira-demo.webm`. It needs local Chrome, Edge or Playwright Chromium and Playwright's video encoder. No account or live API key is needed. The process closes after the rehearsal. Run `npm run desk:web` for an interactive emulator desk.
+
+The recorded journey covers a reported family, conflicting extents, a hypothetical missing heir, saved evidence history, changed-evidence alerts and practice-draft restoration. Automated tests separately verify issued-packet and approval invalidation. The recording excludes live outreach.
+
+The application is a prototype. It does not establish title or legal shares, verify government data automatically or guarantee a price or loan. The scenario model uses recorded facts. See [implemented capabilities and remaining gaps](docs/IMPLEMENTATION_STATUS.md).
+
+## Original inheritance workflow
 
 When a land owner dies, one relative usually applies to move the record. The others, often daughters, may never hear of it.
 LiRA prepares that file so that **silence is never taken as yes**:
 
-- **Locate.** Works out who else should inherit, and listens for anyone spoken of but not listed.
+- **Locate.** Identifies possible heirs for review and flags relatives mentioned but absent from the reported list.
 - **Inform.** Reaches each heir privately, in five languages. A "yes" must be proven and can be taken back.
-- **Record.** Keeps the file incomplete until every heir is accounted for, and says so plainly on its certificate.
+- **Record.** Keeps unresolved cases incomplete and states that status on preparation packets.
 - **Alert.** Holds the file on an objection, and gives the objector a letter to hand in at the Tahsildar office.
 
-It is not a government service, decides no ownership, and is not legal advice. No real family has used it yet and no real phone call has been placed.
+The repository also contains a separate inheritance notification workflow. Its live-provider configuration and readiness are independent of the hackathon rehearsal.
 
 ## Try it
 

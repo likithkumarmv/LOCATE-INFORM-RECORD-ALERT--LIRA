@@ -3,6 +3,9 @@ import { useContext, useEffect, useRef, useState, type PointerEvent as Press } f
 import { createPortal } from "react-dom";
 import QRCode from "qrcode";
 import { stateCodes, stateName, type StateCode } from "../../packages/domain/v2/states.js";
+import { collectiveCandidates, institutionalEconomics } from "../../packages/domain/v2/collective.js";
+import { earlyDetection, familyConsequence, goalPathways, householdSheet, institutionalRoi, stateExpansion, syntheticValuationExample, type LifeEvent } from "../../packages/domain/v2/strategy.js";
+import { alternativePaths, minimumSafeExpense, prioritizeInterventions, renewalAnalysis, understandingCheck } from "../../packages/domain/v2/founder.js";
 import { org, request, session, type Person } from "./api";
 import { Icon } from "./art";
 import type { Case } from "./case";
@@ -26,6 +29,205 @@ const useView = (kase: Case) => {
 };
 const flagsOf = (names: string[], values: Record<string, string>) => Object.fromEntries(names.map(name => [name, values[name] === "on"]));
 const numbers = (names: string[], values: Record<string, string>) => Object.fromEntries(names.map(name => [name, Number(values[name] ?? 0)]));
+
+function TwinPanel({ kase, twin, closureReview, collectiveCaseAlerts, evidenceLoop, state, valuationRange: range, cultivation, onRefresh }: { kase: Case; twin: any; closureReview: any; collectiveCaseAlerts: any[]; evidenceLoop: any; state: StateCode; valuationRange: any; cultivation: any[]; onRefresh: () => void }) {
+  const [starts, setStarts] = useState(150);
+  const [fixedCost, setFixedCost] = useState(1500);
+  const [variableCost, setVariableCost] = useState(20);
+  const [minutesSaved, setMinutesSaved] = useState(15);
+  const [staffCost, setStaffCost] = useState(180);
+  const [travelCost, setTravelCost] = useState(0);
+  const [wages, setWages] = useState(0);
+  const [documentCost, setDocumentCost] = useState(0);
+  const [lifeEvent, setLifeEvent] = useState<LifeEvent>("RECORD_CHANGED");
+  const [exampleAcres, setExampleAcres] = useState(2);
+  const [appraisalCost, setAppraisalCost] = useState(3000);
+  const [chosenAnswer, setChosenAnswer] = useState("");
+  const [usefulShare, setUsefulShare] = useState(50);
+  const [checkChoice, setCheckChoice] = useState("SKETCH");
+  const [wrongMatch, setWrongMatch] = useState(false);
+  const [familyObjection, setFamilyObjection] = useState(false);
+  const collective = useLoad<any>(is("CENTRAL_REVIEWER") ? kase.base + "/collective" : null);
+  const economics = institutionalEconomics({ starts, feeInr: 5700, fixedCostInr: fixedCost, variableCostPerStartInr: variableCost, minutesSavedPerStart: minutesSaved, staffCostPerHourInr: staffCost });
+  const example = collectiveCandidates(Array.from({ length: 8 }, (_, i) => ({ caseId: "F" + (i + 1), district: "Demo district", taluk: "Demo taluk", village: "Demo village", parentSurvey: "42", subdivision: String(i + 1), sourceKind: "SKETCH", issuer: "Demo survey office", reference: "SK-42", version: "v1", discrepancy: "EXTENT", reviewed: true })));
+  const consequence = familyConsequence(example[0]?.caseIds ?? [], false);
+  const household = householdSheet(twin, state, { travelInr: travelCost, lostWagesInr: wages, documentInr: documentCost });
+  const expansion = stateExpansion(state);
+  const trigger = earlyDetection(lifeEvent, twin);
+  const valuationExample = syntheticValuationExample([20, 22, 24, 25, 29], exampleAcres);
+  const roi = institutionalRoi(collective.data?.measuredImpact ?? { observed: { cases: 0, staffMinutesSaved: 0 } }, staffCost, 5700);
+  const expense = minimumSafeExpense(twin, { appraisalInr: appraisalCost, documentCopyInr: documentCost, travelInr: travelCost, lostWagesInr: wages });
+  const renewal = renewalAnalysis({ starts, feeInr: 5700, fixedCostInr: fixedCost, variableCostPerFileInr: variableCost, minutesSavedPerFile: minutesSaved, hourlyValueInr: staffCost, usableShare: usefulShare / 100 });
+  const fictionalPriority = prioritizeInterventions([
+    { id: "SKETCH", label: "Review shared sketch", verified: checkChoice === "SKETCH" && !wrongMatch, minutes: 60,
+      cases: Array.from({ length: 6 }, (_, i) => ({ id: "F" + (i + 1), remaining: i === 4 ? ["HEIR_CHECK"] : i === 5 ? ["CHARGE_CHECK"] : i === 1 && familyObjection ? ["OBJECTION"] : [] })) },
+    { id: "CHECKLIST", label: "Clarify returned office checklist", verified: checkChoice === "CHECKLIST", minutes: 60,
+      cases: [{ id: "F7", remaining: [] }, { id: "F8", remaining: [] }] },
+  ]);
+  const [goal, setGoal] = useState("LOAN");
+  const [change, setChange] = useState("ADD_MISSING_HEIR");
+  const [clearCharge, setClearCharge] = useState(false);
+  const [comparison, setComparison] = useState<{ before: any; after: any }>();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const compare = async () => {
+    setWorking(true); setError("");
+    try {
+      const before = await request<any>(kase.base + "/what-if", { body: { goal, change: "CURRENT" } });
+      const after = await request<any>(kase.base + "/what-if", { body: { goal, change: clearCharge ? [...new Set([change, "CLEAR_CHARGE"])] : change } });
+      setComparison({ before, after });
+    } catch { setError("Could not calculate this scenario. Try again."); }
+    finally { setWorking(false); }
+  };
+  return <Card title="Land rights digital twin" tone="warn">
+    <p className="muted">A case model built from recorded evidence. The simulation changes no saved record and gives no legal or bank approval.</p>
+    <div className="row">{twin.synthetic && <Badge>SIMULATED CASE</Badge>}<Badge>Parcel {twin.parcel ?? "unrecorded"}</Badge><Badge>{twin.people.length} people</Badge><Badge>{twin.sources.length} sources</Badge><Badge>{twin.valuation.comparableCount} reviewed sales</Badge></div>
+    <div className="grid" style={{ marginTop: "1rem" }}><div className="tile"><h3>Minimum safe expense plan</h3>
+      <label>Optional appraisal estimate ₹<input aria-label="Optional appraisal estimate" type="number" min="0" value={appraisalCost} onChange={e => setAppraisalCost(Math.max(0, Number(e.target.value) || 0))} /></label>
+      <p>Potentially deferred {rupees(expense.potentiallyDeferredInr)}. Estimated travel and wages {rupees(expense.unavoidableEstimateInr)}.</p>
+      <p>First ask the relevant desk to confirm the current record and required papers.</p><ul>{expense.defer.map(item => <li key={item.action}>{item.action} · {rupees(item.estimateInr)} · {item.reason}</li>)}</ul><small>{expense.warning}</small></div>
+      <div className="tile"><h3>Case valuation range</h3><Badge tone={range?.status === "INDICATIVE" ? "info" : "warn"}>{range?.status ?? "ABSTAINED"}</Badge>
+        {range?.status === "INDICATIVE" ? <p>{rupees(range.lowInr)} to {rupees(range.highInr)} · confidence {range.confidence}</p> : <p>No supported range · {range?.reason}</p>}
+        <small>Model range is uncalibrated until independently tested against held-out transactions. A qualified valuer decides appraisal.</small></div></div>
+    <details><summary>Check family understanding</summary><p>Before spending money on an appraisal, what is the first safe action?</p>
+      <label>Choose an answer <select aria-label="Family understanding answer" value={chosenAnswer} onChange={e => setChosenAnswer(e.target.value)}><option value="">Choose</option><option value="PAY_NOW">Pay for an appraisal now</option><option value="ASK_FIRST">Ask the desk or lender what evidence it requires</option></select></label>
+      {chosenAnswer && <p role="status">{understandingCheck("ASK_FIRST", chosenAnswer).next}</p>}<small>An assisted reader should help when the answer is misunderstood.</small></details>
+    <details><summary>Alternative resolution paths</summary><p>Review the evidence needed for each separate goal.</p>
+      <ul>{alternativePaths(twin).map(path => <li key={path.goal}>{path.goal} · {path.remaining} open checks · {path.firstReview}</li>)}</ul></details>
+    <details><summary>Reported cultivation history</summary><p>These accounts describe reported use. They do not establish a surveyed boundary or ownership.</p>
+      <ul>{cultivation.map((item, i) => <li key={i}>{item.asOf} · {item.description} · source {item.source} · {item.status}</li>)}</ul>
+      <Form busy={kase.busy} submit="Record cultivation account" onSubmit={async values => { const result = await kase.write("/cultivation", values); onRefresh(); return result; }}>
+        <Field label="As of"><input name="asOf" type="date" required /></Field><Field label="Reported use"><input name="description" maxLength={300} required /></Field>
+        <Field label="Source of account"><input name="source" maxLength={150} required /></Field></Form></details>
+    <details><summary>Private co-heir participation</summary><p>Every possible heir can review their own information, object or withdraw consent. Silence remains unresolved. Shared-phone risks need a private assisted route.</p></details>
+    <div className="grid" style={{ marginTop: "1rem" }}>
+      <div className="tile"><h3>Four separate goals</h3><p>Inheritance and mutation, partition, sale, and borrowing each receive their own preparation path.</p>
+        {goalPathways(twin).map(path => <p key={path.goal}><Badge tone={path.blockers.length ? "warn" : "ok"}>{path.goal}</Badge> {path.nextAction} · {path.blockers.length} review steps</p>)}
+        <small>These are evidence preparation paths. A competent authority decides the outcome.</small></div>
+      <div className="tile"><h3>Household action and expense sheet</h3><p>Parcel {household.parcel ?? "unrecorded"} · {stateName(state)}</p>
+        <label>Travel estimate ₹<input aria-label="Travel estimate" type="number" min="0" value={travelCost} onChange={e => setTravelCost(Math.max(0, Number(e.target.value) || 0))} /></label>
+        <label>Lost wages estimate ₹<input aria-label="Lost wages estimate" type="number" min="0" value={wages} onChange={e => setWages(Math.max(0, Number(e.target.value) || 0))} /></label>
+        <label>Documents estimate ₹<input aria-label="Documents estimate" type="number" min="0" value={documentCost} onChange={e => setDocumentCost(Math.max(0, Number(e.target.value) || 0))} /></label>
+        <p>Estimated household expense {rupees(household.costs.totalInr)}</p><small>{household.disclaimer}</small></div>
+    </div>
+    <details><summary>Early detection from a life event</summary><label>Reported event <select aria-label="Reported life event" value={lifeEvent} onChange={e => setLifeEvent(e.target.value as LifeEvent)}>
+      {["DEATH", "MARRIAGE", "INHERITANCE", "SALE_INTENT", "BORROW_INTENT", "RECORD_CHANGED"].map(event => <option key={event} value={event}>{event.replaceAll("_", " ")}</option>)}</select></label>
+      <p>{trigger.action}</p><p>{trigger.recordedIssues.length} recorded issues to review.</p>
+      {evidenceLoop?.impact?.status === "REVIEW_REQUIRED" && <p role="alert">Saved evidence changed: {[...evidenceLoop.impact.changed, ...evidenceLoop.impact.added, ...evidenceLoop.impact.removed].join(", ")}. Recheck dependent conclusions and packets.</p>}
+      <small>{trigger.disclaimer}</small></details>
+    <details><summary>State expansion readiness</summary><p>{expansion.recordName ?? "Local record name needs confirmation"} · {expansion.localRuleStatus.replaceAll("_", " ")}</p>
+      <ul>{expansion.checks.map(check => <li key={check}>{check}</li>)}</ul><small>{expansion.disclaimer}</small></details>
+    {collectiveCaseAlerts?.some(item => item.status === "RECHECK_SOURCE") && <p className="notice notice-bad" role="alert">A reviewed shared source changed in this case. Recheck the earlier group decision before using it.</p>}
+    <div className="grid" style={{ marginTop: "1rem" }}>
+      <div className="tile"><h3>Financial opportunity finder</h3><p className="muted">Enquiry options based on the recorded goal and amount.</p>
+        {twin.financial?.routes.map((route: any) => <p key={route.id}><Badge tone={route.relevant ? "ok" : "warn"}>{route.relevant ? "Ask about this" : "Not ready"}</Badge> {route.action}<br /><small>{route.reason}</small></p>)}
+        <small>{twin.financial?.disclaimer}</small></div>
+      <div className="tile"><h3>Closure verification</h3><Badge tone={twin.closure?.status === "READY_FOR_HUMAN_CLOSURE" ? "ok" : "warn"}>{twin.closure?.status?.replaceAll("_", " ")}</Badge>
+        {closureReview && <p><Badge tone={closureReview.status === "CURRENT" ? "ok" : "bad"}>Recorded review {closureReview.status}</Badge></p>}
+        <ul>{twin.closure?.steps.map((step: any) => <li key={step.name}>{step.done ? "✓" : "○"} {step.name}</li>)}</ul>
+        {is("CENTRAL_REVIEWER") && twin.closure?.status === "READY_FOR_HUMAN_CLOSURE" && <Button onClick={() => void kase.write("/closure-review", {})}>Record closure review</Button>}
+        <small>An issued packet alone does not close a case.</small></div>
+    </div>
+    <details><summary>Collective resolution · synthetic village example</summary><p>Eight fictional files refer to one reviewed source identifier. A shared check can inform each file, while each outcome remains separate.</p>
+      <h3>Government intervention prioritization</h3><p>Choose one hour of staff work. The result is a next-review preview for fictional families.</p>
+      <label>Intervention <select aria-label="Intervention choice" value={checkChoice} onChange={e => setCheckChoice(e.target.value)}><option value="SKETCH">Review shared sketch</option><option value="CHECKLIST">Clarify office checklist</option><option value="NONE">No source check yet</option></select></label>
+      <label><input type="checkbox" checked={wrongMatch} onChange={e => setWrongMatch(e.target.checked)} /> Sketch belongs to another survey</label>
+      <label><input type="checkbox" checked={familyObjection} onChange={e => setFamilyObjection(e.target.checked)} /> File F2 has a separate objection</label>
+      <ul>{fictionalPriority.map(item => <li key={item.id}>{item.label} · {item.advancingToNextReview} of {item.possibleCases} can reach next review
+        <ul>{item.cases.map(file => <li key={file.id}>{file.id} · {file.status} {file.remaining.join(", ")}</li>)}</ul></li>)}</ul>
+      <p><Badge>SIMULATED BATCH</Badge> {example[0]?.count ?? 0} linked files · {example[0]?.status?.replaceAll("_", " ")}</p>
+      <p>{example[0]?.action}</p>
+      <h4>Multi-family consequence preview</h4><p>If the shared source needs correction, each linked family's packet needs independent review.</p>
+      <ul>{consequence.map(item => <li key={item.caseId}>{item.caseId} · {item.packetStatus} · {item.action}</li>)}</ul>
+      <label>Files started in a 90 day pilot <input type="range" min="10" max="200" step="10" value={starts} onChange={event => setStarts(Number(event.target.value))} /> {starts}</label>
+      <label>Fixed costs ₹<input type="number" min="0" max="1000000" value={fixedCost} onChange={event => setFixedCost(Math.max(0, Number(event.target.value) || 0))} /></label>
+      <label>Cost per file ₹<input type="number" min="0" max="100000" value={variableCost} onChange={event => setVariableCost(Math.max(0, Number(event.target.value) || 0))} /></label>
+      <label>Minutes saved per file <input type="number" min="0" max="1000" value={minutesSaved} onChange={event => setMinutesSaved(Math.max(0, Number(event.target.value) || 0))} /></label>
+      <label>Desk staff cost per hour ₹<input type="number" min="0" max="100000" value={staffCost} onChange={event => setStaffCost(Math.max(0, Number(event.target.value) || 0))} /></label>
+      <p>At a proposed ₹5,700 institutional fee, operator surplus is {rupees(economics.operatorSurplusInr)}. Desk time value less fee is {rupees(economics.deskNetInr)}. The desk needs {economics.breakEvenMinutesPerStart?.toFixed(1) ?? "an unknown number of"} minutes saved per file to cover that fee through staff time alone.</p>
+      <h3>Institutional renewal analysis</h3><label>Useful share of saved time <input aria-label="Useful share of saved time" type="range" min="0" max="100" step="5" value={usefulShare} onChange={e => setUsefulShare(Number(e.target.value))} /> {usefulShare}%</label>
+      <p>{renewal.status.replaceAll("_", " ")} · provider surplus {rupees(renewal.providerSurplusInr)} · buyer net {rupees(renewal.buyerNetInr)}</p><small>{renewal.caveat}</small>
+      <small>Pricing and time savings are hypotheses. Measure real costs, volume and repeat visits before sale.</small></details>
+    {is("CENTRAL_REVIEWER") && <details><summary>Shared source review · organization cases</summary>
+      <State loading={collective.loading} error={collective.error} />
+      <p>{collective.data?.examinedCases ?? 0} cases examined. {collective.data?.truncated && "Search reached the 20,000 case safety limit; result is incomplete."}</p>
+      <h3>Government workload view</h3><p>{collective.data?.impact?.sourceGroupsForReview ?? 0} shared source groups · {collective.data?.impact?.caseLinksForReview ?? 0} case links to review</p>
+      <p>{collective.data?.impact?.observedReports ?? 0} staff-reported observed cases · {collective.data?.impact?.syntheticReports ?? 0} synthetic cases</p>
+      <p>Staff-reported before and after totals · Repeat visits saved {collective.data?.impact?.visitsSaved ?? "unmeasured"} · Staff minutes saved {collective.data?.impact?.staffMinutesSaved ?? "unmeasured"} · Household cost avoided {collective.data?.impact?.householdCostsAvoidedInr == null ? "unmeasured" : rupees(collective.data.impact.householdCostsAvoidedInr)}</p>
+      <h3>Institutional ROI</h3><p>{roi.status.replaceAll("_", " ")} · {roi.observedCases} observed cases · staff time value {rupees(roi.measuredTimeValueInr)} · proposed fee {rupees(roi.feeInr)} · net {rupees(roi.netInr)}</p><small>{roi.disclaimer}</small>
+      <h3>Manual preparation comparison</h3><p>{collective.data?.manualComparison?.status?.replaceAll("_", " ") ?? "NOT MEASURED"} · {collective.data?.manualComparison?.pairedCases ?? 0} paired cases</p>
+      <h3>Independent outcome benchmark</h3><p>{collective.data?.independentBenchmark?.verifiedPairs ?? 0} second-reviewed observed pairs · {collective.data?.independentBenchmark?.status?.replaceAll("_", " ")}</p><small>{collective.data?.independentBenchmark?.limitation}</small>
+      <p>Manual {collective.data?.manualComparison?.manual?.visits ?? 0} visits / {collective.data?.manualComparison?.manual?.staffMinutes ?? 0} staff minutes · LiRA assisted {collective.data?.manualComparison?.liraAssisted?.visits ?? 0} visits / {collective.data?.manualComparison?.liraAssisted?.staffMinutes ?? 0} staff minutes</p>
+      <small>{collective.data?.manualComparison?.limitation}</small>
+      {collective.data?.currentImpact?.provenance === "OBSERVED" && !collective.data.currentImpact.independentlyVerified && <details><summary>Second reviewer check for this case</summary>
+        <p>The person who entered the measurement cannot verify it. Inspect the source records for both periods.</p>
+        <Form busy={kase.busy} submit="Record second review" onSubmit={async values => { const result = await kase.write("/impact-second-review", values); collective.reload(); return result; }}>
+          <Field label="Evidence reference"><input name="evidenceReference" required maxLength={300} /></Field></Form></details>}
+      <h3>Government return reasons</h3>{collective.data?.returnReasons?.length ? <ul>{collective.data.returnReasons.map((item: any) => <li key={item.code}>{item.code} · {item.observed} observed, {item.synthetic} synthetic · {item.action}</li>)}</ul> : <p>No office return reasons recorded.</p>}
+      <h3>Government intervention priorities</h3><p>Possible cases are a workload signal. Only reviewed sources can advance to the next case review.</p>
+      <ul>{collective.data?.priorities?.map((item: any) => <li key={item.id}>{item.label} · {item.possibleCases} linked files · {item.advancingToNextReview} eligible for next review · {item.verified ? "reviewed source" : "source check required"}</li>)}</ul>
+      <h3>Conflicting office requirements</h3>{collective.data?.requirementConflicts?.length ? <ul>{collective.data.requirementConflicts.map((item: any) => <li key={item.code}>{item.code} · {item.entries.map((entry: any) => entry.office + ": " + entry.requirement).join(" / ")} · {item.action}</li>)}</ul> : <p>No observed conflicting office requirements recorded.</p>}
+      <details><summary>Record an office return reason</summary><Form busy={kase.busy} submit="Save return reason" onSubmit={async values => { const result = await kase.write("/office-return", values); collective.reload(); return result; }}>
+        <Field label="Reason code"><input name="code" pattern="[A-Z][A-Z0-9_ -]*" minLength={2} maxLength={80} required /></Field>
+        <Field label="Evidence type"><Select name="provenance" options={["SYNTHETIC", "OBSERVED"]} /></Field>
+        <Field label="Office name"><input name="office" maxLength={100} /></Field><Field label="Requirement described"><input name="requirement" maxLength={200} /></Field>
+        <Field label="Office note or synthetic scenario"><input name="note" required maxLength={300} /></Field></Form></details>
+      <ul>{Object.entries(collective.data?.impact?.stageCounts ?? {}).map(([stage, count]) => <li key={stage}>{stage.replaceAll("_", " ")} · {String(count)}</li>)}</ul>
+      {collective.data?.staleReviews?.length > 0 && <div className="notice notice-bad" role="alert"><strong>{collective.data.staleReviews.length} prior shared-source decisions need review</strong>
+        <ul>{collective.data.staleReviews.map((item: any) => <li key={item.id}>{item.caseIds.length} affected cases · {item.action}</li>)}</ul></div>}
+      <details><summary>Record this case's before and after measurement</summary><Form busy={kase.busy} submit="Save measurement" onSubmit={async values => {
+        const result = await kase.write("/impact-measurement", { provenance: values.provenance,
+          ...Object.fromEntries(["repeatVisitsBefore", "repeatVisitsAfter", "staffMinutesBefore", "staffMinutesAfter", "householdCostBeforeInr", "householdCostAfterInr", "householdTravelMinutesBefore", "householdTravelMinutesAfter"].map(key => [key, Number(values[key])])),
+          note: values.note }); collective.reload(); return result;
+      }}><Field label="Evidence type"><Select name="provenance" options={["SYNTHETIC", "OBSERVED"]} /></Field>
+        {["repeatVisitsBefore", "repeatVisitsAfter", "staffMinutesBefore", "staffMinutesAfter", "householdCostBeforeInr", "householdCostAfterInr", "householdTravelMinutesBefore", "householdTravelMinutesAfter"].map(key =>
+          <Field key={key} label={key}><input name={key} type="number" min="0" required /></Field>)}
+        <Field label="Measurement source"><input name="note" required maxLength={300} /></Field></Form></details>
+      {collective.data?.candidates?.length ? <ul>{collective.data.candidates.map((item: any) => <li key={item.id}>{item.source.village} / {item.source.parentSurvey} · {item.source.reference} v{item.source.version} · {item.count} cases. {item.action}
+        <details><summary>Preview affected families</summary><ul>{familyConsequence(item.caseIds, item.review?.status === "CURRENT" && item.review?.decision === "SHARED_SOURCE_CONFIRMED").map(impact =>
+          <li key={impact.caseId}>{impact.caseId} · {impact.packetStatus} · {impact.action}</li>)}</ul></details>
+        {item.review && <Badge tone={item.review.status === "CURRENT" ? "ok" : "warn"}>{item.review.decision.replaceAll("_", " ")} · {item.review.status}</Badge>}
+        {item.caseIds.includes(kase.id) && <Form busy={kase.busy} submit="Record shared source review" onSubmit={async values => {
+          const result = await kase.write("/collective/review", { candidateId: item.id, decision: values.decision, note: values.note }); collective.reload(); return result;
+        }}><Field label="Decision"><Select name="decision" options={["SHARED_SOURCE_CONFIRMED", "FALSE_MATCH"]} /></Field>
+          <Field label="Reason"><input name="note" required maxLength={300} /></Field></Form>}
+      </li>)}</ul> : <p>No reviewed shared source candidates.</p>}
+      <small>{collective.data?.disclaimer}</small></details>}
+    <div className="grid" style={{ marginTop: "1rem" }}>
+      <div className="tile"><h3>Early warning</h3><p>{twin.issues.length} recorded problems or missing checks. {twin.issues.filter((item: any) => item.severity === "BLOCK").length} need resolution before a safe handoff.</p>
+        <small>These are case preparation warnings. No future dispute is predicted.</small></div>
+      <div className="tile"><h3>Valuation trust</h3><Badge tone={twin.valuation.status === "INDICATIVE" ? "info" : "warn"}>{twin.valuation.status}</Badge>
+        <p>{twin.valuation.comparableCount} reviewed sales · {twin.valuation.reason}</p><small>See the land and price evidence below for the basis and exclusions.</small>
+        <details><summary>Successful valuation example · synthetic</summary><p>Five fictional comparable sales at ₹20, ₹22, ₹24, ₹25 and ₹29 lakh per acre give a median of ₹{valuationExample.medianLakhPerAcre} lakh per acre.</p>
+          <label>Example acres <input aria-label="Example acres" type="range" min="0.5" max="5" step="0.5" value={exampleAcres} onChange={e => setExampleAcres(Number(e.target.value))} /> {exampleAcres}</label>
+          <p>Gross arithmetic reference ₹{valuationExample.grossReferenceLakh} lakh.</p><small>{valuationExample.caveat}</small></details></div>
+    </div>
+    <div className="tiles" style={{ marginTop: "1rem" }}>
+      {twin.facts.map((fact: any) => <div className="tile" key={fact.label}><span className="muted">{fact.label}</span><strong>{fact.value}</strong><small>{fact.source}</small></div>)}
+    </div>
+    <details><summary>Family and source trail</summary><div className="row">{twin.people.map((person: any) => <Badge key={person.token}>{person.token} · {person.relation} · {person.source}</Badge>)}</div>
+      <ul>{twin.sources.map((source: any) => <li key={source.id}>{source.kind} · {source.assurance} · {source.id}</li>)}</ul></details>
+    <details open><summary>Contradictions and missing checks ({twin.issues.length})</summary>
+      {twin.issues.length ? <ul>{twin.issues.map((issue: any, i: number) => <li key={issue.code + i}><strong>{issue.code.replaceAll("_", " ")}</strong> · {issue.evidence.join(", ")} · {issue.action}</li>)}</ul> : <p>No contradiction found in the recorded fields.</p>}</details>
+    <div className="row" style={{ marginTop: "1rem" }}>
+      <label>Goal <select value={goal} onChange={event => setGoal(event.target.value)}>{["MUTATION", "PARTITION", "SALE", "LOAN"].map(item => <option key={item}>{item}</option>)}</select></label>
+      <label>What if <select value={change} onChange={event => setChange(event.target.value)}>{["ADD_MISSING_HEIR", "RESOLVE_DOCUMENT_CONFLICT", "CLEAR_CHARGE", "COMPLETE_RECORD_CHECKS"].map(item => <option key={item} value={item}>{item.replaceAll("_", " ").toLowerCase()}</option>)}</select></label>
+      <Button disabled={working} onClick={() => void compare()}>{working ? "Calculating…" : "Compare scenarios"}</Button>
+      <label className="check"><input type="checkbox" checked={clearCharge} onChange={event => setClearCharge(event.target.checked)} /> Also assume charge discharged</label>
+    </div>
+    {error && <p className="notice notice-bad" role="alert">{error}</p>}
+    {comparison && <div className="grid" aria-live="polite">
+      {([["Current case", comparison.before], ["Hypothetical change", comparison.after]] as const).map(([label, result]) => <div className="tile" key={label}>
+        <h3>{label}</h3><strong>{result.steps.length} steps to review</strong>
+        <div className="bar" role="img" aria-label={result.steps.length + " steps to review"}><i style={{ width: Math.min(100, result.steps.length * 15) + "%" }} /></div>
+        <p>{result.status === "NO_MODELLED_BLOCK" ? "No modelled blocker found" : "Review needed"}</p>
+        <ol>{result.steps.map((step: any, i: number) => <li key={step.code + i}>{step.action} <small>({step.evidence.join(", ")})</small></li>)}</ol>
+        <p className="muted">These reviews can proceed in parallel. Final independent review depends on completing all listed steps.</p>
+      </div>)}
+    </div>}
+    <p className="muted">The plan is a preparation checklist. Confirm all findings against current official records and qualified reviewers.</p>
+  </Card>;
+}
 
 function Figure({ label, value, big }: { label: string; value: string; big?: boolean }) {
   const { t } = useText();
@@ -120,6 +322,13 @@ export function LandTab({ kase }: { kase: Case }) {
   : <fieldset><legend>{t(name)}</legend>
     {(["acres", "guntas", "annas"] as const).map(part => <Field key={part} label={part}><input name={name + "_" + part} type="number" min={0} max={part === "acres" ? 10000 : part === "guntas" ? 39 : 15} defaultValue={given?.[part] ?? 0} required /></Field>)}</fieldset>;
   return <div className="stack">
+    {data.evidenceLoop && <Card title="Evidence changes and history" tone={data.evidenceLoop.impact?.alerts.length ? "warn" : undefined}>
+      <p>{data.evidenceLoop.baselineAt ? "Evidence recorded " + data.evidenceLoop.baselineAt : "Record a baseline to track subsequent evidence changes."}</p>
+      <ul aria-live="polite">{data.evidenceLoop.impact?.alerts.map((alert: any) => <li key={alert.id}><strong>{alert.conclusionId}</strong> · {alert.message} · {alert.changedEvidence.join(", ")}</li>)}</ul>
+      <Button disabled={kase.busy} onClick={() => void write("/evidence-baseline")}>Record current evidence baseline</Button>
+      <details><summary>Historical evidence snapshots</summary><ol>{data.evidenceLoop.history.map((item: any) => <li key={item.id}>Version {item.version} · {item.at}</li>)}</ol></details>
+    </Card>}
+    {data.digitalTwin && <TwinPanel kase={kase} twin={data.digitalTwin} closureReview={data.closureReview} collectiveCaseAlerts={data.collectiveCaseAlerts} evidenceLoop={data.evidenceLoop} state={data.jurisdiction?.state ?? "KA"} valuationRange={data.valuationRange} cultivation={data.cultivation ?? []} onRefresh={view.reload} />}
     <Card title={t("nextTitle")} tone="ok"><ol>{data.next.map((code: string) => <li key={code} className="row between"><span>{t(code)}</span>{doers(code)}</li>)}</ol>
       {is("OPERATOR", "REVIEWER", "CENTRAL_REVIEWER") && <Button disabled={kase.busy} onClick={async () => { await write("/agents", { agent: "case_planner" }); location.hash = "#/case/" + kase.id + "/assist"; }}><Icon name="assist" />{t("runAgents")}</Button>}<p className="muted">{t("nextNote")}</p>
       <Button kind="quiet" onClick={() => {
@@ -186,20 +395,24 @@ export function LandTab({ kase }: { kase: Case }) {
       {data.evidence && <div className="stack"><p><strong>{t("salesUsed")}: {data.evidence.used}</strong>{data.evidence.ignored > 0 && <> · {t("salesIgnored")}: {data.evidence.ignored}</>}
         {data.evidence.medianPerAcreInr !== null && <> · {t("middlePrice")}: {rupees(data.evidence.medianPerAcreInr)}</>}{data.evidence.from && <> · {data.evidence.from} – {data.evidence.to}</>}</p>
         {data.evidence.scattered && <p className="notice notice-warn">{t("salesScattered")}</p>}
-        {data.price.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {sale.acres}.{sale.guntas} · {rupees(sale.priceInr)}{sale.related && <> · {t("familySale")}</>}</p>)}</div>}
+        {Object.entries(data.evidence.excludedReasons ?? {}).map(([reason, count]) => <p key={reason} className="muted">{t(reason)}: {String(count)}</p>)}
+        {data.price.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {sale.acres} {t("acresWord")} {sale.guntas} {t("guntas")} · {rupees(sale.priceInr)} · {sale.village ?? "—"} · {sale.landClass ? t(sale.landClass) : "—"} · {sale.source ?? "—"} · {t(data.evidence.decisions?.[i]?.reason ?? "SALE_INCLUDED")}{sale.related && <> · {t("familySale")}</>}</p>)}</div>}
       {is("OPERATOR", "REVIEWER") && <Form busy={kase.busy} submit="workOut" onSubmit={values => write("/price", { guidancePerAcreInr: Number(values.guidancePerAcreInr), guidanceSource: values.guidanceSource,
         sales: saleRows.flatMap(i => values["deed" + i] ? [{ deedRef: values["deed" + i], date: values["date" + i] ?? "", acres: Number(values["acres" + i] ?? 0), guntas: Number(values["guntas" + i] ?? 0),
-          priceInr: Number(values["paid" + i] ?? 0), related: values["related" + i] === "on" }] : []) })}>
+          priceInr: Number(values["paid" + i] ?? 0), related: values["related" + i] === "on", ...(values["saleVillage" + i] ? { village: values["saleVillage" + i] } : {}), ...(values["saleClass" + i] ? { landClass: values["saleClass" + i] } : {}), ...(values["saleSource" + i] ? { source: values["saleSource" + i] } : {}) }] : []) })}>
         <Field label="guidancePerAcreInr"><input name="guidancePerAcreInr" type="number" min={1} required defaultValue={data.price?.guidancePerAcreInr} /></Field>
         <Field label="guidanceSource"><input name="guidanceSource" maxLength={160} required defaultValue={data.price?.guidanceSource} /></Field>
         {saleRows.map(i => { const sale = data.price?.sales?.[i]; return <fieldset key={i}><legend>{t("saleNearby")} {i + 1}</legend>
           <Field label="deedNumber"><input name={"deed" + i} maxLength={40} defaultValue={sale?.deedRef} /></Field><Field label="saleDate"><input name={"date" + i} type="date" defaultValue={sale?.date} /></Field>
           <Field label="acres"><input name={"acres" + i} type="number" min={0} max={10000} defaultValue={sale?.acres} /></Field><Field label="guntas"><input name={"guntas" + i} type="number" min={0} max={39} defaultValue={sale?.guntas} /></Field>
+          <Field label="saleVillage"><input name={"saleVillage" + i} maxLength={60} defaultValue={sale?.village} /></Field><Field label="saleClass"><select name={"saleClass" + i} defaultValue={sale?.landClass ?? ""}><option value="">—</option>{["DRY", "WET", "GARDEN"].map(value => <option key={value} value={value}>{t(value)}</option>)}</select></Field>
+          <Field label="saleSource"><input name={"saleSource" + i} maxLength={160} defaultValue={sale?.source} /></Field>
           <Field label="amountPaid"><input name={"paid" + i} type="number" min={1} defaultValue={sale?.priceInr} /></Field><Check name={"related" + i} label="familySale" defaultChecked={sale?.related} /></fieldset>; })}
       </Form>}
       {data.price && !data.price.approvedBy && <p className="notice notice-warn">{t("awaitingSecondRate")}</p>}
-      {data.price && !data.price.approvedBy && is("REVIEWER", "CENTRAL_REVIEWER") && <Form busy={kase.busy} submit="confirmRate" onSubmit={values => write("/price/approve", { guidancePerAcreInr: Number(values.rateRead) })}>
+      {data.price && (!data.price.approvedBy || !data.price.salesReviewedBy) && is("REVIEWER", "CENTRAL_REVIEWER") && <Form busy={kase.busy} submit="confirmRate" onSubmit={values => write("/price/approve", { guidancePerAcreInr: Number(values.rateRead), salesReviewed: values.salesReviewed === "on" })}>
         <Field label="rateRead"><input name="rateRead" type="number" min={1} required /></Field>
+        <Check name="salesReviewed" label="salesReviewConfirm" />
       </Form>}
       <p className="muted">{t("notPrice")}</p>
     </Card>
@@ -415,7 +628,8 @@ function Sheet({ sealed, close }: { sealed: any; close: () => void }) {
         <p>{t("valuationHeuristic")}</p>
         <p>{t("distress")}: {rupees(payload.price.distressLowInr)} · {t("realizable")}: {rupees(payload.price.realizableMidInr)} · {t("adjusted")}: {rupees(payload.price.adjustedHighInr)} · {t("confidence")}: {t(payload.price.confidenceBand)}</p>
         <ul>{Object.entries(payload.price.haircuts).map(([name, part]) => <li key={name}>{t(name)} −{Math.round(Number(part) * 100)}%</li>)}</ul></>}
-        <p>{payload.price.lenderVerdict}</p><p>{t("guidanceSource")}: {payload.guidanceSource}</p></>}
+        <p>{payload.price.lenderVerdict}</p><p>{t("guidanceSource")}: {payload.guidanceSource}</p>
+        {payload.sales?.map((sale: any, i: number) => <p key={i}>{sale.deedRef} · {sale.date} · {sale.village ?? "—"} · {sale.landClass ? t(sale.landClass) : "—"} · {sale.source ?? "—"} · {t(payload.evidence?.decisions?.[i]?.reason ?? "SALE_INCLUDED")}</p>)}</>}
       {payload.mediation && <><h2>{t("gatesTitle")}</h2><p>{t(payload.mediation.eligible ? "mediationOk" : "mediationNo")} {payload.mediation.reasons.map((code: string) => t(code)).join(", ")}</p>
         {payload.postMutation.map((row: any) => <p key={row.id}>{row.officialMrNumber} · {row.officialCertDatePrinted} · {t("omitted")}: {row.omittedHeirTokens.join(", ") || "—"}</p>)}<p>{t("appealWindow")}</p></>}
       {payload.outreach.length > 0 && <><h2>{t("outreachLog")}</h2><table><tbody>{payload.outreach.map((row: any, index: number) => <tr key={index}><td>{row.token}</td><td>{t(row.channel)}</td><td>{t(row.outcome)}</td><td>{row.at.slice(0, 16).replace("T", " ")}</td></tr>)}</tbody></table></>}

@@ -64,6 +64,7 @@ export function MyLandPage() {
         </Form>
       </>}
     </Card>}
+    {found && <button type="button" className="btn btn-quiet" onClick={() => { setFound(undefined); setPhone(""); setAsked(undefined); setRaised(""); }}>Hide my file on this device</button>}
     {found?.files.map(file => <Card key={file.caseId} title={t("youAre") + " " + file.yourCode} tone={file.complete ? "ok" : "warn"}
       actions={"speechSynthesis" in window && <button type="button" className="btn btn-quiet" onClick={() => sayFile(file)}>♪ {t("trySpeak")}</button>}>
       {file.village && <p>{t("village")}: <strong>{file.village}</strong> · {t("surveyNumber")}: <strong>{file.surveyNumber}</strong></p>}

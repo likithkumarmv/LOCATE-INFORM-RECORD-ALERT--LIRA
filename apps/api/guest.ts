@@ -66,26 +66,30 @@ export class Guests {
   async open(token: string) {
     const link = await this.live(token);
     const scope = { org: link.org, uid: link.uid, id: link.caseId };
-    const view = await this.upgrades.view(scope);
-    const state = await this.core.read(scope, async (_row, reader) => this.files.state(reader, link.org, link.caseId), staff);
-    const count = (...statuses: string[]) => state.people.filter(person => statuses.includes(person.contactStatus)).length;
-    const result = view.result;
-    return {
-      role: link.role, expiresAt: link.expiresAt, checkedAt: view.checkedAt, parcel: view.parcel, readiness: state.result.state,
-      open: [...new Set(state.result.reasons.map(reason => reason.split(":").slice(0, 2).filter(part => !/^H\d+$/.test(part)).at(-1)!))],
-      frozen: state.freezes.some(freeze => !freeze.liftedAt),
-      heirs: { total: state.people.length, confirmed: count("HEARD_CONFIRMED"), objecting: count("HEARD_DISPUTED", "OBJECTION_PENDING") },
-      papers: view.checklist.papers, office: view.checklist.office, exceptions: view.exceptions, limits: view.limits, disclaimer: view.disclaimer,
-      ...(link.role === "DOCUMENT_WRITER" || link.role === "TALUK_OFFICE" ? { partition: view.partition } : {}),
-      // The appraiser is asked to check the figure, so sees the rate, the sales and the range, never a loan amount.
-      ...(link.role === "APPRAISER" ? { ratePerAcreInr: view.price?.guidancePerAcreInr ?? null, valuationAbstention: view.valuationAbstention, evidence: view.evidence, sales: view.price?.sales ?? [],
-        range: result && !result.hardBlock ? { lowInr: result.distressLowInr, highInr: result.adjustedHighInr } : null } : {}),
-      ...(link.role === "ADVOCATE" ? { law: view.jurisdiction.law, stateName: view.jurisdiction.name, cautions: view.gates.warnings } : { extent: view.reconciliation }),
-      // An outsider sees no rupee figure from a file that still has something open.
-      ...(link.role === "BANK" ? { valuationAbstention: view.valuationAbstention, figures: result && !result.hardBlock && state.result.state !== "COMPLETE" ? { withheld: true } : result ? { hardBlock: result.hardBlock, lowInr: result.distressLowInr, midInr: result.realizableMidInr, highInr: result.adjustedHighInr,
-        safeLoanInr: result.safeLoanCeilingInr, confidence: result.confidenceScore, confidenceBand: result.confidenceBand, verdict: result.lenderVerdict } : null,
-        ...(state.result.state === "COMPLETE" && !result?.hardBlock ? { evidence: view.evidence, sales: view.price?.sales ?? [], guidanceSource: view.price?.guidanceSource ?? null } : {}) } : {}),
-    };
+    return this.core.read(scope, async (row, reader, now) => {
+      const current = await reader.get<Link>("guestLinks/" + token);
+      if (!current || current.revokedAt || current.expiresAt <= now || current.org !== link.org || current.caseId !== link.caseId || current.uid !== link.uid || current.role !== link.role) throw hidden();
+      const view = await this.upgrades.viewIn(scope, row, reader, now);
+      const state = await this.files.state(reader, link.org, link.caseId);
+      const count = (...statuses: string[]) => state.people.filter(person => statuses.includes(person.contactStatus)).length;
+      const result = view.result;
+      return {
+        role: link.role, expiresAt: link.expiresAt, checkedAt: view.checkedAt, parcel: view.parcel, readiness: state.result.state,
+        open: [...new Set(state.result.reasons.map(reason => reason.split(":").slice(0, 2).filter(part => !/^H\d+$/.test(part)).at(-1)!))],
+        frozen: state.freezes.some(freeze => !freeze.liftedAt),
+        heirs: { total: state.people.length, confirmed: count("HEARD_CONFIRMED"), objecting: count("HEARD_DISPUTED", "OBJECTION_PENDING") },
+        papers: view.checklist.papers, office: view.checklist.office, exceptions: view.exceptions, limits: view.limits, disclaimer: view.disclaimer,
+        ...(link.role === "DOCUMENT_WRITER" || link.role === "TALUK_OFFICE" ? { partition: view.partition } : {}),
+        // The appraiser is asked to check the figure, so sees the rate, the sales and the range, never a loan amount.
+        ...(link.role === "APPRAISER" ? { ratePerAcreInr: view.price?.guidancePerAcreInr ?? null, valuationAbstention: view.valuationAbstention, evidence: view.evidence, sales: view.price?.sales ?? [],
+          range: result && !result.hardBlock ? { lowInr: result.distressLowInr, highInr: result.adjustedHighInr } : null } : {}),
+        ...(link.role === "ADVOCATE" ? { law: view.jurisdiction.law, stateName: view.jurisdiction.name, cautions: view.gates.warnings } : { extent: view.reconciliation }),
+        // An outsider sees no rupee figure from a file that still has something open.
+        ...(link.role === "BANK" ? { valuationAbstention: view.valuationAbstention, figures: result && !result.hardBlock && state.result.state !== "COMPLETE" ? { withheld: true } : result ? { hardBlock: result.hardBlock, lowInr: result.distressLowInr, midInr: result.realizableMidInr, highInr: result.adjustedHighInr,
+          safeLoanInr: result.safeLoanCeilingInr, confidence: result.confidenceScore, confidenceBand: result.confidenceBand, verdict: result.lenderVerdict } : null,
+          ...(state.result.state === "COMPLETE" && !result?.hardBlock ? { evidence: view.evidence, sales: view.price?.sales ?? [], guidanceSource: view.price?.guidanceSource ?? null } : {}) } : {}),
+      };
+    }, staff);
   }
 
   async reply(token: string, input: GuestReply) {

@@ -1,6 +1,6 @@
 # Put LiRA online (free tiers, fictional data only)
 
-One Render web service runs the pages and the API. Data and sign-in are in your own Firebase project, suggestions come from your Lyzr agents, and calls to your verified phones go through Twilio ([TWILIO.md](TWILIO.md)) or Bolna ([BOLNA_AGENT.md](BOLNA_AGENT.md)). SMS and payments are simulated.
+One Render web service runs the pages and the API. Data and sign-in are in your own Firebase project, suggestions come from your Lyzr agents, and calls to your verified phones go through Twilio ([TWILIO.md](TWILIO.md)) or Bolna ([BOLNA_AGENT.md](BOLNA_AGENT.md)). SMS stays simulated unless Twilio SMS is explicitly enabled with approved templates as described in [TWILIO.md](TWILIO.md); payments remain simulated.
 
 **Never paste a key into a chat or a committed file.** Keys go in `backend/.env` (ignored by git) on your laptop, and in the Render dashboard online.
 

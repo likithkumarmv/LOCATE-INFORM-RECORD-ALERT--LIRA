@@ -10,6 +10,8 @@ import type { Transaction } from "../../packages/firebase/store.js";
 import { casePath, Core, orgPath, type Scope, type WriteInput } from "./core.js";
 import type { Statements } from "./statements.js";
 import { StoreTaskQueue } from "./adapters/tasks.js";
+import { CloudTasksQueue } from "./adapters/gcp.js";
+import { digest } from "./integrity.js";
 
 type Task = Parameters<TaskQueue["enqueue"]>[0];
 type TokenRow = { id: string; org: string; caseId: string; personId: string; attemptId: string };
@@ -44,7 +46,7 @@ export class Outreach {
   }
   private usable(loaded: Loaded) { return loaded.points.find(point => point.counts && !point.blocked && point.cipher); }
   private schedule(tx: Transaction, task: Task, later: Task[]) {
-    if (this.tasks instanceof StoreTaskQueue) this.tasks.enqueueInTransaction(tx, task);
+    if (this.tasks instanceof StoreTaskQueue || this.tasks instanceof CloudTasksQueue) this.tasks.enqueueInTransaction(tx, task);
     else later.push(task);
   }
 
@@ -70,6 +72,7 @@ export class Outreach {
       return { id: scope.id, status: "OUTREACH_STARTED", version: next.version, count: started };
     });
     for (const task of queued) await this.tasks.enqueue(task);
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
     return receipt;
   }
 
@@ -81,13 +84,60 @@ export class Outreach {
       const points = await reader.list<ContactPoint>(orgPath(scope.org) + "/contactVault", { filters: [["caseId", "==", scope.id]], limit: 200 });
       const next = (person: Person) => nextStep({ person, attempts: attempts.filter(row => row.personId === person.id), now, settings: this.core.config.ladder,
         hasNumber: points.some(point => point.personId === person.id && point.counts && !point.blocked && Boolean(point.cipher)), consented: Boolean(person.consentId) });
-      return { checkedAt: now, items: people.filter(person => person.ladder).map(row => maskDuress(row, member.role)).map(person => person.protected && !seesProtected(member.role)
+      return { checkedAt: now, items: await Promise.all(people.filter(person => person.ladder).map(row => maskDuress(row, member.role)).map(async person => person.protected && !seesProtected(member.role)
         ? { personId: person.id, token: person.displayToken, protected: true }
         : { personId: person.id, token: person.displayToken, protected: person.protected, contactStatus: person.contactStatus,
           heard: Boolean(person.heardAt), handedOff: Boolean(person.ladder?.handedOffAt), ...(next(person) ? { next: next(person)! } : {}),
-          attempts: attempts.filter(row => row.personId === person.id).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))
-            .map(row => ({ id: row.id, channel: row.channel, outcome: row.outcome, scheduledAt: row.scheduledAt })) }) };
+          attempts: await Promise.all(attempts.filter(row => row.personId === person.id).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))
+            .map(async row => ({ id: row.id, channel: row.channel, outcome: row.outcome, scheduledAt: row.scheduledAt,
+              ...(((row.channel === "PUSH_CALL" || row.channel === "CALLBACK" || row.channel === "SMS_HEADSUP" || row.channel === "SMS_INFO") && row.startedAt && !row.endedAt) && Date.parse(now) - Date.parse(row.startedAt) >= 120_000 ? { deliveryUncertain: true } : {}),
+              ...(member.role === "CENTRAL_REVIEWER" && row.providerRefCipher ? { providerReference: await this.keys.open(row.providerRefCipher) } : {}),
+              ...(member.role === "CENTRAL_REVIEWER" && row.smsReconciledAt && row.lateSmsOutcome && ["DELIVERED", "UNDELIVERED", "NOT_SENT"].includes(row.outcome)
+                ? { deliveryConflict: { recorded: row.outcome, provider: row.lateSmsOutcome } } : {}) }))) })) };
     }, readers);
+  }
+
+  /** A reviewer reconciles an uncertain call against the provider; this never retries a call. */
+  async reconcileCall(scope: Scope, request: WriteInput, attemptId: string, outcome: "FAILED" | "NO_ANSWER" | "BUSY" | "COMPLETED") {
+    const queued: Task[] = [];
+    const receipt = await this.core.write(scope, request, { roles: ["CENTRAL_REVIEWER"], match: true, open: true, case: scope.id }, async ctx => {
+      queued.length = 0;
+      const path = this.attemptPath(ctx.org, scope.id, attemptId);
+      const attempt = await ctx.tx.get<ContactAttempt>(path);
+      if (!attempt || !["PUSH_CALL", "CALLBACK"].includes(attempt.channel)) throw hidden();
+      if (!attempt.startedAt || attempt.endedAt || Date.parse(ctx.now) - Date.parse(attempt.startedAt) < 120_000) throw block("CALL_NOT_UNCERTAIN");
+      // A completed provider call alone does not establish that an heir answered any question.
+      ctx.tx.put(path, { ...attempt, outcome: outcome === "COMPLETED" ? "ANSWERED_ABANDONED" : outcome, endedAt: ctx.now });
+      this.schedule(ctx.tx, { kind: "LADDER", org: ctx.org, caseId: scope.id, personId: attempt.personId, at: ctx.now }, queued);
+      this.core.audit(ctx, "CALL_RECONCILED", attemptId);
+      const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
+      ctx.tx.put(casePath(ctx.org, scope.id), next);
+      return { id: attemptId, status: "CALL_RECONCILED", version: next.version };
+    });
+    for (const task of queued) await this.tasks.enqueue(task);
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
+    return receipt;
+  }
+
+  /** A provider check resolves a possibly sent message without sending it a second time. */
+  async reconcileSms(scope: Scope, request: WriteInput, attemptId: string, outcome: "DELIVERED" | "UNDELIVERED" | "NOT_SENT") {
+    const queued: Task[] = [];
+    const receipt = await this.core.write(scope, request, { roles: ["CENTRAL_REVIEWER"], match: true, open: true, case: scope.id }, async ctx => {
+      queued.length = 0;
+      const path = this.attemptPath(ctx.org, scope.id, attemptId);
+      const attempt = await ctx.tx.get<ContactAttempt>(path);
+      if (!attempt || !["SMS_HEADSUP", "SMS_INFO"].includes(attempt.channel)) throw hidden();
+      if (!attempt.startedAt || attempt.endedAt || Date.parse(ctx.now) - Date.parse(attempt.startedAt) < 120_000) throw block("SMS_NOT_UNCERTAIN");
+      ctx.tx.put(path, { ...attempt, outcome, endedAt: ctx.now, smsReconciledAt: ctx.now });
+      if (attempt.channel === "SMS_HEADSUP") this.schedule(ctx.tx, { kind: "LADDER", org: ctx.org, caseId: scope.id, personId: attempt.personId, at: ctx.now }, queued);
+      this.core.audit(ctx, "SMS_RECONCILED", attemptId);
+      const next = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
+      ctx.tx.put(casePath(ctx.org, scope.id), next);
+      return { id: attemptId, status: "SMS_RECONCILED", version: next.version };
+    });
+    for (const task of queued) await this.tasks.enqueue(task);
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
+    return receipt;
   }
 
   /** Internal task delivery (Cloud Tasks in hosted modes, the memory queue in EMULATOR). */
@@ -119,18 +169,20 @@ export class Outreach {
         }
         return;
       }
-      if (action.at > now) { later.push({ ...task, at: action.at }); return; }
+      if (action.at > now) { this.schedule(tx, { ...task, at: action.at }, later); return; }
       sends.push(...await this.execute(loaded, action, now));
-      later.push({ ...task, at: now });
+      const next = this.next(loaded, now);
+      if ("at" in next) this.schedule(tx, { ...task, at: next.at > now ? next.at : now }, later);
     });
     for (const send of sends) await send();
-    // Re-plan after executing; the queue keeps one pending ladder task per person.
+    // Memory queues are scheduled after the transaction. Stored queues already staged the next task.
     for (const task of later) {
       if (task.at <= this.core.clock()) {
         const next = await this.core.store.transaction(async tx => this.next(await this.load(tx, task.org, task.caseId, task.personId), this.core.clock()));
         if ("at" in next) await this.tasks.enqueue({ ...task, at: next.at > this.core.clock() ? next.at : this.core.clock() });
       } else await this.tasks.enqueue(task);
     }
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
   }
 
   private next(loaded: Loaded, now: string): LadderAction {
@@ -165,12 +217,14 @@ export class Outreach {
     };
     if (action.kind === "SMS_HEADSUP" && point) {
       guard("SMS_HEADSUP");
-      const texts = this.telephony.sendsSms !== false;
-      const row = this.attempt(loaded, "SMS_HEADSUP", now, { contactPointId: point.id, ...(texts ? {} : { outcome: "NOT_SENT" as const }) });
-      const token = this.token(loaded, row.id);
-      const to = await this.keys.open(point.cipher);
-      // I07: neutral wording for a phone others may share: village only, no relative names.
-      sends.push(async () => { await this.telephony.sendSms({ templateId: "HEADSUP_KN", vars: { village: loaded.record.material.input.locality }, to, attemptToken: token }); });
+      const texts = this.telephony.sendsSms !== false && (this.telephony.canSendSms?.("HEADSUP_KN") ?? true);
+      const row = this.attempt(loaded, "SMS_HEADSUP", now, { contactPointId: point.id, ...(texts ? { startedAt: now } : { outcome: "NOT_SENT" as const, endedAt: now }) });
+      if (texts) {
+        const token = this.token(loaded, row.id);
+        const to = await this.keys.open(point.cipher);
+        // I07: neutral wording for a phone others may share: village only, no relative names.
+        sends.push(() => this.dispatchSms(loaded, row, { templateId: "HEADSUP_KN", vars: { village: loaded.record.material.input.locality }, to, attemptToken: token }));
+      }
     } else if (action.kind === "PUSH_CALL" && point) {
       guard("PUSH_CALL");
       const row = this.attempt(loaded, "PUSH_CALL", now, { contactPointId: point.id, script: { step: "OPENING", answers: {} } });
@@ -197,9 +251,41 @@ export class Outreach {
   private async dial(loaded: Loaded, attempt: ContactAttempt, point: ContactPoint, now: string) {
     const token = this.token(loaded, attempt.id);
     const to = await this.keys.open(point.cipher);
-    loaded.tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, startedAt: now, script: attempt.script ?? { step: "OPENING", answers: {} } });
+    attempt.startedAt = now;
+    loaded.tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, script: attempt.script ?? { step: "OPENING", answers: {} } });
     const language = loaded.person.language;
-    return async () => { await this.telephony.startCall({ attemptToken: token, to, scriptVersion, ...(language ? { language } : {}) }); };
+    return async () => {
+      const { providerRef } = await this.telephony.startCall({ attemptToken: token, to, scriptVersion, ...(language ? { language } : {}) });
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(providerRef) || ["unknown", "failed", "not-allowed"].includes(providerRef)) return;
+      const providerRefCipher = await this.keys.seal(providerRef);
+      const path = this.attemptPath(loaded.org, loaded.caseId, attempt.id);
+      await this.core.store.transaction(async tx => {
+        const current = await tx.get<ContactAttempt>(path);
+        if (current) tx.put(path, { ...current, providerRefCipher, providerRefHash: digest([providerRef]) });
+      });
+    };
+  }
+
+  private async dispatchSms(loaded: Loaded, attempt: ContactAttempt, input: Parameters<TelephonyPort["sendSms"]>[0]) {
+    const { providerRef } = await this.telephony.sendSms(input);
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(providerRef) || ["unknown", "failed", "not-allowed"].includes(providerRef)) return;
+    const providerRefCipher = await this.keys.seal(providerRef);
+    const later: Task[] = [];
+    await this.core.store.transaction(async tx => {
+      later.length = 0;
+      const current = await this.load(tx, loaded.org, loaded.caseId, loaded.person.id);
+      const row = current.attempts.find(item => item.id === attempt.id);
+      if (!row || row.endedAt || row.providerRefHash) return;
+      row.providerRefHash = digest([providerRef]);
+      row.providerRefCipher = providerRefCipher;
+      tx.put(this.attemptPath(loaded.org, loaded.caseId, row.id), row);
+      if (row.channel === "SMS_HEADSUP") {
+        const next = this.next(current, this.core.clock());
+        if ("at" in next) this.schedule(tx, { kind: "LADDER", org: loaded.org, caseId: loaded.caseId, personId: loaded.person.id, at: next.at }, later);
+      }
+    });
+    for (const task of later) await this.tasks.enqueue(task);
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
   }
 
   private verify(headers: Record<string, string | string[] | undefined>) {
@@ -423,15 +509,33 @@ export class Outreach {
       this.schedule(tx, { kind: "LADDER", org: row.org, caseId: row.caseId, personId: row.personId, at: now }, queued);
     });
     for (const task of queued) await this.tasks.enqueue(task);
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
     return { ok: true };
   }
 
   async smsStatus(headers: Record<string, string | string[] | undefined>, body: { attemptToken: string; status: "delivered" | "undelivered" }) {
     this.verify(headers);
+    const queued: Task[] = [];
     await this.core.store.transaction(async tx => {
+      queued.length = 0;
       const { loaded, attempt } = await this.byToken(tx, body.attemptToken);
-      tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, outcome: body.status === "delivered" ? "DELIVERED" : "UNDELIVERED", endedAt: this.core.clock() });
+      if (!["SMS_HEADSUP", "SMS_INFO"].includes(attempt.channel)) return;
+      const now = this.core.clock();
+      const providerOutcome = body.status === "delivered" ? "DELIVERED" : "UNDELIVERED";
+      if (attempt.endedAt) {
+        if (attempt.smsReconciledAt && attempt.outcome !== providerOutcome && attempt.lateSmsOutcome !== providerOutcome) {
+          tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, lateSmsOutcome: providerOutcome, lateSmsOutcomeAt: now });
+          this.audit(tx, loaded.org, loaded.caseId, "SMS_PROVIDER_CONFLICT", attempt.id, now);
+        }
+        return;
+      }
+      tx.put(this.attemptPath(loaded.org, loaded.caseId, attempt.id), { ...attempt, outcome: providerOutcome, endedAt: now });
+      if (attempt.channel === "SMS_HEADSUP" && attempt.startedAt && !attempt.providerRefHash) {
+        this.schedule(tx, { kind: "LADDER", org: loaded.org, caseId: loaded.caseId, personId: loaded.person.id, at: now }, queued);
+      }
     });
+    for (const task of queued) await this.tasks.enqueue(task);
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
     return { ok: true };
   }
 
@@ -460,6 +564,7 @@ export class Outreach {
       }
     });
     for (const task of queued) await this.tasks.enqueue(task);
+    if (this.tasks instanceof CloudTasksQueue) await this.tasks.flush(this.core.store);
     return { ok: true };
   }
 
@@ -471,17 +576,17 @@ export class Outreach {
     const sends: (() => Promise<void>)[] = [];
     const channels: Record<string, "SMS_INFO" | "LETTER" | "OPERATOR_CALL"> = {};
     // Stand-in telephony tells no one, so with real data every notice goes by letter instead of a pretend SMS.
-    const reaches = this.telephony.sendsSms !== false && (this.telephony.provider !== "FAKE" || !realData(this.core.config.mode));
+    const reaches = this.telephony.sendsSms !== false && (this.telephony.canSendSms?.(templateId) ?? true) && (this.telephony.provider !== "FAKE" || !realData(this.core.config.mode));
     for (const person of await tx.list<Person>(casePath(org, caseId) + "/persons", { limit: 41 })) {
       if ((person.dnc && person.heardAt) || person.alive.state === "DEATH_VERIFIED" || (only && !only.has(person.id))) continue;
       const loaded = await this.load(tx, org, caseId, person.id);
       const point = this.usable(loaded);
       if (person.protected) channels[person.id] = this.attempt(loaded, "OPERATOR_CALL", now).channel as "OPERATOR_CALL";
       else if (!person.dnc && reaches && point && contactGuard(loaded.attempts, "SMS_INFO", Boolean(person.consentId), this.core.config.ladder)) {
-        const row = this.attempt(loaded, "SMS_INFO", now, { contactPointId: point.id });
+        const row = this.attempt(loaded, "SMS_INFO", now, { contactPointId: point.id, startedAt: now });
         const token = this.token(loaded, row.id);
         const to = await this.keys.open(point.cipher);
-        sends.push(async () => { await this.telephony.sendSms({ templateId, vars, to, attemptToken: token }); });
+        sends.push(() => this.dispatchSms(loaded, row, { templateId, vars, to, attemptToken: token }));
         channels[person.id] = "SMS_INFO";
       } else channels[person.id] = this.attempt(loaded, "LETTER", now).channel as "LETTER";
       this.savePerson(loaded);

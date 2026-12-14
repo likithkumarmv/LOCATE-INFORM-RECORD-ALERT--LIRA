@@ -3,7 +3,7 @@ import { LocalLogSigner } from "../apps/api/adapters/signer.js";
 import { callsUsed } from "../packages/domain/outreach.js";
 import { compare, findMentions, merge, quoted, read } from "../packages/domain/missingHeir.js";
 import { nextStep } from "../packages/domain/outreach.js";
-import { contactStatuses } from "../packages/contracts/model.js";
+import { contactStatuses, type CaseRecord } from "../packages/contracts/model.js";
 import { succession } from "../packages/domain/succession.js";
 import { createHash } from "node:crypto";
 import { callerIp, createGuard } from "../apps/desk-web/guard.js";
@@ -32,6 +32,8 @@ import { MemoryStore } from "../packages/firebase/store.js";
 import { LiRAError } from "../packages/contracts/errors.js";
 import { inventedFigures, upgradeAgentKeys } from "../packages/contracts/upgradeAgents.js";
 import { diffDocument } from "../packages/domain/v2/documents.js";
+import { buildTwin, simulateTwin } from "../packages/domain/v2/digitalTwin.js";
+import { evidenceFingerprint, evidenceImpact, type EvidenceNode } from "../packages/domain/v2/evidenceDependencies.js";
 import { legalGates } from "../packages/domain/v2/gates.js";
 import { buyout, priceReadiness, reconcile, toAcres, type PriceInput } from "../packages/domain/v2/land.js";
 import { neutralShare, upiLink } from "../packages/domain/v2/money.js";
@@ -44,6 +46,181 @@ const parcel = (over: Partial<PriceInput>): PriceInput => ({ rtcGross: extent(2,
   landClass: "WET", guidancePerAcreInr: 1_800_000, localCompRatio: 1.35, nComps: 4, irrigation: "CANAL_PERENNIAL", roadAccess: "VILLAGE_TAR", heirsStatus: "ALL_CONFIRMED",
   ptclFlag: false, existingEncumbranceInr: 0, col12CultivatorMismatch: false, ...over });
 const near = (actual: number | null, expected: number, name: string) => assert.ok(actual !== null && Math.abs(actual - expected) <= 2_000, name + ": " + actual + " is not about " + expected);
+
+test("digital twin scenarios explain changes and do not mutate the case", async () => {
+  const d = await desk();
+  try {
+    const before = await d.read("/upgrades");
+    assert.equal(before.digitalTwin.people.length, 3);
+    assert.equal(before.digitalTwin.synthetic, true);
+    assert(before.digitalTwin.issues.some((row: { code: string }) => row.code === "SOURCE_VERIFICATION_REQUIRED"));
+    const current = await d.app.inject({ method: "POST", url: d.path + "/what-if", payload: { goal: "LOAN", change: "CURRENT" },
+      headers: { authorization: "Bearer " + tokenOf("operator") } });
+    const altered = await d.app.inject({ method: "POST", url: d.path + "/what-if", payload: { goal: "LOAN", change: "ADD_MISSING_HEIR" },
+      headers: { authorization: "Bearer " + tokenOf("operator") } });
+    assert.equal(current.statusCode, 200, current.body);
+    assert.equal(altered.statusCode, 200, altered.body);
+    assert.equal(altered.json().steps.length, current.json().steps.length + 1);
+    assert.equal((await d.read("/upgrades")).version, before.version);
+    await d.ok(d.post("/evidence-baseline"));
+    assert.equal((await d.read("/upgrades")).evidenceLoop.impact.status, "CURRENT");
+    await d.store.transaction(async tx => {
+      const path = orgPath("org-a") + "/cases/" + d.path.split("/").at(-1)! + "/v2/filing";
+      tx.put(path, { id: "filing", courtSearch: true });
+    });
+    const changed = await d.read("/upgrades");
+    assert.equal(changed.evidenceLoop.impact.status, "REVIEW_REQUIRED");
+    assert.equal(changed.evidenceLoop.history.length, 1);
+    assert(changed.evidenceLoop.impact.alerts.some((alert: { conclusionId: string }) => alert.conclusionId === "CASE_PACKET"));
+    const outsider = await d.app.inject({ method: "POST", url: d.path + "/what-if", payload: { goal: "LOAN", change: "CURRENT" } });
+    assert.equal(outsider.statusCode, 401);
+    assert.equal(simulateTwin(buildTwin({ people: [], sources: [], documents: [] }), "SALE").status, "NEEDS_REVIEW");
+  } finally { await d.app.close(); }
+});
+
+test("collective review is central-only and closure requires official evidence", async () => {
+  const d = await desk();
+  try {
+    const central = await d.app.inject({ url: d.path + "/collective", headers: { authorization: "Bearer " + tokenOf("central") } });
+    assert.equal(central.statusCode, 200, central.body);
+    assert.equal(central.json().candidates.length, 0);
+    const operator = await d.app.inject({ url: d.path + "/collective", headers: { authorization: "Bearer " + tokenOf("operator") } });
+    assert.equal(operator.statusCode, 403);
+    const closure = await d.post("/closure-review", {}, "central");
+    assert.equal(closure.statusCode, 422, closure.body);
+    assert.equal(closure.json().error.code, "CASE_CLOSURE_EVIDENCE_INCOMPLETE");
+  } finally { await d.app.close(); }
+});
+
+test("collective review scans beyond one page and only groups exact verified sources", async () => {
+  const d = await desk();
+  try {
+    const caseId = d.path.split("/").at(-1)!;
+    const base = await d.store.get<CaseRecord>(orgPath("org-a") + "/cases/" + caseId);
+    assert.ok(base);
+    await d.store.transaction(async tx => {
+      for (let i = 0; i < 501; i++) {
+        const id = "group-" + String(i).padStart(4, "0");
+        tx.put(orgPath("org-a") + "/cases/" + id, { ...base, id, material: { ...base.material, input: { ...base.material.input, parcel: { ...land, hissaNumber: String(i) } },
+          sources: [{ id: "source-" + i, kind: "SKETCH", assurance: "AUTHORIZED_VERIFIED_SOURCE", issuer: "Survey", reference: "REF-42",
+            version: i === 500 ? "different" : "1", issuedOn: "2026-12-01", dateText: "2026-12-01" }] } });
+      }
+    });
+    const result = await d.read("/collective", "central");
+    assert.equal(result.examinedCases, 502);
+    assert.equal(result.truncated, false);
+    assert.equal(result.candidates.length, 1);
+    assert.equal(result.candidates[0].count, 500);
+  } finally { await d.app.close(); }
+});
+
+test("central shared-source decision persists and disappears when the link changes", async () => {
+  const d = await desk();
+  try {
+    const caseId = d.path.split("/").at(-1)!;
+    const path = orgPath("org-a") + "/cases/" + caseId;
+    const base = await d.store.get<CaseRecord>(path);
+    assert.ok(base);
+    const source = { id: "S1", kind: "SKETCH", assurance: "AUTHORIZED_VERIFIED_SOURCE", issuer: "Survey", reference: "SK-42", version: "1", issuedOn: "2026-12-01", dateText: "2026-12-01" };
+    await d.store.transaction(async tx => {
+      tx.put(path, { ...base, material: { ...base.material, input: { ...base.material.input, parcel: land }, sources: [source] } });
+      tx.put(orgPath("org-a") + "/cases/second", { ...base, id: "second", material: { ...base.material, input: { ...base.material.input, parcel: { ...land, hissaNumber: "2B" } }, sources: [source] } });
+    });
+    const group = (await d.read("/collective", "central")).candidates[0];
+    assert.equal(group.count, 2);
+    const review = await d.post("/collective/review", { candidateId: group.id, decision: "SHARED_SOURCE_CONFIRMED", note: "Checked source reference" }, "central");
+    assert.equal(review.statusCode, 200, review.body);
+    assert.equal((await d.read("/collective", "central")).candidates[0].review.status, "CURRENT");
+    await d.store.transaction(async tx => {
+      const second = await tx.get<CaseRecord>(orgPath("org-a") + "/cases/second");
+      assert.ok(second);
+      tx.put(orgPath("org-a") + "/cases/second", { ...second, material: { ...second.material, sources: [{ ...source, version: "2" }] } });
+    });
+    const changed = await d.read("/collective", "central");
+    assert.equal(changed.candidates.length, 0);
+    assert.equal(changed.staleReviews.length, 1);
+    assert.deepEqual(changed.staleReviews[0].caseIds, [caseId, "second"].sort());
+    const affected = await d.app.inject({ url: root + "/cases/second/upgrades", headers: { authorization: "Bearer " + tokenOf("central") } });
+    assert.equal(affected.statusCode, 200, affected.body);
+    assert.equal(affected.json().collectiveCaseAlerts[0].status, "RECHECK_SOURCE");
+  } finally { await d.app.close(); }
+});
+
+test("impact dashboard separates synthetic measurements from recorded observations", async () => {
+  const d = await desk();
+  try {
+    const payload = { provenance: "SYNTHETIC", repeatVisitsBefore: 4, repeatVisitsAfter: 1, staffMinutesBefore: 90, staffMinutesAfter: 30,
+      householdCostBeforeInr: 500, householdCostAfterInr: 150, note: "Generated demonstration" };
+    assert.equal((await d.post("/impact-measurement", payload, "central")).statusCode, 200);
+    const synthetic = (await d.read("/collective", "central")).impact;
+    assert.equal(synthetic.syntheticReports, 1);
+    assert.equal(synthetic.visitsSaved, null);
+    assert.equal((await d.post("/impact-measurement", { ...payload, provenance: "OBSERVED", note: "Reviewed receipts" }, "central")).statusCode, 200);
+    const observed = (await d.read("/collective", "central")).impact;
+    assert.equal(observed.observedReports, 1);
+    assert.equal(observed.visitsSaved, 3);
+    assert.equal(observed.householdCostsAvoidedInr, 350);
+  } finally { await d.app.close(); }
+});
+
+test("office return reasons and second reviewer comparison require provenance", async () => {
+  const d = await desk();
+  try {
+    const returned = await d.post("/office-return", { code: "MISSING_RTC", provenance: "SYNTHETIC", note: "Fictional office return" }, "central");
+    assert.equal(returned.statusCode, 200, returned.body);
+    assert.equal((await d.read("/collective", "central")).returnReasons[0].synthetic, 1);
+    const payload = { provenance: "OBSERVED", repeatVisitsBefore: 3, repeatVisitsAfter: 1, staffMinutesBefore: 90, staffMinutesAfter: 30,
+      householdCostBeforeInr: 500, householdCostAfterInr: 150, householdTravelMinutesBefore: 80, householdTravelMinutesAfter: 20, note: "Before and after receipts" };
+    assert.equal((await d.post("/impact-measurement", payload, "central")).statusCode, 200);
+    assert.equal((await d.read("/collective", "central")).manualComparison.pairedCases, 0);
+    const self = await d.post("/impact-second-review", { evidenceReference: "Receipts R1 and R2" }, "central");
+    assert.equal(self.statusCode, 422, self.body);
+    const other = await d.post("/impact-second-review", { evidenceReference: "Receipts R1 and R2" }, "central2");
+    assert.equal(other.statusCode, 200, other.body);
+    const report = await d.read("/collective", "central");
+    assert.equal(report.manualComparison.pairedCases, 1);
+    assert.equal(report.measuredImpact.observed.householdTravelMinutesSaved, 60);
+  } finally { await d.app.close(); }
+});
+
+test("reported cultivation and office conflicts stay separate from official ownership", async () => {
+  const d = await desk();
+  try {
+    const saved = await d.post("/cultivation", { asOf: "2026-12-01", description: "Family reports using north field", source: "family interview" });
+    assert.equal(saved.statusCode, 200, saved.body);
+    const view = await d.read("/upgrades");
+    assert.equal(view.cultivation[0].status, "REPORTED_USE_ONLY");
+    assert.equal(view.valuationRange.status, "ABSTAINED");
+    for (const [office, requirement] of [["Desk A", "RTC 30 years"], ["Desk B", "RTC 10 years"]]) {
+      const result = await d.post("/office-return", { code: "RTC_CHECK", provenance: "OBSERVED", note: "Fictional test", office, requirement }, "central");
+      assert.equal(result.statusCode, 200, result.body);
+    }
+    assert.equal((await d.read("/collective", "central")).requirementConflicts[0].code, "RTC_CHECK");
+  } finally { await d.app.close(); }
+});
+
+test("evidence dependency engine flags changed or removed support without exposing raw values", () => {
+  const before: EvidenceNode[] = [{ id: "rtc", kind: "DOCUMENT", fingerprint: evidenceFingerprint({ area: "2.00" }), label: "RTC" },
+    { id: "valuation", kind: "VALUATION", fingerprint: "v1", label: "Indicative value" }];
+  const after: EvidenceNode[] = [{ ...before[0]!, fingerprint: evidenceFingerprint({ area: "1.75" }) }, before[1]!];
+  const result = evidenceImpact(before, after, [{ evidenceId: "rtc", conclusionId: "valuation", reason: "parcel extent" }]);
+  assert.deepEqual(result.changed, ["rtc"]);
+  assert.equal(result.alerts[0]?.conclusionId, "valuation");
+  assert.equal(JSON.stringify(result).includes("1.75"), false);
+  assert.equal(evidenceImpact(before, before, []).status, "CURRENT");
+});
+
+test("sealed dossier becomes changed after a filing edit and a new UI baseline cannot restore it", async () => {
+  const d = await desk();
+  try {
+    const sealed = (await d.ok(d.post("/dossiers/advocate-exception"))).sealed;
+    await d.ok(d.post("/filing", { courtSearch: true }));
+    await d.ok(d.post("/evidence-baseline"));
+    const check = await d.app.inject({ url: "/v1/public/verify/" + sealed.hash });
+    assert.equal(check.statusCode, 200, check.body);
+    assert.equal(check.json().liveStatus, "CHANGED_SINCE_SEALED");
+  } finally { await d.app.close(); }
+});
 
 test("A.GG.AA is read as guntas, never as a decimal", () => {
   assert.equal(toAcres(extent(1, 21)), 1.525);
@@ -126,7 +303,7 @@ test("records, masking, money and seals", () => {
 
 // ---------- Over HTTP ----------
 const config = loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099" });
-const seats = { stranger: "OPERATOR", operator: "OPERATOR", central: "CENTRAL_REVIEWER", safety: "SAFETY_LEAD", reviewer: "REVIEWER" } as const;
+const seats = { stranger: "OPERATOR", operator: "OPERATOR", central: "CENTRAL_REVIEWER", central2: "CENTRAL_REVIEWER", safety: "SAFETY_LEAD", reviewer: "REVIEWER" } as const;
 type Seat = keyof typeof seats;
 const tokenOf = (uid: string) => "synthetic-" + uid + "-token-aaaaaaaaaaaaaaaaaaaa";
 const root = "/v1/orgs/org-a";
@@ -229,6 +406,136 @@ test("scheduled steps live in the database, so a restarted server still has them
   } finally { await d.app.close(); }
 });
 
+test("provider call references are encrypted in storage and visible only to central reviewers", async () => {
+  const d = await desk();
+  try {
+    await d.ok(d.post("/outreach/start"));
+    const runDue = async () => {
+      for (const task of await d.tasks.take(d.time.now)) {
+        const result = await d.app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
+        assert.equal(result.statusCode, 200, result.body);
+        await d.tasks.finish(task, true);
+      }
+    };
+    await runDue();
+    d.time.now = "2026-12-09T06:10:00.000Z";
+    await runDue();
+    const caseId = d.path.split("/").at(-1)!;
+    const attempts = await d.store.list<{ channel: string; providerRefCipher?: string; providerRefHash?: string }>(orgPath("org-a") + "/cases/" + caseId + "/attempts", { limit: 100 });
+    const call = attempts.find(row => row.channel === "PUSH_CALL");
+    assert.ok(call?.providerRefCipher && call.providerRefHash);
+    assert.doesNotMatch(call.providerRefCipher, /fake-call/);
+    assert.doesNotMatch(JSON.stringify(await d.read("/outreach")), /fake-call/);
+    assert.match(JSON.stringify(await d.read("/outreach", "central")), /fake-call/);
+  } finally { await d.app.close(); }
+});
+
+test("an uncertain SMS is not resent and requires a central reviewer to reconcile it", async () => {
+  const d = await desk();
+  try {
+    let calls = 0, token = "";
+    d.telephony.sendSms = async input => { calls++; token = input.attemptToken; throw new Error("provider connection lost"); };
+    await d.ok(d.post("/outreach/start"));
+    const task = (await d.tasks.take(d.time.now))[0]!;
+    const deliver = () => d.app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
+    assert.equal((await deliver()).statusCode, 500);
+    assert.equal((await deliver()).statusCode, 200);
+    assert.equal(calls, 1, "retry never sends a second message");
+    d.time.now = "2026-12-09T06:03:00.000Z";
+    const view = await d.read("/outreach", "central");
+    const attempt = view.items.flatMap((row: { attempts?: { id: string; channel: string; deliveryUncertain?: boolean }[] }) => row.attempts ?? [])
+      .find((row: { channel: string }) => row.channel === "SMS_HEADSUP");
+    assert.equal(attempt.deliveryUncertain, true);
+    assert.equal((await d.post(`/attempts/${attempt.id}/reconcile-sms`, { outcome: "NOT_SENT" })).statusCode, 403);
+    await d.ok(d.post(`/attempts/${attempt.id}/reconcile-sms`, { outcome: "NOT_SENT" }, "central"));
+    const late = await d.app.inject({ method: "POST", url: "/v1/sms/fake/status", headers: { "x-lira-webhook-token": config.webhookToken }, payload: { attemptToken: token, status: "delivered" } });
+    assert.equal(late.statusCode, 200);
+    const repeated = await d.app.inject({ method: "POST", url: "/v1/sms/fake/status", headers: { "x-lira-webhook-token": config.webhookToken }, payload: { attemptToken: token, status: "delivered" } });
+    assert.equal(repeated.statusCode, 200);
+    const caseId = d.path.split("/").at(-1)!;
+    assert.equal((await d.store.get<{ outcome: string }>(orgPath("org-a") + "/cases/" + caseId + "/attempts/" + attempt.id))?.outcome, "NOT_SENT");
+    const central = await d.read("/outreach", "central");
+    const reviewed = central.items.flatMap((row: { attempts?: { id: string; deliveryConflict?: unknown }[] }) => row.attempts ?? [])
+      .find((row: { id: string }) => row.id === attempt.id);
+    assert.deepEqual(reviewed.deliveryConflict, { recorded: "NOT_SENT", provider: "DELIVERED" });
+    assert.doesNotMatch(JSON.stringify(await d.read("/outreach")), /deliveryConflict/);
+    const audit = await d.store.list<{ kind: string; target: string }>(orgPath("org-a") + "/audit", { limit: 200 });
+    assert.equal(audit.filter(row => row.kind === "SMS_PROVIDER_CONFLICT" && row.target === attempt.id).length, 1);
+    assert.ok((await d.tasks.pending()).some(row => row.personId === task.personId));
+  } finally { await d.app.close(); }
+});
+
+test("an SMS delivery callback arriving before the provider response resumes the ladder", async () => {
+  const d = await desk();
+  try {
+    d.telephony.sendSms = async input => {
+      const receipt = await d.app.inject({ method: "POST", url: "/v1/sms/fake/status", headers: { "x-lira-webhook-token": config.webhookToken }, payload: { attemptToken: input.attemptToken, status: "delivered" } });
+      assert.equal(receipt.statusCode, 200, receipt.body);
+      return { providerRef: "fake-sms-early" };
+    };
+    await d.ok(d.post("/outreach/start"));
+    const task = (await d.tasks.take(d.time.now))[0]!;
+    const result = await d.app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
+    assert.equal(result.statusCode, 200, result.body);
+    await d.tasks.finish(task, true);
+    assert.ok((await d.tasks.pending()).some(row => row.personId === task.personId), "a callback arriving first still schedules the next step");
+    const caseId = d.path.split("/").at(-1)!;
+    const attempts = await d.store.list<{ channel: string; outcome: string }>(orgPath("org-a") + "/cases/" + caseId + "/attempts", { limit: 100 });
+    assert.equal(attempts.find(row => row.channel === "SMS_HEADSUP")?.outcome, "DELIVERED");
+  } finally { await d.app.close(); }
+});
+
+test("an accepted SMS without a delivery callback can be reviewed after two minutes", async () => {
+  const d = await desk();
+  try {
+    await d.ok(d.post("/outreach/start"));
+    const task = (await d.tasks.take(d.time.now))[0]!;
+    const result = await d.app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
+    assert.equal(result.statusCode, 200, result.body);
+    await d.tasks.finish(task, true);
+    const sent = d.telephony.sms[0]!;
+    assert.ok(sent.providerRef);
+    d.time.now = "2026-12-09T06:03:00.000Z";
+    const view = await d.read("/outreach", "central");
+    const attempt = view.items.flatMap((row: { attempts?: { id: string; channel: string; deliveryUncertain?: boolean; providerReference?: string }[] }) => row.attempts ?? [])
+      .find((row: { channel: string }) => row.channel === "SMS_HEADSUP");
+    assert.equal(attempt.deliveryUncertain, true);
+    assert.equal(attempt.providerReference, sent.providerRef);
+    await d.ok(d.post(`/attempts/${attempt.id}/reconcile-sms`, { outcome: "UNDELIVERED" }, "central"));
+    const late = await d.app.inject({ method: "POST", url: "/v1/sms/fake/status", headers: { "x-lira-webhook-token": config.webhookToken }, payload: { attemptToken: sent.attemptToken, status: "delivered" } });
+    assert.equal(late.statusCode, 200);
+    const caseId = d.path.split("/").at(-1)!;
+    assert.equal((await d.store.get<{ outcome: string }>(orgPath("org-a") + "/cases/" + caseId + "/attempts/" + attempt.id))?.outcome, "UNDELIVERED");
+    assert.equal(d.telephony.sms.length, 1, "reviewing a pending delivery never resends the message");
+  } finally { await d.app.close(); }
+});
+
+test("an uncertain call requires central review and a late callback cannot overwrite reconciliation", async () => {
+  const d = await desk();
+  try {
+    const caseId = d.path.split("/").at(-1)!;
+    const base = orgPath("org-a") + "/cases/" + caseId;
+    const attemptToken = "uncertain-call-token-12345678";
+    await d.store.transaction(async tx => {
+      tx.put(base + "/attempts/uncertain", { id: "uncertain", personId: d.ids.H2, channel: "PUSH_CALL", preConsent: true,
+        scheduledAt: d.time.now, startedAt: d.time.now, outcome: "QUEUED", costPaise: 0 });
+      tx.put("attemptTokens/" + attemptToken, { id: attemptToken, org: "org-a", caseId, personId: d.ids.H2, attemptId: "uncertain" });
+      const path = base + "/persons/" + d.ids.H2;
+      const person = await tx.get<Record<string, unknown>>(path);
+      tx.put(path, { ...person, ladder: { startedAt: d.time.now, spentPaise: 0 } });
+    });
+    assert.equal((await d.post("/attempts/uncertain/reconcile", { outcome: "FAILED" }, "central")).statusCode, 422);
+    d.time.now = "2026-12-09T06:03:00.000Z";
+    const view = await d.read("/outreach", "central");
+    assert.equal(view.items.find((row: { personId: string }) => row.personId === d.ids.H2).attempts[0].deliveryUncertain, true);
+    assert.equal((await d.post("/attempts/uncertain/reconcile", { outcome: "FAILED" })).statusCode, 403);
+    await d.ok(d.post("/attempts/uncertain/reconcile", { outcome: "FAILED" }, "central"));
+    await d.app.inject({ method: "POST", url: "/v1/telephony/fake/status", headers: { "x-lira-webhook-token": config.webhookToken }, payload: { attemptToken, status: "completed" } });
+    assert.equal((await d.store.get<{ outcome: string }>(base + "/attempts/uncertain"))?.outcome, "FAILED");
+    assert.ok((await d.tasks.pending()).some(row => row.personId === d.ids.H2));
+  } finally { await d.app.close(); }
+});
+
 test("land, price, watchlist, dossier seal and public check", async () => {
   const d = await desk();
   try {
@@ -240,8 +547,8 @@ test("land, price, watchlist, dossier seal and public check", async () => {
       soilClass: "WET", irrigation: "CANAL_PERENNIAL", roadAccess: "VILLAGE_TAR", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false, parcel: where }));
     assert.equal(d.telephony.sms.at(-1)!.templateId, "WATCHLIST_KN");
     assert.ok((await d.read("/readiness")).reasons.includes("HOLD:WATCHLIST_HEIR_DETECTED"));
-    await d.ok(d.post("/price", { guidancePerAcreInr: 1_800_000, guidanceSource: "typed from the portal", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "DEED-" + n, date: "2026-06-0" + n, acres: 1, guntas: 0, priceInr: 2_430_000, related: false })) }));
-    await d.ok(d.post("/price/approve", { guidancePerAcreInr: 1_800_000 }, "reviewer"));
+    await d.ok(d.post("/price", { guidancePerAcreInr: 1_800_000, guidanceSource: "typed from the portal", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "DEED-" + n, date: "2026-06-0" + n, acres: 1, guntas: 0, priceInr: 2_430_000, related: false, village: "Demo", landClass: "WET", source: "Synthetic deed" })) }));
+    await d.ok(d.post("/price/approve", { guidancePerAcreInr: 1_800_000, salesReviewed: true }, "reviewer"));
     assert.equal((await d.read("/upgrades")).result.hardBlock, true, "an open hold blocks the figures");
     const blockedPacket = (await d.ok(d.post("/dossiers/bank-collateral"))).sealed.payload;
     assert.equal(blockedPacket.price.hardBlock, true);
@@ -267,6 +574,32 @@ test("land, price, watchlist, dossier seal and public check", async () => {
     assert.doesNotMatch(check.body, /984500000|"H[1-9]"/, "the public check names nobody");
     assert.equal((await d.app.inject({ url: "/v1/public/verify/" + sealOf({ ...sealed.payload, readiness: "COMPLETE!" }, sealed.prevHash) })).statusCode, 404);
   } finally { await d.app.close(); }
+});
+
+test("dossier and guest snapshots stay consistent when a hold arrives between transactions", async () => {
+  for (const target of ["dossier", "guest"] as const) {
+    const d = await desk();
+    try {
+      const link = target === "guest" ? (await d.ok(d.post("/guest-links", { role: "BANK" }))).id : "";
+      const original = d.store.transaction.bind(d.store);
+      let injected = false;
+      d.store.transaction = async callback => {
+        const result = await original(callback);
+        if (!injected) {
+          injected = true;
+          await original(async tx => tx.put(d.path.replace("/v1/", "") + "/holds/race", { id: "race", code: "TEST_RACE", at: d.time.now }));
+        }
+        return result;
+      };
+      const response = target === "guest"
+        ? await d.app.inject({ url: "/v1/public/guest/" + link })
+        : await d.app.inject({ method: "POST", url: d.path + "/dossiers/bank-collateral", payload: {}, headers: { authorization: "Bearer " + tokenOf("operator"), "idempotency-key": "dossier-race-test" } });
+      assert.equal(response.statusCode, 200, response.body);
+      const reasons = target === "guest" ? response.json().open : response.json().sealed.payload.reasons;
+      assert.ok(!reasons.includes("TEST_RACE") && !reasons.includes("HOLD:TEST_RACE"), "the snapshot must predate the newly written hold");
+      assert.ok((await d.read("/readiness")).reasons.includes("HOLD:TEST_RACE"), "the hold exists after the snapshot");
+    } finally { await d.app.close(); }
+  }
 });
 
 test("documents keep confirmed values only, and differ from the declared family", async () => {
@@ -307,9 +640,9 @@ test("the six upgrade agents answer in their schemas and a repeat costs nothing"
   const d = await desk();
   try {
     await d.ok(d.post("/spatial", { rtcGross: extent(2), akarbandGross: extent(2), kharabAGuntas: 0, kharabBGuntas: 0, hissaDemarcated: true, multiOwner: false,
-      soilClass: "DRY", irrigation: "RAINFED", roadAccess: "CART_TRACK", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false }));
-    await d.ok(d.post("/price", { guidancePerAcreInr: 500_000, guidanceSource: "typed", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "D-" + n, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 500_000, related: false })) }));
-    await d.ok(d.post("/price/approve", { guidancePerAcreInr: 500_000 }, "reviewer"));
+      soilClass: "DRY", irrigation: "RAINFED", roadAccess: "CART_TRACK", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false, parcel: land }));
+    await d.ok(d.post("/price", { guidancePerAcreInr: 500_000, guidanceSource: "typed", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "D-" + n, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 500_000, related: false, village: "Demo", landClass: "DRY", source: "Synthetic deed" })) }));
+    await d.ok(d.post("/price/approve", { guidancePerAcreInr: 500_000, salesReviewed: true }, "reviewer"));
     for (const agent of upgradeAgentKeys.filter(key => key !== "missing_heir")) {
       const transcript = agent === "voice_triage" ? { heirToken: "H2", language: "en", sttTranscript: "someone is missing" } : undefined;
       const done = await d.ok(d.post("/agents", { agent, ...(transcript ? { transcript } : {}) }, agent === "voice_triage" ? "central" : "operator"));
@@ -532,13 +865,13 @@ test("field answers add up, and a boundary dispute blocks the figures", () => {
 
 // ---------- Hard cases, each modelled on a reported situation (sources in docs/HARD_CASES.md) ----------
 const survey = (over: object = {}) => ({ rtcGross: extent(2), akarbandGross: extent(2), kharabAGuntas: 0, kharabBGuntas: 0, hissaDemarcated: true, multiOwner: false,
-  soilClass: "DRY", irrigation: "RAINFED", roadAccess: "VILLAGE_TAR", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false, ...over });
+  soilClass: "DRY", irrigation: "RAINFED", roadAccess: "VILLAGE_TAR", ptclGrantFlag: false, col11EncumbranceInr: 0, col12CultivatorMismatch: false, parcel: land, ...over });
 const facts = (over: object = {}) => ({ landRegistryType: "BHOOMI_RTC", agricultural: true, forgerySuspected: false, notarisedRelinquishment: false, willShareOverOneThird: false, deceasedUnmutated: false, ...over });
 type Desk = Awaited<ReturnType<typeof desk>>;
 const priced = async (d: Desk, land_: object = survey()) => {
   await d.ok(d.post("/spatial", land_));
-  await d.ok(d.post("/price", { guidancePerAcreInr: 900_000, guidanceSource: "typed", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "D-" + n, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 900_000, related: false })) }));
-  await d.ok(d.post("/price/approve", { guidancePerAcreInr: 900_000 }, "reviewer"));
+  await d.ok(d.post("/price", { guidancePerAcreInr: 900_000, guidanceSource: "typed", sales: [1, 2, 3, 4, 5].map(n => ({ deedRef: "D-" + n, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 900_000, related: false, village: "Demo", landClass: "DRY", source: "Synthetic deed" })) }));
+  await d.ok(d.post("/price/approve", { guidancePerAcreInr: 900_000, salesReviewed: true }, "reviewer"));
 };
 const shown = async (d: Desk) => (await d.read("/upgrades")).result;
 const record = (fields: object) => ({ docType: "RTC_PAHANI", sha256: "a".repeat(64), aadhaarMaskingConfirmed: true, ocrProvider: "TYPED_BY_STAFF", fields });
@@ -574,18 +907,37 @@ scenario("valuation abstains when sales are missing or scattered and blocks hide
   let view = await d.read("/upgrades");
   assert.equal(view.valuationAbstention, "NO_COMPARABLES");
   assert.equal(view.result, null);
-  const sale = (index: number) => ({ deedRef: "SALE-" + index, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 1_000_000, related: false });
+  const sale = (index: number) => ({ deedRef: "SALE-" + index, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 1_000_000, related: false, village: "Demo", landClass: "DRY", source: "Synthetic deed" });
+  await save([1, 2, 3, 4, 5].map(index => ({ deedRef: "OLD-" + index, date: "2026-06-01", acres: 1, guntas: 0, priceInr: 1_000_000, related: false })));
+  view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "NO_COMPARABLES", "previously stored sales lack provenance");
+  assert.equal(view.evidence.excludedReasons.PROVENANCE_MISSING, 5);
   await save([1, 2, 3, 4].map(sale));
   view = await d.read("/upgrades");
   assert.equal(view.valuationAbstention, "THIN_COMPARABLES");
   assert.equal(view.result, null);
   await save([1, 2, 3, 4, 5].map(sale));
   view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "SALES_REVIEW_REQUIRED");
+  await d.ok(d.post("/price/approve", { guidancePerAcreInr: 900_000, salesReviewed: true }, "reviewer"));
+  view = await d.read("/upgrades");
   assert.equal(view.valuationAbstention, null);
   assert.equal(view.result.confidenceBand, "LOW");
   assert.equal(view.result.confidenceScore, null);
   assert.equal(view.result.safeLoanCeilingInr, null);
-  await save([1, 4].map((amount, index) => ({ deedRef: "SALE-" + index, date: "2026-06-01", acres: 1, guntas: 0, priceInr: amount * 1_000_000, related: false })));
+  await save([1, 2, 3, 4, 5].map(index => ({ ...sale(index), ...(index === 1 ? { village: "Other" } : {}) })));
+  view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "THIN_COMPARABLES");
+  assert.equal(view.evidence.excludedReasons.VILLAGE_UNMATCHED, 1);
+  await save([1, 2, 3, 4, 5].map(index => ({ ...sale(index), ...(index === 1 ? { source: undefined } : {}) })));
+  view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "THIN_COMPARABLES");
+  assert.equal(view.evidence.excludedReasons.PROVENANCE_MISSING, 1);
+  await save([1, 2, 3, 4, 5].map(index => ({ ...sale(index), ...(index === 1 ? { landClass: "WET" } : {}) })));
+  view = await d.read("/upgrades");
+  assert.equal(view.valuationAbstention, "THIN_COMPARABLES");
+  assert.equal(view.evidence.excludedReasons.LAND_CLASS_UNMATCHED, 1);
+  await save([1, 4].map((amount, index) => ({ ...sale(index), priceInr: amount * 1_000_000 })));
   view = await d.read("/upgrades");
   assert.equal(view.valuationAbstention, "SCATTERED_COMPARABLES");
   assert.equal(view.result, null);
@@ -663,6 +1015,10 @@ scenario("changing the land after the second check takes the figures away", asyn
   assert.ok(await shown(d));
   await d.ok(d.post("/spatial", survey({ rtcGross: extent(9), akarbandGross: extent(9) })));
   assert.equal(await shown(d), null);
+  await d.ok(d.post("/price/approve", { guidancePerAcreInr: 900_000 }, "reviewer"));
+  const changed = await d.read("/upgrades");
+  assert.equal(changed.result, null);
+  assert.equal(changed.valuationAbstention, "SALES_REVIEW_REQUIRED", "the old comparable review cannot apply to changed land");
 });
 
 scenario("one phone number given for two sisters is raised for review", async d => {

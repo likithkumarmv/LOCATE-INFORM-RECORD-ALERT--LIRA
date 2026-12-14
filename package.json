@@ -17,18 +17,24 @@
     "lint": "eslint .",
     "start": "node --env-file-if-exists=.env dist/apps/api/main.js",
     "dev": "tsx --env-file-if-exists=.env apps/api/main.ts",
-    "test": "tsx --test tests/unit.test.ts tests/api.test.ts tests/v2.unit.test.ts tests/v2.api.test.ts tests/desk-web.test.ts tests/upgrades.test.ts tests/task-queue.test.ts",
+    "test": "tsx --test tests/unit.test.ts tests/api.test.ts tests/v2.unit.test.ts tests/v2.api.test.ts tests/desk-web.test.ts tests/upgrades.test.ts tests/task-queue.test.ts tests/validation.test.ts tests/automatic.test.ts tests/collective.test.ts tests/strategy.test.ts tests/founder.test.ts",
+    "benchmark:ocr-400": "node scripts/benchmark-ocr-400.mjs",
     "test:official-sources": "tsx scripts/benchmark-official-sources.ts",
+    "benchmark:digital-twin": "tsx scripts/benchmark-digital-twin.ts",
+    "benchmark:local-ocr": "node scripts/benchmark-local-ocr.mjs",
     "test:locate-inform": "tsx scripts/benchmark-locate-inform.ts",
     "test:record": "tsx scripts/benchmark-record.ts",
     "test:alert": "tsx scripts/benchmark-alert.ts",
     "test:heirs": "tsx scripts/benchmark-heirs.ts",
     "test:rules": "node scripts/emulators.mjs rules",
+    "check:public-webhook": "node --env-file-if-exists=.env scripts/check-public-webhook.mjs",
     "test:integration": "node scripts/emulators.mjs integration",
     "test:e2e": "node scripts/emulators.mjs e2e",
     "openapi:generate": "tsx scripts/openapi.ts",
     "demo:seed": "node scripts/emulators.mjs seed",
     "demo:heirs": "tsx apps/desk-cli/heirStory.ts",
+    "demo:hackathon": "tsx scripts/rehearse-hackathon.ts",
+    "demo:web:seed": "node scripts/demo-web-seed.mjs",
     "demo:all": "npm run demo:heirs && node scripts/emulators.mjs demo",
     "demo:replay": "node scripts/emulators.mjs replay",
     "predesk:web": "npm --prefix frontend install --no-audit --no-fund && npm --prefix frontend run build",
@@ -51,9 +57,13 @@
   "devDependencies": {
     "@types/node": "24.10.1",
     "eslint": "9.39.1",
-    "firebase-tools": "15.38.1",
+    "firebase-tools": "15.39.0",
     "tsx": "4.21.0",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.48.1"
+    "typescript-eslint": "8.75.0"
+  },
+  "overrides": {
+    "tar": "8.1.8",
+    "esbuild": "0.28.2"
   }
 }

@@ -88,6 +88,10 @@ export function PartitionCard({ kase, data, write }: { kase: Case; data: any; wr
   return <Card title={t("partitionTitle")}>
     <p className="muted">{t("partitionIntro")} {t("totalLand")}: <strong>{extent(data.landGuntas)}</strong></p>
     {check && <p><Badge tone={check.leftGuntas === 0 ? "ok" : "warn"}>{t("partPlanned")}: {extent(check.plannedGuntas)} · {t("partLeft")}: {extent(Math.max(0, check.leftGuntas))}</Badge></p>}
+    {saved && <div><strong>Reported cultivation arrangement</strong><p className="muted">Proportional area only. This does not show measured boundaries, legal shares or an official subdivision.</p>
+      <div className="row" role="img" aria-label="Reported parts by area, without mapped boundaries" style={{ gap: 0, width: "100%", minHeight: 40, border: "1px solid currentColor", overflow: "hidden", borderRadius: 8 }}>
+        {saved.parts.map((part: any, index: number) => <div key={part.token} style={{ width: Math.max(0, Math.min(100, part.guntas / data.landGuntas * 100)) + "%", background: ["#b7dcca", "#d6c787", "#b4c8df", "#d8b8ba"][index % 4], color: "#153c33", minHeight: 40, textAlign: "center" }}>{part.token}</div>)}
+      </div></div>}
     {warnings}
     {is("OPERATOR", "REVIEWER") && <details><summary>{t("save")}</summary><Form busy={kase.busy} submit="save" onSubmit={values => write("/partition", { parts: living.flatMap((person: Person) => {
       const guntas = Number(values["pa" + person.displayToken] ?? 0) * 40 + Number(values["pg" + person.displayToken] ?? 0);

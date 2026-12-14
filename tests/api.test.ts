@@ -30,6 +30,44 @@ async function setup(model?: SyntheticModel, override = config, rate = 240) {
   return { app, store };
 }
 const headers = { authorization: "Bearer " + token, "idempotency-key": "testing-key-01" };
+
+test("issued packet and unconsumed approval cannot survive an additive evidence change", async () => {
+  const store = new MemoryStore();
+  await store.transaction(async tx => {
+    for (const [uid, role] of [["operator", "OPERATOR"], ["reviewer", "REVIEWER"]]) tx.put(orgPath("org-a") + "/members/" + uid, { uid, role, active: true });
+    tx.put(orgPath("org-a") + "/packs/ka-demo", { id: "ka-demo", version: "ka-fictional-v1" });
+    tx.put(orgPath("org-a") + "/packs/ka-demo/versions/ka-fictional-v1", fixturePack("2026-12-01", "2027-01-01"));
+  });
+  const app = await buildApp({ store, config, clock: () => date, auth: { async verify(value) { value = value.replace(/-synthetic-token-aaaaaaaaaaaaaaaaaaaa$/, ""); if (!["operator", "reviewer"].includes(value)) throw new LiRAError(401, "UNAUTHENTICATED"); return value; } } });
+  let key = 0;
+  const call = (uid: string, path: string, body?: object, version?: number) => app.inject({ url: path, method: body ? "POST" : "GET", payload: body,
+    headers: { authorization: "Bearer " + uid + "-synthetic-token-aaaaaaaaaaaaaaaaaaaa", "idempotency-key": "evidence-invalidation-" + ++key, ...(version ? { "if-match": '"v' + version + '"' } : {}) } });
+  try {
+    const made = await call("operator", endpoint + "/cases", create);
+    assert.equal(made.statusCode, 201, made.body);
+    const id = made.json().id, base = endpoint + "/cases/" + id, storage = casePath("org-a", id);
+    await store.transaction(async tx => { const row = await tx.get<CaseRecord>(storage); tx.put(storage, { ...row!, assigned: ["operator", "reviewer"] }); });
+    const proposals: { id: string; digest: string }[] = [];
+    for (let i = 0; i < 2; i++) {
+      const row = await store.get<CaseRecord>(storage);
+      const proposed = await call("operator", base + "/proposals", { kind: "ISSUE_PACKET", audience: "APPLICANT_PRINT", questionCode: "ASK_REVENUE_REQUIREMENTS" }, row!.version);
+      assert.equal(proposed.statusCode, 201, proposed.body);
+      const p = proposed.json(); proposals.push(p);
+      const decision = await call("reviewer", base + "/proposals/" + p.id + "/decision", { approve: true, digest: p.digest });
+      assert.equal(decision.statusCode, 200, decision.body);
+    }
+    const issued = await call("reviewer", base + "/packets", { approvalId: proposals[0]!.id });
+    assert.equal(issued.statusCode, 201, issued.body);
+    assert.equal((await call("operator", base + "/packets/" + proposals[0]!.id)).statusCode, 200);
+    await store.transaction(async tx => tx.put(storage + "/v2/filing", { id: "filing", civilSuit: true }));
+    assert.equal((await call("operator", base + "/packets/" + proposals[0]!.id)).statusCode, 422);
+    const stale = await call("reviewer", base + "/packets", { approvalId: proposals[1]!.id });
+    assert.equal(stale.statusCode, 422, stale.body);
+    assert.equal(stale.json().error.code, "APPROVAL_EVIDENCE_STALE");
+    const records = await call("reviewer", base + "/records");
+    assert.equal(records.json().items.find((row: { id: string }) => row.id === proposals[0]!.id).packet.status, "REVIEW_REQUIRED");
+  } finally { await app.close(); }
+});
 test("the payment webhook rejects oversized raw bodies before buffering them", async () => {
   const { app } = await setup();
   try {
@@ -277,4 +315,3 @@ test("Day 2 rehearses one Lyzr fixture suggestion over a mocked transport and pr
     assert.deepEqual(after.guidance, initial.guidance);
   } finally { await app.close(); }
 });
-

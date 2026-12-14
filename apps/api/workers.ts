@@ -5,14 +5,14 @@ import { block, deny, hidden, LiRAError } from "../../packages/contracts/errors.
 import type { Candidate, Goal, SourceInput } from "../../packages/contracts/model.js";
 import { checklist } from "../../packages/domain/policy.js";
 import type { SyntheticModel } from "../../packages/domain/ports.js";
-import type { EvidenceKind, Extractor } from "../../packages/evidence/importer.js";
+import type { EvidenceKind, ExtractionCoverage, Extractor } from "../../packages/evidence/importer.js";
 import { Cases } from "./cases.js";
 import { casePath, caseRoles, Core, orgPath, type Scope, type WriteInput } from "./core.js";
 import { withoutStorage } from "./integrity.js";
 
 type Job = {
   id: string; caseId: string; actor: string; status: "PENDING" | "WORKING" | "COMPLETED" | "NEEDS_SOURCE";
-  createdAt: string; expiresAt: string; expectedVersion: number; attempts: number; sourceId?: string; error?: string;
+  createdAt: string; expiresAt: string; expectedVersion: number; attempts: number; sourceId?: string; error?: string; coverage?: ExtractionCoverage;
 };
 type ModelStatus = "OFF" | "SKIPPED" | "AVAILABLE" | "TIMEOUT" | "LIMITED" | "INVALID" | "UNAVAILABLE";
 interface Run {
@@ -77,7 +77,8 @@ export class Workers {
           if (!current || current.status !== "WORKING" || current.expiresAt <= ctx.now) throw block("DESK_HANDLE_EXPIRED");
           const result = await this.cases.addSource(ctx, sourceId, input, extraction.pages, "DOCUMENT_PRESENTED", extraction.sha256);
           ctx.tx.put(path, { ...withoutStorage(job), attempts: 1, status: extraction.status === "CANDIDATES" ? "COMPLETED" : "NEEDS_SOURCE",
-            sourceId: result.id, ...(extraction.status === "NEEDS_SOURCE" ? { error: "NO_CONFIDENT_CANDIDATES_USE_MANUAL" } : {}) });
+            sourceId: result.id, ...(extraction.coverage ? { coverage: extraction.coverage } : {}),
+            ...(extraction.status === "NEEDS_SOURCE" ? { error: "NO_CONFIDENT_CANDIDATES_USE_MANUAL" } : {}) });
           return result;
         });
         for (const [key, value] of this.previews) if (value.expires <= Date.now()) this.previews.delete(key);
@@ -103,8 +104,11 @@ export class Workers {
       const expired = ["PENDING", "WORKING"].includes(job.status) && job.expiresAt <= this.core.clock();
       if (expired) tx.put(path, { ...withoutStorage(job), status: "NEEDS_SOURCE", error: "DESK_HANDLE_EXPIRED" });
       const preview = this.previews.get(path);
+      // Older jobs did not record coverage, so absence must remain unknown rather than complete.
+      const extractionIncomplete = job.coverage ? job.coverage.candidatesTruncated || job.coverage.pages.some(page => page.ocr !== "COMPLETED") : null;
       return { id, kind: "SOURCE_IMPORT", status: expired ? "NEEDS_SOURCE" : job.status, submittedAt: job.createdAt,
         sourceId: job.sourceId ?? null, error: expired ? "DESK_HANDLE_EXPIRED" : job.error ?? null,
+        coverage: job.coverage ?? null, extractionIncomplete,
         transientCandidates: job.actor === uid && preview && preview.expires > Date.now() ? preview.candidates : [] };
     });
   }

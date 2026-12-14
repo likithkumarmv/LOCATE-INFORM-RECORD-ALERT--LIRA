@@ -66,7 +66,7 @@ export interface Person {
 }
 export interface Readiness { state: "COMPLETE" | "INCOMPLETE"; reasons: string[]; version: number }
 export interface Rules { contactList: { personId: string; token: string }[]; openQuestions: string[]; routing: string[]; flags: { id: string; kind: string; persons: string[]; closed: boolean }[] }
-export interface Attempt { id: string; channel: string; outcome: string; scheduledAt: string }
+export interface Attempt { id: string; channel: string; outcome: string; scheduledAt: string; deliveryUncertain?: boolean; providerReference?: string; deliveryConflict?: { recorded: string; provider: string } }
 export interface Outreach { personId: string; token: string; protected: boolean; contactStatus?: string; heard?: boolean; attempts?: Attempt[]; next?: { code: string; at?: string } }
 export interface Approval { kind: string; target: string; proposedBy: string; proposedAt: string; state: string; mine: boolean }
 export interface Statement { id: string; version: number; channel: string; status: string; againstInterest: boolean; noLegalEffectNote: boolean; answers: { itemCode: string; mode: string; value: string }[]; identityTierAtTime: string; leafHash: string; createdAt: string; awaitingSecondPerson?: boolean }

@@ -56,9 +56,9 @@ export function GuestPage() {
       {file.figures && !file.figures.hardBlock && !file.figures.withheld && <><p>{rupees(file.figures.lowInr)} – {rupees(file.figures.highInr)} · {t("confidence")}: {t(file.figures.confidenceBand ?? "LOW")}</p>
         <p className="notice notice-warn">{t("valuationHeuristic")}</p><p>{file.figures.verdict}</p>
         {file.guidanceSource && <p>{t("guidanceSource")}: {file.guidanceSource}</p>}
-        <p className="muted">{t("salesUsed")}: {file.evidence?.used ?? 0}</p>{file.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {rupees(sale.priceInr)}</p>)}</>}
+        <p className="muted">{t("salesUsed")}: {file.evidence?.used ?? 0}</p>{file.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {rupees(sale.priceInr)} · {sale.village ?? "—"} · {sale.landClass ? t(sale.landClass) : "—"} · {sale.source ?? "—"}</p>)}</>}
       {file.role === "APPRAISER" && <><p>{t("guidancePerAcreInr")}: <strong>{rupees(file.ratePerAcreInr)}</strong> · {t("salesUsed")}: {file.evidence?.used ?? 0}</p>
-        {file.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {sale.acres}.{sale.guntas} · {rupees(sale.priceInr)}</p>)}
+        {file.sales?.map((sale: any, i: number) => <p key={i} className="muted">{sale.deedRef} · {sale.date} · {sale.acres} {t("acresWord")} {sale.guntas} {t("guntas")} · {rupees(sale.priceInr)} · {sale.village ?? "—"} · {sale.landClass ? t(sale.landClass) : "—"} · {sale.source ?? "—"}</p>)}
         {file.range && <p>{rupees(file.range.lowInr)} – {rupees(file.range.highInr)}</p>}</>}
       {file.partition && <><h3>{t("partitionTitle")}</h3><ul>{file.partition.parts.map((part: any) => <li key={part.token}>{part.token}: {part.guntas} {t("guntas")} · {part.where}</li>)}</ul></>}
       <p><strong>{file.disclaimer}</strong></p>

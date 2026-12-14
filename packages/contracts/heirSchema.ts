@@ -54,7 +54,11 @@ export const contactList = obj({ checkedAt: timestamp, items: list(obj({ id, kin
 
 export const outreachView = obj({ checkedAt: timestamp, items: list(obj({ personId: id, token, protected: T.Boolean(),
   contactStatus: optional(enumeration(contactStatuses)), heard: optional(T.Boolean()), handedOff: optional(T.Boolean()), next: optional(obj({ code, at: optional(timestamp) })),
-  attempts: optional(list(obj({ id, channel: enumeration(attemptChannels), outcome: enumeration(attemptOutcomes), scheduledAt: timestamp }), 100)) }), 40) });
+  attempts: optional(list(obj({ id, channel: enumeration(attemptChannels), outcome: enumeration(attemptOutcomes), scheduledAt: timestamp,
+    deliveryUncertain: optional(T.Boolean()), providerReference: optional(T.String({ maxLength: 100 })),
+    deliveryConflict: optional(obj({ recorded: enumeration(["DELIVERED", "UNDELIVERED", "NOT_SENT"]), provider: enumeration(["DELIVERED", "UNDELIVERED"]) })) }), 100)) }), 40) });
+export const reconcileCallInput = obj({ outcome: enumeration(["FAILED", "NO_ANSWER", "BUSY", "COMPLETED"]) });
+export const reconcileSmsInput = obj({ outcome: enumeration(["DELIVERED", "UNDELIVERED", "NOT_SENT"]) });
 export const visitInput = obj({ found: T.Boolean(), geoHash: T.String({ pattern: "^[0-9b-hjkmnp-z]{5,9}$" }), photoSha256: T.String({ pattern: "^[a-f0-9]{64}$" }), heirCodeOk: T.Boolean() });
 const attemptToken = T.String({ pattern: "^[A-Za-z0-9_-]{16,128}$" });
 export const gatherInput = obj({ attemptToken, digits: optional(T.String({ pattern: "^[0-9*#]{1,4}$" })), spoken: optional(T.Boolean()) });

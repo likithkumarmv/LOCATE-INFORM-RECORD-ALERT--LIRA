@@ -4,7 +4,7 @@ import { familyFixtures, person } from "../fixtures/families.js";
 import { deathClaim } from "../packages/domain/deathClaim.js";
 import { siblingCompare } from "../packages/domain/siblingCompare.js";
 import { judge } from "../packages/domain/statements.js";
-import { readiness } from "../packages/domain/readiness.js";
+import { readiness, sameDayPatterns } from "../packages/domain/readiness.js";
 import { scriptLint, type LintInput } from "../packages/domain/scriptLint.js";
 import sharp from "sharp";
 import { blackOut, hasAadhaar, maskAadhaar, verhoeff } from "../packages/evidence/redact.js";
@@ -18,6 +18,8 @@ import { CloudTasksQueue, KmsLogSigner, kmsContactKeys, wrapNewDek, type KmsClie
 import { LocalContactKeys } from "../apps/api/adapters/keys.js";
 import { LocalLogSigner } from "../apps/api/adapters/signer.js";
 import { MemoryTaskQueue } from "../apps/api/adapters/tasks.js";
+import { Files } from "../apps/api/files.js";
+import { MemoryStore } from "../packages/firebase/store.js";
 import { assertProductionAdapters } from "../apps/api/live.js";
 import type { Person } from "../packages/contracts/model.js";
 import { succession } from "../packages/domain/succession.js";
@@ -102,11 +104,13 @@ test("T43/V5 an against-interest answer needs a second, separate private contact
 
 test("T46/V3 readiness: COMPLETE only when every listed heir heard and confirmed and nothing is open", () => {
   const heard = (id: string, sex: "F" | "M") => ({ id, displayToken: id, sexReported: sex, contactStatus: "HEARD_CONFIRMED", heardAt: "2026-12-09T05:00:00.000Z",
-    minor: false, guardianConflict: false } as unknown as Person);
+    minor: false, guardianConflict: false, identityTier: "TIER_B_IN_PERSON" } as unknown as Person);
   const people = [heard("H1", "M"), heard("H2", "F"), heard("H3", "F")];
   const rules = { contactList: people.map(row => ({ personId: row.id })), openQuestions: [], routing: [] };
   const base = { people, rules, flags: [], freezes: [], confirmedAt: { H1: "2026-12-09T05:00:00.000Z", H2: "2026-12-09T06:00:00.000Z", H3: "2026-12-10T06:00:00.000Z" } };
   assert.deepEqual(readiness(base), { state: "COMPLETE", reasons: [] });
+  const legacyWithoutIdentity = { ...people[0]!, identityTier: undefined } as unknown as Person;
+  assert.deepEqual(readiness({ ...base, people: [legacyWithoutIdentity, people[1]!, people[2]!] }).reasons, ["IDENTITY_NOT_PROVEN:H1"]);
   assert.deepEqual(readiness({ ...base, rules: undefined }).reasons, ["RULES_NOT_RUN"]);
   assert.deepEqual(readiness({ ...base, rules: { ...rules, contactList: [] } }), { state: "INCOMPLETE", reasons: ["NO_CONTACTS_LISTED"] });
   const unheard = { ...people[2]!, contactStatus: "NOT_REACHED_NOT_INFORMED", heardAt: undefined } as unknown as Person;
@@ -117,9 +121,32 @@ test("T46/V3 readiness: COMPLETE only when every listed heir heard and confirmed
   // T49: two women confirming on the same IST day holds the file until two people close the flag.
   const sameDay = readiness({ ...base, confirmedAt: { ...base.confirmedAt, H3: "2026-12-09T18:00:00.000Z" } });
   assert.deepEqual(sameDay.reasons, ["SAME_DAY_FEMALE_CONFIRMATIONS"]);
-  const closed = readiness({ ...base, confirmedAt: { ...base.confirmedAt, H3: "2026-12-09T18:00:00.000Z" },
-    flags: [{ id: "f", kind: "SAME_DAY_FEMALE_CONFIRMATIONS", raisedBy: "RULES", persons: [], evidence: [], createdAt: "x", closedBy: ["a", "b"] }] });
+  const sameDayTimes = { ...base.confirmedAt, H3: "2026-12-09T18:00:00.000Z" };
+  const key = sameDayPatterns(people, sameDayTimes)[0]!.key;
+  const closedFlag = { id: "f", kind: "SAME_DAY_FEMALE_CONFIRMATIONS" as const, raisedBy: "RULES" as const, persons: ["H2", "H3"], evidence: [], createdAt: "2026-12-10T00:00:00Z", closedBy: ["a", "b"] as [string, string], sameDayKey: key };
+  const closed = readiness({ ...base, confirmedAt: sameDayTimes, flags: [closedFlag] });
   assert.equal(closed.state, "COMPLETE");
+  assert.ok(readiness({ ...base, confirmedAt: { ...sameDayTimes, H3: "2026-12-09T18:15:00.000Z" }, flags: [closedFlag] }).reasons.includes("SAME_DAY_FEMALE_CONFIRMATIONS"), "a later confirmation must be reviewed again");
+  assert.ok(readiness({ ...base, confirmedAt: sameDayTimes, flags: [{ ...closedFlag, sameDayKey: undefined }] }).reasons.includes("SAME_DAY_FEMALE_CONFIRMATIONS"), "legacy unscoped closures cannot approve an unknown pattern");
+});
+
+test("readiness uses confirmed clean statements rather than later disputes or unconfirmed visits", async () => {
+  const store = new MemoryStore();
+  const base = "orgs/o/cases/c";
+  await store.transaction(async tx => {
+    for (const id of ["a", "b"]) tx.put(`${base}/persons/${id}`, { id, displayToken: id, sexReported: "F", contactStatus: "HEARD_CONFIRMED", identityTier: "TIER_B_IN_PERSON" });
+    tx.put(`${base}/heirs/rules`, { contactList: [{ personId: "a" }, { personId: "b" }], openQuestions: [], routing: [] });
+    const statement = (id: string, personId: string, version: number, createdAt: string, value: string, channel = "CALL") => ({ id, personId, version, createdAt, channel, status: "RECORDED", answers: [{ value }] });
+    tx.put(`${base}/statements/a-1`, statement("a-1", "a", 1, "2026-12-09T05:00:00Z", "NONE"));
+    tx.put(`${base}/statements/b-1`, statement("b-1", "b", 1, "2026-12-09T06:00:00Z", "NONE"));
+    tx.put(`${base}/statements/a-2`, statement("a-2", "a", 2, "2026-12-10T05:00:00Z", "DISPUTE"));
+    tx.put(`${base}/statements/b-2`, statement("b-2", "b", 2, "2026-12-10T06:00:00Z", "NONE", "IN_PERSON"));
+    tx.put(`${base}/visitChecks/b-2`, { id: "b-2" });
+  });
+  const files = new Files(null as never, null as never, null as never, null as never, null as never);
+  const state = await files.state(store, "o", "c");
+  assert.deepEqual(state.confirmedAt, { a: "2026-12-09T05:00:00Z", b: "2026-12-09T06:00:00Z" });
+  assert.ok(state.result.reasons.includes("SAME_DAY_FEMALE_CONFIRMATIONS"));
 });
 
 test("T46/T62 script lint blocks banned intents, needs the DPDP notice first, opt-out and SMS length", () => {

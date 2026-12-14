@@ -6,6 +6,9 @@ import { normalizeNumber } from "../../packages/domain/numberProvenance.js";
 import type { ContactKeys, TelephonyPort } from "../../packages/domain/ports.js";
 import { canonical } from "../../packages/domain/statements.js";
 import { diffDocument, type DocFields, type docTypes } from "../../packages/domain/v2/documents.js";
+import { buildTwin } from "../../packages/domain/v2/digitalTwin.js";
+import { evidenceBinding } from "./evidenceBinding.js";
+import { evidenceFingerprint, evidenceImpact, type EvidenceNode } from "../../packages/domain/v2/evidenceDependencies.js";
 import { syncFamily } from "./adapters/graph.js";
 import { saleEvidence, type Sale } from "../../packages/domain/v2/sales.js";
 import { capFigures, disputeNext, partitionCheck, type DisputeStep, type Part } from "../../packages/domain/v2/paperwork.js";
@@ -25,6 +28,10 @@ import type { Files } from "./files.js";
 import type { Outreach } from "./outreach.js";
 import type { Statements } from "./statements.js";
 import type { TransLog } from "./translog.js";
+import type { Reader } from "../../packages/firebase/store.js";
+import { collectiveCandidates } from "../../packages/domain/v2/collective.js";
+import { impactEvidence, manualComparison, returnReasonAnalysis } from "../../packages/domain/v2/strategy.js";
+import { cultivationHistory, independentBenchmark, prioritizeInterventions, requirementConflicts, valuationRange } from "../../packages/domain/v2/founder.js";
 
 export interface Profile {
   landRegistryType: "BHOOMI_RTC" | "ESWATHU_GP" | "EAASTHI_URBAN"; ulpin?: string; fruitsFarmerId?: string; agricultural: boolean;
@@ -35,7 +42,7 @@ export interface SpatialBody extends Omit<SpatialInput, "registry"> {
   soilClass: "DRY" | "WET" | "GARDEN"; irrigation: PriceInput["irrigation"]; roadAccess: PriceInput["roadAccess"]; ptclGrantFlag: boolean;
   col11EncumbranceInr: number; col12CultivatorMismatch: boolean; dishaankGpsPin?: { lat: number; lng: number; accuracyMeters: number }; parcel?: Parcel;
 }
-export interface PriceBody { guidancePerAcreInr: number; guidanceSource: string; sales: Sale[]; approvedBy?: string; capInr?: number }
+export interface PriceBody { guidancePerAcreInr: number; guidanceSource: string; sales: Sale[]; approvedBy?: string; salesReviewedBy?: string; capInr?: number }
 interface DisputeEntry { id: string; step: DisputeStep; date: string; note: string; nextDate?: string }
 export interface WatchBody extends Parcel { phone: string; preferredLanguage: "kn" | "en" | "ta" | "te" | "mr"; relationshipClaimed: string; consent: true }
 /** A hold ends only when someone releases it: a claim nobody looked at must not disappear by waiting. */
@@ -73,7 +80,163 @@ export class Upgrades {
 
   /** Everything the Land, Documents and Price screens show. Price figures are worked out on every read, so a new dispute hides them at once. */
   async view(scope: Scope) {
-    return this.core.read(scope, async (row, reader, now) => {
+    return this.core.read(scope, (row, reader, now) => this.viewIn(scope, row, reader, now), staff);
+  }
+
+  private async organizationCases(reader: Reader, org: string) {
+    const cases: CaseRecord[] = [];
+    let after: readonly [string, string] | undefined;
+    for (;;) {
+      const page = await reader.list<CaseRecord>(orgPath(org) + "/cases", { limit: 500, ...(after ? { after } : {}) });
+      cases.push(...page);
+      if (page.length < 500) return { cases, truncated: false };
+      if (cases.length >= 20_000) return { cases, truncated: true };
+      const last = page.at(-1)!.id;
+      after = [last, last];
+    }
+  }
+
+  /** Central review of source links across cases in one organization. Candidate links never change a case outcome. */
+  async collective(scope: Scope) {
+    return this.core.read(scope, async (_row, reader) => {
+      const { cases, truncated } = await this.organizationCases(reader, scope.org);
+      const inputs = cases.flatMap(row => {
+        const parcel = row.material.input.parcel;
+        if (!parcel) return [];
+        return row.material.sources.filter(source => source.kind === "SKETCH" || source.kind === "RTC").map(source => ({
+          caseId: row.id, district: parcel.district, taluk: parcel.taluk, village: parcel.village, parentSurvey: parcel.surveyNumber, subdivision: parcel.hissaNumber,
+          sourceKind: source.kind, issuer: source.issuer, reference: source.reference, version: source.version,
+          discrepancy: source.kind === "SKETCH" ? "SURVEY_SOURCE_REVIEW" : "RECORD_SOURCE_REVIEW",
+          reviewed: source.assurance === "AUTHORIZED_VERIFIED_SOURCE",
+        }));
+      });
+      const candidates = await Promise.all(collectiveCandidates(inputs).map(async candidate => {
+        const id = digest(candidate.source);
+        const review = await reader.get<{ decision: string; caseDigest: string; reviewedAt: string }>(orgPath(scope.org) + "/sharedSourceReviews/" + id);
+        return { ...candidate, id, review: review ? { decision: review.decision, reviewedAt: review.reviewedAt,
+          status: review.caseDigest === digest(candidate.caseIds) ? "CURRENT" : "STALE" } : null };
+      }));
+      const savedReviews = await reader.list<{ id: string; caseIds: string[]; decision: string; reviewedAt: string; caseDigest: string }>(
+        orgPath(scope.org) + "/sharedSourceReviews", { limit: 20_000 });
+      const staleReviews = savedReviews.filter(review => !candidates.some(candidate => candidate.id === review.id && candidate.review?.status === "CURRENT"))
+        .map(review => ({ id: review.id, decision: review.decision, reviewedAt: review.reviewedAt, caseIds: review.caseIds,
+          action: "Recheck each affected case and the shared source before using this decision" }));
+      const reports = await reader.list<{ provenance: string; repeatVisitsBefore: number; repeatVisitsAfter: number; staffMinutesBefore: number; staffMinutesAfter: number;
+        householdCostBeforeInr: number; householdCostAfterInr: number; householdTravelMinutesBefore?: number; householdTravelMinutesAfter?: number;
+        id: string; reviewer: string; independentlyVerified?: boolean; verifiedBy?: string }>(orgPath(scope.org) + "/impactReports", { limit: 20_000 });
+      const returns = await reader.list<{ code: string; caseId: string; office?: string; requirement?: string; provenance: "OBSERVED" | "SYNTHETIC" }>(orgPath(scope.org) + "/officeReturns", { limit: 20_000 });
+      const observed = reports.filter(report => report.provenance === "OBSERVED");
+      const stageCounts = Object.fromEntries([...new Set(cases.map(row => row.stage))].sort().map(stage => [stage, cases.filter(row => row.stage === stage).length]));
+      return { examinedCases: cases.length, truncated, candidates, staleReviews,
+        currentImpact: reports.find(report => report.id === scope.id) ?? null,
+        priorities: prioritizeInterventions(candidates.map(candidate => ({ id: candidate.id, label: candidate.source.reference,
+          verified: candidate.review?.status === "CURRENT" && candidate.review.decision === "SHARED_SOURCE_CONFIRMED", minutes: 60,
+          cases: candidate.caseIds.map(id => ({ id, remaining: ["CASE_EVIDENCE_REVIEW_REQUIRED"] })) })).concat([...new Set(returns.map(row => row.code))].map(code => ({ id: code, label: "Clarify " + code,
+          verified: false, minutes: 60, cases: [...new Set(returns.filter(row => row.code === code).map(row => row.caseId))].map(id => ({ id, remaining: ["CASE_EVIDENCE_REVIEW_REQUIRED"] })) })))),
+        requirementConflicts: requirementConflicts(returns.filter(row => row.provenance === "OBSERVED" && row.office && row.requirement).map(row => ({ code: row.code, office: row.office!, requirement: row.requirement! }))),
+        independentBenchmark: independentBenchmark(reports.map(row => ({ ...row, provenance: row.provenance as "OBSERVED" | "SYNTHETIC", evidenceReference: (row as typeof row & { evidenceReference?: string }).evidenceReference }))),
+        returnReasons: returnReasonAnalysis(returns), measuredImpact: impactEvidence(reports as Parameters<typeof impactEvidence>[0]),
+        manualComparison: manualComparison(reports as Parameters<typeof manualComparison>[0]),
+        impact: { sourceGroupsForReview: candidates.length, caseLinksForReview: candidates.reduce((sum, group) => sum + group.count, 0),
+          stageCounts, observedReports: observed.length, syntheticReports: reports.length - observed.length,
+          visitsSaved: observed.length ? observed.reduce((sum, row) => sum + row.repeatVisitsBefore - row.repeatVisitsAfter, 0) : null,
+          staffMinutesSaved: observed.length ? observed.reduce((sum, row) => sum + row.staffMinutesBefore - row.staffMinutesAfter, 0) : null,
+          householdCostsAvoidedInr: observed.length ? observed.reduce((sum, row) => sum + row.householdCostBeforeInr - row.householdCostAfterInr, 0) : null },
+        disclaimer: "A matching source identifier is a review candidate, never a shared error or a case decision." };
+    }, ["CENTRAL_REVIEWER"]);
+  }
+
+  async recordImpact(scope: Scope, request: WriteInput, input: { provenance: "OBSERVED" | "SYNTHETIC"; repeatVisitsBefore: number; repeatVisitsAfter: number;
+    staffMinutesBefore: number; staffMinutesAfter: number; householdCostBeforeInr: number; householdCostAfterInr: number;
+    householdTravelMinutesBefore?: number; householdTravelMinutesAfter?: number; note: string }) {
+    return this.write(scope, request, ["CENTRAL_REVIEWER"], async ctx => {
+      ctx.tx.put(orgPath(ctx.org) + "/impactReports/" + scope.id, { id: scope.id, caseId: scope.id, ...input, recordedAt: ctx.now, reviewer: ctx.member.uid });
+      return { id: scope.id, status: "IMPACT_MEASUREMENT_RECORDED" };
+    });
+  }
+
+  async verifyImpact(scope: Scope, request: WriteInput, input: { evidenceReference: string }) {
+    return this.write(scope, request, ["CENTRAL_REVIEWER"], async ctx => {
+      const path = orgPath(ctx.org) + "/impactReports/" + scope.id;
+      const report = await ctx.tx.get<{ reviewer: string; provenance: string; independentlyVerified?: boolean }>(path);
+      if (!report || report.provenance !== "OBSERVED") throw block("OBSERVED_IMPACT_REQUIRED");
+      if (report.reviewer === ctx.member.uid) throw block("SECOND_REVIEWER_REQUIRED");
+      ctx.tx.put(path, { ...report, independentlyVerified: true, verifiedBy: ctx.member.uid, verifiedAt: ctx.now, evidenceReference: input.evidenceReference });
+      return { id: scope.id, status: "IMPACT_SECOND_REVIEW_RECORDED" };
+    });
+  }
+
+  async recordOfficeReturn(scope: Scope, request: WriteInput, input: { code: string; provenance: "OBSERVED" | "SYNTHETIC"; note: string; office?: string; requirement?: string }) {
+    return this.write(scope, request, ["CENTRAL_REVIEWER"], async ctx => {
+      const id = this.core.ids();
+      ctx.tx.create(orgPath(ctx.org) + "/officeReturns/" + id, { id, caseId: scope.id, ...input, recordedAt: ctx.now, reviewer: ctx.member.uid });
+      return { id, status: "OFFICE_RETURN_RECORDED" };
+    });
+  }
+
+  async recordCultivation(scope: Scope, request: WriteInput, input: { asOf: string; description: string; source: string }) {
+    return this.write(scope, request, ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
+      const id = this.core.ids();
+      ctx.tx.create(this.at(ctx.org, scope.id, "v2/cultivation/" + id), { id, ...input, reportedBy: ctx.member.uid, recordedAt: ctx.now });
+      return { id, status: "CULTIVATION_ACCOUNT_RECORDED" };
+    });
+  }
+
+  async reviewCollective(scope: Scope, request: WriteInput, input: { candidateId: string; decision: "SHARED_SOURCE_CONFIRMED" | "FALSE_MATCH"; note: string }) {
+    return this.write(scope, request, ["CENTRAL_REVIEWER"], async ctx => {
+      const { cases, truncated } = await this.organizationCases(ctx.tx, ctx.org);
+      if (truncated) throw block("COLLECTIVE_SCAN_INCOMPLETE");
+      const inputs = cases.flatMap(row => {
+        const parcel = row.material.input.parcel;
+        return parcel ? row.material.sources.filter(source => ["SKETCH", "RTC"].includes(source.kind)).map(source => ({
+          caseId: row.id, district: parcel.district, taluk: parcel.taluk, village: parcel.village, parentSurvey: parcel.surveyNumber, subdivision: parcel.hissaNumber,
+          sourceKind: source.kind, issuer: source.issuer, reference: source.reference, version: source.version,
+          discrepancy: source.kind === "SKETCH" ? "SURVEY_SOURCE_REVIEW" : "RECORD_SOURCE_REVIEW",
+          reviewed: source.assurance === "AUTHORIZED_VERIFIED_SOURCE",
+        })) : [];
+      });
+      const candidate = collectiveCandidates(inputs).find(item => digest(item.source) === input.candidateId);
+      if (!candidate || !candidate.caseIds.includes(scope.id)) throw block("COLLECTIVE_CANDIDATE_CHANGED");
+      ctx.tx.put(orgPath(ctx.org) + "/sharedSourceReviews/" + input.candidateId, {
+        id: input.candidateId, caseDigest: digest(candidate.caseIds), decision: input.decision, note: input.note,
+        reviewedAt: ctx.now, reviewer: ctx.member.uid, caseIds: candidate.caseIds,
+        caseEvidence: candidate.caseIds.map(id => {
+          const row = cases.find(item => item.id === id)!;
+          return { id, digest: digest({ parcel: row.material.input.parcel, sources: row.material.sources }) };
+        }),
+      });
+      return { id: input.candidateId, status: "COLLECTIVE_REVIEW_RECORDED" };
+    });
+  }
+
+  async recordClosure(scope: Scope, request: WriteInput) {
+    return this.write(scope, request, ["CENTRAL_REVIEWER"], async ctx => {
+      const view = await this.viewIn(scope, ctx.record!, ctx.tx, ctx.now);
+      if (view.digitalTwin.closure.status !== "READY_FOR_HUMAN_CLOSURE" || !view.complete) throw block("CASE_CLOSURE_EVIDENCE_INCOMPLETE");
+      const id = this.core.ids();
+      ctx.tx.create(this.at(ctx.org, scope.id, "v2/closureHistory/" + id), {
+        id, at: ctx.now, actor: ctx.member.uid, caseVersion: ctx.record!.version,
+        evidenceDigest: digest(view.evidenceLoop.nodes), officialReference: view.postMutation[0]?.id ?? null,
+        status: "REVIEWED_CLOSURE_SNAPSHOT",
+      });
+      return { id, status: "CLOSURE_REVIEW_RECORDED" };
+    });
+  }
+
+  async recordEvidence(scope: Scope, request: WriteInput) {
+    return this.core.write(scope, request, { roles: staff, match: true, case: scope.id }, async ctx => {
+      const view = await this.viewIn(scope, ctx.record!, ctx.tx, ctx.now);
+      const id = this.core.ids();
+      const baseline = { id, version: ctx.record!.version, at: ctx.now, nodes: view.evidenceLoop.nodes };
+      ctx.tx.create(this.at(ctx.org, scope.id, "evidenceHistory/" + id), baseline);
+      ctx.tx.put(this.at(ctx.org, scope.id, "v2/evidenceBaseline"), baseline);
+      this.core.audit(ctx, "EVIDENCE_BASELINE_RECORDED", id);
+      return { id, status: "EVIDENCE_BASELINE_RECORDED", version: ctx.record!.version };
+    });
+  }
+
+  /** Reads the complete view from the caller's transaction, for consistent packets and guest views. */
+  async viewIn(scope: Scope, row: CaseRecord, reader: Reader, now: string) {
       const state = await this.files.state(reader, scope.org, scope.id);
       const [profileRow, spatial, price, documents, holds, mutation, family, superflow] = await Promise.all([
         reader.get<Profile>(this.at(scope.org, scope.id, "v2/profile")), reader.get<SpatialBody>(this.at(scope.org, scope.id, "v2/spatial")),
@@ -104,12 +267,13 @@ export class Upgrades {
       // A recorded title defect blocks every figure, whatever the heirs have said.
       const spoiled = faults.some(fault => fault.blocks);
       // No figure until a second person has read the same guidance value.
-      const evidence = price ? saleEvidence(price.sales ?? [], price.guidancePerAcreInr, now) : null;
+      const evidence = price && spatial ? saleEvidence(price.sales ?? [], price.guidancePerAcreInr, now, { village: row.material.input.parcel?.village ?? spatial.parcel?.village, landClass: spatial.soilClass }) : null;
       const calculated = spatial && price?.approvedBy && !reconciliation?.invalidKharab ? priceReadiness({ ...spatial, landClass: spatial.soilClass, ...price, localCompRatio: evidence!.ratio, nComps: evidence!.count, heirsStatus, ptclFlag: spatial.ptclGrantFlag || granted,
         existingEncumbranceInr: spatial.col11EncumbranceInr, eswathuForm11B: spatial.eswathuForm === "FORM_11B", titleDefect: spoiled }) : null;
       // Require the same minimum sample size as the original comparable-sales valuation.
       const valuationAbstention = reconciliation?.invalidKharab ? "INVALID_KHARAB_AREA" : calculated && !calculated.hardBlock && (evidence?.count ?? 0) < 5
-        ? evidence?.scattered ? "SCATTERED_COMPARABLES" : evidence?.count ? "THIN_COMPARABLES" : "NO_COMPARABLES" : null;
+        ? evidence?.scattered ? "SCATTERED_COMPARABLES" : evidence?.count ? "THIN_COMPARABLES" : "NO_COMPARABLES"
+        : calculated && !calculated.hardBlock && !price?.salesReviewedBy ? "SALES_REVIEW_REQUIRED" : null;
       const result = valuationAbstention ? null : calculated;
       // Bank routes, stamp duty and survey-office names written for Karnataka must not be shown for another state.
       const karnataka = !profile.state || profile.state === "KA";
@@ -135,18 +299,46 @@ export class Upgrades {
       const dispute = openedAt || disputed ? { log: entries, openedAt: openedAt ?? null, days: daysSince(openedAt, now),
         next: disputeNext(entries.at(-1)?.step, { boundary: Boolean(filing.boundaryDispute), mediation: gates.mediationEligible }) } : null;
       const loan = row.material.input.loanAmountPaise;
-      return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: shownFigures, complete: state.result.state === "COMPLETE",
+      const digitalTwin = buildTwin({ synthetic: this.core.config.mode === "EMULATOR" || this.core.config.mode === "HOSTED_FIXTURE",
+        parcel: row.material.input.parcel ?? spatial?.parcel, people: state.people,
+        sources: row.material.sources, documents: documents as { id: string; docType?: string; discrepancyFlags?: { code: string; severity: string }[] }[],
+        reconciliation, spatial, filing, evidence, valuationAbstention, result: shownFigures,
+        agricultural: profile.agricultural, requestedLoanInr: loan ? Number(loan) / 100 : null, bankReply: filing.bankReply,
+        updatedRecordChecked: Boolean(mutation.length), officialOutcome: mutation.length ? "Post-mutation check recorded" : null,
+        officialReference: (mutation[0] as { officialMrNumber?: string } | undefined)?.officialMrNumber ?? null });
+      const node = (id: string, kind: EvidenceNode["kind"], value: unknown): EvidenceNode => ({ id, kind, label: id, fingerprint: evidenceFingerprint(value) });
+      const nodes = [node("parcel", "PARCEL", spatial ?? null), node("family", "FAMILY", state.people.map(person => ({ token: person.displayToken, relation: person.relationToDeceased, alive: person.alive.state, minor: person.minor }))),
+        node("documents", "DOCUMENT", documents), node("filing", "FILING", filing), node("sources", "DOCUMENT", row.material.sources), node("price", "VALUATION", price ?? null),
+        node("official-outcome", "DOCUMENT", mutation)];
+      const dependencies = nodes.flatMap(input => ["RESOLUTION_PLAN", "CASE_PACKET", "SIMULATION"].map(conclusionId => ({ evidenceId: input.id, conclusionId, reason: "case evidence dependency" })));
+      const baseline = await reader.get<{ nodes: EvidenceNode[]; at: string }>(this.at(scope.org, scope.id, "v2/evidenceBaseline"));
+      const history = await reader.list<{ id: string; version: number; at: string }>(this.at(scope.org, scope.id, "evidenceHistory"), { limit: 100 });
+      const evidenceLoop = { nodes, dependencies, baselineAt: baseline?.at ?? null, history: history.map(item => ({ id: item.id, version: item.version, at: item.at })),
+        impact: baseline ? evidenceImpact(baseline.nodes, nodes, dependencies) : null, requiresBaseline: !baseline };
+      const closureHistory = await reader.list<{ id: string; at: string; evidenceDigest: string; officialReference: string }>(this.at(scope.org, scope.id, "v2/closureHistory"), { limit: 50 });
+      const latestClosure = [...closureHistory].sort((a, b) => b.at.localeCompare(a.at))[0];
+      const closureReview = latestClosure ? { id: latestClosure.id, at: latestClosure.at,
+        status: latestClosure.evidenceDigest === digest(nodes) && digitalTwin.closure.status === "READY_FOR_HUMAN_CLOSURE" && state.result.state === "COMPLETE" ? "CURRENT" : "STALE" } : null;
+      const sourceReviews = await reader.list<{ id: string; decision: string; caseEvidence?: { id: string; digest: string }[] }>(
+        orgPath(scope.org) + "/sharedSourceReviews", { filters: [["caseIds", "array-contains", scope.id]], limit: 100 });
+      const collectiveCaseAlerts = sourceReviews.map(review => ({
+        reviewId: review.id, decision: review.decision,
+        status: review.caseEvidence?.find(item => item.id === scope.id)?.digest === digest({ parcel: row.material.input.parcel, sources: row.material.sources }) ? "CURRENT" : "RECHECK_SOURCE",
+      }));
+      const cultivation = await reader.list<{ reportedBy: string; asOf: string; description: string; source: string }>(this.at(scope.org, scope.id, "v2/cultivation"), { limit: 100 });
+      return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: shownFigures, complete: state.result.state === "COMPLETE", digitalTwin, evidenceLoop,
+        cultivation: cultivationHistory(cultivation), valuationRange: valuationRange(shownFigures ?? {}, evidence?.count ?? 0, valuationAbstention),
+        closureReview, collectiveCaseAlerts,
         valuationAbstention, buyout: null, gates, dispute, partition: partitionRow ? { parts: partitionRow.parts, check: partitionCheck(partitionRow.parts, land, living) } : null, landGuntas: +land.toFixed(2),
         next: nextSteps({ frozen: state.freezes.some(freeze => !freeze.liftedAt), disputed, blocked: spoiled, reasons: state.result.reasons,
           papersMissing: checklist(filing).papers.filter(item => !item.done && !["registrable", "ptclPermission", "minorCourtOrder", "akarbandTippan"].includes(item.code)).length,
-          priceWaiting: Boolean(price && !price.approvedBy), ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
+          priceWaiting: Boolean(price && (!price.approvedBy || ((evidence?.count ?? 0) >= 5 && !price.salesReviewedBy))), ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
         jurisdiction: jurisdiction({ ...(profile.state ? { state: profile.state } : {}), ...(family?.answers.religion ? { religion: family.answers.religion } : {}), scheduledTribe: Boolean(profile.scheduledTribe), agricultural: profile.agricultural }),
         digipin: spatial?.dishaankGpsPin ? digipin(spatial.dishaankGpsPin.lat, spatial.dishaankGpsPin.lng) : null,
         elapsed: { form21: daysSince(filing.form21Date, now), order: daysSince(filing.orderDate, now) }, documents, holds, postMutation: mutation, superflow: superflow ?? null, disclaimer,
         filing, checklist: checklist(filing), exceptions: faults, heirs, limits, treeMismatch: treeMismatch(filing, state.people.length),
         priceWarnings: priceWarnings({ agricultural: profile.agricultural, ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
         transferCost: karnataka && figures && !figures.hardBlock && figures.realizableMidInr ? transferCost(figures.realizableMidInr) : null };
-    }, staff);
   }
 
   async profile(scope: Scope, request: WriteInput, input: Profile) {
@@ -196,9 +388,10 @@ export class Upgrades {
       if (indexPath && !sharing.includes(scope.id)) ctx.tx.put(indexPath, { id: hash, caseIds: [...sharing, scope.id].slice(-50) });
       ctx.tx.put(this.at(ctx.org, scope.id, "v2/spatial"), { id: "spatial", ...input });
       // The second person approved a rate for this land. Change the land and it must be approved again.
-      if (price?.approvedBy && canonical({ ...before }) !== canonical({ id: "spatial", ...input })) {
+      if (price && canonical({ ...before }) !== canonical({ id: "spatial", ...input })) {
         const again = { ...price };
         delete again.approvedBy;
+        delete again.salesReviewedBy;
         delete again.capInr;
         ctx.tx.put(this.at(ctx.org, scope.id, "v2/price"), again);
       }
@@ -232,7 +425,7 @@ export class Upgrades {
   }
 
   /** The second person types the value they read themselves. Under 10% apart passes, 10 to 20% needs a central reviewer, more is refused. */
-  async approvePrice(scope: Scope, request: WriteInput, input: { guidancePerAcreInr: number }) {
+  async approvePrice(scope: Scope, request: WriteInput, input: { guidancePerAcreInr: number; salesReviewed?: boolean }) {
     return this.write(scope, request, ["REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
       const path = this.at(ctx.org, scope.id, "v2/price");
       const price = await ctx.tx.get<PriceBody & { enteredBy?: string }>(path);
@@ -242,7 +435,7 @@ export class Upgrades {
       if (gap > 0.2) throw block("GUIDANCE_VALUES_DIFFER");
       if (gap >= 0.1 && ctx.member.role !== "CENTRAL_REVIEWER") throw block("CENTRAL_REVIEW_REQUIRED");
       // The lower of the two readings is used.
-      ctx.tx.put(path, { ...price, guidancePerAcreInr: Math.min(price.guidancePerAcreInr, input.guidancePerAcreInr), approvedBy: ctx.member.uid });
+      ctx.tx.put(path, { ...price, guidancePerAcreInr: Math.min(price.guidancePerAcreInr, input.guidancePerAcreInr), approvedBy: ctx.member.uid, ...(input.salesReviewed ? { salesReviewedBy: ctx.member.uid } : {}) });
       return { id: "price", status: "PRICE_APPROVED" };
     });
   }
@@ -347,35 +540,35 @@ export class Upgrades {
 
   // ---------- Sealed dossiers ----------
   async dossier(scope: Scope, request: WriteInput, type: PackType) {
-    const view = await this.view(scope);
-    const extra = await this.core.read(scope, async (_row, reader) => ({ state: await this.files.state(reader, scope.org, scope.id),
-      attempts: await reader.list<{ id: string; personId: string; channel: string; outcome: string; scheduledAt: string }>(this.at(scope.org, scope.id, "attempts"), { limit: 200 }) }), staff);
-    const { state } = extra;
-    const token = new Map(state.people.map(person => [person.id, person.displayToken]));
-    const shielded = new Set(state.people.filter(person => person.protected && !person.duressAt).map(person => person.id));
-    const sure = new Map(view.heirs.map(heir => [heir.token, heir.assurance]));
-    const heirs = state.people.map(person => ({ token: person.displayToken, status: person.duressAt ? "PENDING_PRIVATE_CONFIRMATION" : person.protected ? "PROTECTED" : person.contactStatus, assurance: sure.get(person.displayToken) ?? "" }));
-    const count = (status: string) => state.people.filter(person => person.contactStatus === status).length;
-    const disputed = count("HEARD_DISPUTED") + count("OBJECTION_PENDING");
-    const payload = {
-      type, caseCode: digest([scope.org, scope.id]).slice(0, 12), readiness: state.result.state,
-      // Reasons name heirs by token, never by an internal id.
-      reasons: [...new Set(state.result.reasons.map(reason => reason.split(":").map(part => token.get(part) ?? part).join(":")))], heirs,
-      outreach: extra.attempts.filter(row => !shielded.has(row.personId)).map(row => ({ token: token.get(row.personId) ?? "", channel: row.channel, outcome: row.outcome, at: row.scheduledAt })).slice(0, 80),
-      ...(type === "VAO_POUTHI" ? { documents: view.documents, land: view.reconciliation } : {}),
-      ...(type === "BANK_COLLATERAL" ? { documents: view.documents, land: view.reconciliation, price: view.complete || view.result?.hardBlock ? view.result : null,
-        valuationAbstention: view.valuationAbstention,
-        guidanceSource: view.complete && !view.result?.hardBlock ? view.price?.guidanceSource ?? null : null,
-        sales: view.complete && !view.result?.hardBlock ? view.price?.sales ?? [] : [],
-        evidence: view.complete && !view.result?.hardBlock ? view.evidence : null } : {}),
-      ...(type === "DLSA_APPEAL" ? { mediation: { eligible: view.gates.mediationEligible, reasons: view.gates.mediationBlockReasons }, postMutation: view.postMutation,
-        appealNote: "Section 136(2) appeal to the Assistant Commissioner: the upgrade specification gives a 60-day window. LiRA does not count days; confirm the last date with DLSA." } : {}),
-      ...(type === "ADVOCATE_EXCEPTION" ? { documents: view.documents, land: view.reconciliation, checklist: view.checklist, exceptions: view.exceptions } : {}),
-      ...(type === "VAO_POUTHI" ? { checklist: view.checklist } : {}),
-      limits: view.limits,
-      disclaimer,
-    };
     return this.core.write(scope, request, { roles: staff, case: scope.id }, async ctx => {
+      const view = await this.viewIn(scope, ctx.record!, ctx.tx, ctx.now);
+      const extra = { state: await this.files.state(ctx.tx, scope.org, scope.id),
+        attempts: await ctx.tx.list<{ id: string; personId: string; channel: string; outcome: string; scheduledAt: string }>(this.at(scope.org, scope.id, "attempts"), { limit: 200 }) };
+      const { state } = extra;
+      const token = new Map(state.people.map(person => [person.id, person.displayToken]));
+      const shielded = new Set(state.people.filter(person => person.protected && !person.duressAt).map(person => person.id));
+      const sure = new Map(view.heirs.map(heir => [heir.token, heir.assurance]));
+      const heirs = state.people.map(person => ({ token: person.displayToken, status: person.duressAt ? "PENDING_PRIVATE_CONFIRMATION" : person.protected ? "PROTECTED" : person.contactStatus, assurance: sure.get(person.displayToken) ?? "" }));
+      const count = (status: string) => state.people.filter(person => person.contactStatus === status).length;
+      const disputed = count("HEARD_DISPUTED") + count("OBJECTION_PENDING");
+      const payload = {
+        type, caseCode: digest([scope.org, scope.id]).slice(0, 12), readiness: state.result.state,
+        // Reasons name heirs by token, never by an internal id.
+        reasons: [...new Set(state.result.reasons.map(reason => reason.split(":").map(part => token.get(part) ?? part).join(":")))], heirs,
+        outreach: extra.attempts.filter(row => !shielded.has(row.personId)).map(row => ({ token: token.get(row.personId) ?? "", channel: row.channel, outcome: row.outcome, at: row.scheduledAt })).slice(0, 80),
+        ...(type === "VAO_POUTHI" ? { documents: view.documents, land: view.reconciliation } : {}),
+        ...(type === "BANK_COLLATERAL" ? { documents: view.documents, land: view.reconciliation, price: view.complete || view.result?.hardBlock ? view.result : null,
+          valuationAbstention: view.valuationAbstention,
+          guidanceSource: view.complete && !view.result?.hardBlock ? view.price?.guidanceSource ?? null : null,
+          sales: view.complete && !view.result?.hardBlock ? view.price?.sales ?? [] : [],
+          evidence: view.complete && !view.result?.hardBlock ? view.evidence : null } : {}),
+        ...(type === "DLSA_APPEAL" ? { mediation: { eligible: view.gates.mediationEligible, reasons: view.gates.mediationBlockReasons }, postMutation: view.postMutation,
+          appealNote: "Section 136(2) appeal to the Assistant Commissioner: the upgrade specification gives a 60-day window. LiRA does not count days; confirm the last date with DLSA." } : {}),
+        ...(type === "ADVOCATE_EXCEPTION" ? { documents: view.documents, land: view.reconciliation, checklist: view.checklist, exceptions: view.exceptions } : {}),
+        ...(type === "VAO_POUTHI" ? { checklist: view.checklist } : {}),
+        limits: view.limits,
+        disclaimer,
+      };
       const chainPath = this.at(ctx.org, scope.id, "v2/chain");
       const previous = await ctx.tx.get<{ hash: string }>(chainPath);
       const hash = sealOf(payload, previous?.hash ?? "");
@@ -387,7 +580,7 @@ export class Upgrades {
         hasCoercionShieldActive: shielded.size > 0, valuationHardBlocked: Boolean(type === "BANK_COLLATERAL" && view.result?.hardBlock), sealedAtIST,
         bsaPartACustodianRole: ctx.member.role, bsaPartBSystemNode: "lira-" + this.core.config.mode, disclaimer,
       });
-      ctx.tx.put("verificationCases/" + hash, { org: ctx.org, caseId: scope.id });
+      ctx.tx.put("verificationCases/" + hash, { org: ctx.org, caseId: scope.id, evidenceBinding: await evidenceBinding(ctx.tx, ctx.org, ctx.record!) });
       ctx.tx.put(chainPath, { id: "chain", hash, at: ctx.now });
       this.core.audit(ctx, "DOSSIER_SEALED", hash.slice(0, 32));
       return { id: hash.slice(0, 32), status: "DOSSIER_SEALED", version: ctx.record!.version,
@@ -403,13 +596,15 @@ export class Upgrades {
 
   /** The seal proves what was true then; this says what is true now. */
   private async liveStatus(hash: string, sealedHeirs: number) {
-    const link = await this.core.store.get<{ org: string; caseId: string }>("verificationCases/" + hash);
+    const link = await this.core.store.get<{ org: string; caseId: string; evidenceBinding?: string }>("verificationCases/" + hash);
     if (!link) return null;
     return this.core.store.transaction(async tx => {
+      const row = await tx.get<CaseRecord>(casePath(link.org, link.caseId));
       const state = await this.files.state(tx, link.org, link.caseId);
       const chain = await tx.get<{ at: string }>(this.at(link.org, link.caseId, "v2/chain"));
       if (state.freezes.some(freeze => !freeze.liftedAt)) return "FROZEN";
       if (state.people.some(person => person.contactStatus === "HEARD_DISPUTED" || person.contactStatus === "OBJECTION_PENDING")) return "SUPERSEDED_BY_OBJECTION";
+      if (!row || !link.evidenceBinding || link.evidenceBinding !== await evidenceBinding(tx, link.org, row)) return "CHANGED_SINCE_SEALED";
       // Silence is never shown as "nothing wrong": only a file that is complete today can be relied on.
       if (!state.rules || state.people.length !== sealedHeirs) return "CHANGED_SINCE_SEALED";
       const listed = new Set(state.rules.contactList.map(row => row.personId));

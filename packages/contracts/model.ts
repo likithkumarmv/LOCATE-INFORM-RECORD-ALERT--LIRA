@@ -195,7 +195,8 @@ export type AttemptChannel = typeof attemptChannels[number];
 export type AttemptOutcome = typeof attemptOutcomes[number];
 export interface ContactAttempt {
   id: string; personId: string; channel: AttemptChannel; preConsent: boolean;
-  scheduledAt: string; startedAt?: string; endedAt?: string; providerRefHash?: string; outcome: AttemptOutcome;
+  scheduledAt: string; startedAt?: string; endedAt?: string; providerRefHash?: string; providerRefCipher?: string; outcome: AttemptOutcome;
+  smsReconciledAt?: string; lateSmsOutcome?: "DELIVERED" | "UNDELIVERED"; lateSmsOutcomeAt?: string;
   visit?: { operatorUid: string; geoHash: string; photoSha256: string; heirCodeOk: boolean };
   contactPointId?: string; costPaise: number;
   dpdp?: { noticeVersion: string; language: string; at: string; purposeCodes: string[] }; simulated?: boolean;
@@ -248,7 +249,7 @@ export interface Freeze { id: string; caseId: string; by: "HEIR" | "VA" | "DLSA"
 // ---------- Flags, referrals, money ----------
 export interface Flag {
   id: string; kind: PersonFlag; raisedBy: "RULES" | "OBJECTOR_AGENT" | "STAFF" | "AGENT"; persons: string[]; evidence: Pointer[];
-  closedBy?: [string, string]; closeReason?: string; createdAt: string;
+  closedBy?: [string, string]; closeReason?: string; createdAt: string; sameDayKey?: string;
 }
 export interface Referral {
   id: string; personId: string; to: "DLSA" | "TAHSILDAR" | "RI" | "ADVOCATE_PANEL" | "ONE_STOP_CENTRE";

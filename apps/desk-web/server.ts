@@ -20,6 +20,8 @@ import { StoreTaskQueue } from "../api/adapters/tasks.js";
 import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telephony/bolna.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
 import { TwilioTelephony, twiml } from "../api/adapters/telephony/twilio.js";
+import { automaticProcessor } from "./automatic.js";
+import { trialInterviewAllowed } from "./trialInterview.js";
 import { MockPhone, type Persona } from "../mock-phone/index.js";
 import { callerIp, createGuard, puzzled } from "./guard.js";
 import { demoOrg, demoPassword, seed } from "../../fixtures/seed.js";
@@ -102,6 +104,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   }
 
   const hook = (path: string, payload: object) => app.inject({ method: "POST", url: "/v1/telephony/fake/" + path, headers: { "x-lira-webhook-token": config.webhookToken }, payload });
+  const smsHook = (payload: object) => app.inject({ method: "POST", url: "/v1/sms/fake/status", headers: { "x-lira-webhook-token": config.webhookToken }, payload });
   let syncing = false;
   /** Ends calls that are over. Bolna is asked for its result here; Twilio has already sent each key press. */
   async function syncCalls() {
@@ -133,8 +136,19 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   /** Twilio's callbacks. The signature, made with the account's auth token, is what lets them in. */
   async function twilioHook(phone: TwilioTelephony, step: string, request: IncomingMessage, response: ServerResponse) {
     const form = new URLSearchParams((await body(request)).toString());
-    if (!phone.signed(request.url!, form, String(request.headers["x-twilio-signature"] ?? ""))) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
     const attemptToken = new URL(request.url!, "http://desk.invalid").searchParams.get("call") ?? "";
+    const signature = String(request.headers["x-twilio-signature"] ?? "");
+    if (!phone.signed(request.url!, form, signature)) {
+      // Observed trial voice fetches omit signatures. Only an explicitly enrolled synthetic test may use a
+      // short-lived capability bound to the call SID returned by authenticated Twilio call creation.
+      const test = !signature && config.mode === "HOSTED_FIXTURE" && ["voice", "gather"].includes(step) && /^[A-Za-z0-9_-]{32,128}$/.test(attemptToken)
+        ? await store.get<{ callSid: string; expiresAt: string; synthetic: boolean }>("trialInterviewAuthorizations/" + attemptToken) : undefined;
+      if (!trialInterviewAllowed({ signature, mode: config.mode, step, token: attemptToken, test, now: new Date().toISOString(),
+        callSid: form.get("CallSid") ?? "", accountSid: form.get("AccountSid") ?? "", expectedAccountSid: config.twilio?.accountSid,
+        allowed: config.twilio?.allowed ?? [], to: form.get("To") ?? "" })) {
+        throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+      }
+    }
     const call = phone.live.find(item => item.attemptToken === attemptToken);
     if (step === "status") {
       const status = form.get("CallStatus") ?? "failed";
@@ -157,6 +171,19 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     if (call) call.prompt = prompt;
     const action = config.twilio!.publicUrl + "/desk/twilio/gather?call=" + encodeURIComponent(attemptToken);
     return reply(response, 200, "text/xml; charset=utf-8", twiml(prompt, action, call?.answers, phone, call?.language, call?.family));
+  }
+
+  /** Twilio delivery receipts are signed; interim states do not close a message that may still be delivered. */
+  async function twilioSmsHook(phone: TwilioTelephony, request: IncomingMessage, response: ServerResponse) {
+    const form = new URLSearchParams((await body(request)).toString());
+    if (!phone.signed(request.url!, form, String(request.headers["x-twilio-signature"] ?? ""))) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+    const attemptToken = new URL(request.url!, "http://desk.invalid").searchParams.get("attempt") ?? "";
+    const providerStatus = form.get("MessageStatus") ?? "";
+    if (providerStatus === "delivered" || providerStatus === "undelivered" || providerStatus === "failed") {
+      const result = await smsHook({ attemptToken, status: providerStatus === "delivered" ? "delivered" : "undelivered" });
+      if (result.statusCode >= 300) throw new LiRAError(404, "NOT_FOUND");
+    }
+    return json(response, 200, { ok: true });
   }
 
   const guard = createGuard();
@@ -222,10 +249,18 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
-    if (request.url?.startsWith("/pay/")) return payPage(request, response);
+    const host = request.headers.host ?? "";
+    const known = hosted ? config.hosts.includes(host) : /^(127\.0\.0\.1|localhost):\d{1,5}$/.test(host);
+    if (!known) return json(response, 403, { error: { code: "INVALID_INGRESS" } });
+    if (hosted && request.headers["x-forwarded-proto"] === "http") {
+      response.writeHead(308, { location: "https://" + host + (request.url ?? "/") });
+      return response.end();
+    }
+    if (request.url?.startsWith("/pay/")) { guard.limit("pay:all", 300); return payPage(request, response); }
     // Before the browser checks: Twilio is not a browser, and every one of these requests must be signed.
     const callback = /^\/desk\/twilio\/(voice|gather|status)\?/.exec(request.url ?? "");
     if (twilio && callback && request.method === "POST") return twilioHook(twilio, callback[1]!, request, response);
+    if (twilio && /^\/desk\/twilio\/sms\?/.test(request.url ?? "") && request.method === "POST") return twilioSmsHook(twilio, request, response);
     if (twilio && request.url === "/desk/twilio/inbound" && request.method === "POST") {
       const form = new URLSearchParams((await body(request)).toString());
       if (!twilio.signed(request.url, form, String(request.headers["x-twilio-signature"] ?? ""))) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
@@ -237,27 +272,21 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     const clip = twilio?.recording(/^\/desk\/twilio\/audio\/([0-9a-f]{32})\.wav$/.exec(request.url ?? "")?.[1] ?? "");
     if (clip && request.method === "GET") return reply(response, 200, "audio/wav", clip);
     // Loopback names only, so a hostile web page cannot reach the desk through DNS rebinding or a cross-site post.
-    const host = request.headers.host ?? "";
-    const known = hosted ? config.hosts.includes(host) : /^(127\.0\.0\.1|localhost):\d{1,5}$/.test(host);
-    if (!known || (request.headers.origin && request.headers.origin !== (hosted && !loopbackHost(host) ? "https://" : "http://") + host)) {
+    if (request.headers.origin && request.headers.origin !== (hosted && !loopbackHost(host) ? "https://" : "http://") + host) {
       return json(response, 403, { error: { code: "INVALID_INGRESS" } });
     }
-    // Plain http never carries a password or a record.
-    if (hosted && request.headers["x-forwarded-proto"] === "http") {
-      response.writeHead(308, { location: "https://" + host + (request.url ?? "/") });
-      return response.end();
-    }
     const url = new URL(request.url ?? "/", "http://desk.invalid");
+    if (request.method === "GET" && (url.pathname === "/v1/health/live" || url.pathname === "/api/health")) return json(response, 200, { status: "ok", mode: config.mode, timestamp: new Date().toISOString() });
     const ip = callerIp(request, hosted);
     if (request.method === "GET" && url.pathname === "/desk/challenge") { guard.limit("puzzle:" + ip, 60); return json(response, 200, guard.puzzle()); }
     // The router decodes %6C and friends, so the guards must look at the same path the router will.
     let asked = url.pathname;
     try { asked = decodeURIComponent(asked); } catch { /* a broken escape reaches no route */ }
-    if (request.method === "GET" && asked.startsWith("/v1/public/")) guard.limit("get:" + ip, 120);
+    if (request.method === "GET" && asked.startsWith("/v1/public/")) { guard.limit("get:" + ip, 120); guard.limit("public:get:all", 6000); }
     if (request.method === "POST") {
       if (url.pathname === "/desk/login") { guard.limit("login:" + ip, 10); guard.limit("login:all", 300); }
       if (url.pathname === "/desk/reset") { guard.limit("reset:" + ip, 3); guard.limit("reset:all", 30, 60); }
-      if (asked.startsWith("/v1/public/")) guard.limit("post:" + ip, 30);
+      if (asked.startsWith("/v1/public/")) { guard.limit("post:" + ip, 30); guard.limit("public:post:all", 1200); }
       if (puzzled.includes(asked)) guard.proof(request.headers["x-lira-proof"]);
     }
     const method = request.method === "POST" || request.method === "PATCH" ? request.method : "GET";
@@ -291,16 +320,15 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       return json(response, 200, { uid: await addStaff(store, accounts, emailFrom(given.email), given.role as StaffRole, by) });
     }
     if (method === "POST" && (url.pathname === "/desk/calls" || url.pathname === "/desk/calls/sync")) {
-      if (canCall) await caller(request);
-      else await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
+      await caller(request);
       return json(response, 200, url.pathname === "/desk/calls" ? await playCalls() : await syncCalls());
     }
     if (url.pathname === "/v1/internal/cron/tick" && request.method === "POST") {
       const given = Buffer.from(String(request.headers["x-cron-secret"] ?? "")), expected = Buffer.from(config.cronSecret ?? "");
       if (!expected.length || given.length !== expected.length || !timingSafeEqual(given, expected)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
+      await syncCalls();
       return json(response, 200, { ran: await runDue() });
     }
-    if (url.pathname === "/v1/health/live" || url.pathname === "/api/health") return json(response, 200, { status: "ok", mode: config.mode, timestamp: new Date().toISOString() });
     // Lyzr calls back with its own secret, checked by the API.
     const lyzrHook = /^\/v1\/webhooks\/lyzr\/superflow-(resolved|fraud-hold)$/.test(url.pathname) && request.method === "POST";
     // Only staff and public routes: webhooks and internal task delivery are not reachable from the browser.
@@ -324,7 +352,11 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   const payServer = createServer((request, response) => {
     payPage(request, response).catch(() => { if (!response.headersSent) json(response, 500, { error: { code: "INTERNAL_ERROR" } }); });
   });
-  return { server, payServer, close: async () => { server.closeAllConnections(); server.close(); payServer.closeAllConnections(); payServer.close(); await app.close(); } };
+  // Hosted live providers process due work without a browser or a button. The durable queue owns task leases.
+  const processor = hosted && real ? automaticProcessor(async () => { await syncCalls(); await runDue(); },
+    () => console.error("Automatic contact processing needs retry; queued work is retained")) : undefined;
+  if (processor) server.once("listening", () => { void processor.tick(); });
+  return { server, payServer, close: async () => { processor?.stop(); server.closeAllConnections(); server.close(); payServer.closeAllConnections(); payServer.close(); await app.close(); } };
 }
 
 if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
@@ -353,9 +385,9 @@ if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
   // Open to the network only when a public host name is allowed.
   const online = hosted && !config.hosts.every(loopbackHost);
   const lan = online ? undefined : Object.entries(networkInterfaces()).filter(([name]) => !/vEthernet|WSL|Virtual|VMware|Docker/i.test(name)).flatMap(([, list]) => list ?? []).find(item => item.family === "IPv4" && !item.internal && /^(192\.168|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(item.address))?.address;
-  if (lan) config.testPayBase = "http://" + lan + ":" + (port + 1);
+  if (lan && !online) config.testPayBase = "http://" + lan + ":" + (port + 1);
   const desk = await createDesk({ config, store: firebase.store, auth: firebase.tokenAuth, accounts });
-  if (lan) desk.payServer.listen(port + 1, lan);
+  if (lan && !online) desk.payServer.listen(port + 1, lan);
   desk.server.listen(port, online ? "0.0.0.0" : "127.0.0.1", () => console.log("\nLiRA staff desk on " + (online ? "port " + port : "http://127.0.0.1:" + port) + "\nPress Ctrl+C to stop."));
   const stop = () => { void desk.close().then(() => deleteApp(firebase.app)); };
   process.once("SIGINT", stop);

@@ -42,6 +42,10 @@ export function nextAction(input: { person: Person; attempts: ContactAttempt[]; 
   const { person, attempts, hasNumber } = input;
   const settings = input.settings ?? defaultLadder;
   if (person.dnc || person.heardAt || finished.includes(person.contactStatus) || person.alive.state === "DEATH_VERIFIED" || !person.ladder) return { kind: "STOP" };
+  // A timeout or process restart can leave provider acceptance unknown. A reviewer must reconcile it before another call is planned.
+  if (attempts.some(attempt => (attempt.channel === "PUSH_CALL" || attempt.channel === "CALLBACK") && attempt.startedAt && !attempt.endedAt)) return { kind: "CALLBACK_ONLY" };
+  // A committed SMS may have been accepted even when the process failed before recording the provider response.
+  if (attempts.some(attempt => attempt.channel === "SMS_HEADSUP" && attempt.startedAt && !attempt.endedAt && !attempt.providerRefHash)) return { kind: "CALLBACK_ONLY" };
   if (person.ladder.handedOffAt) return { kind: "CALLBACK_ONLY" };
   if (person.ladder.spentPaise >= settings.costCapPaise) return { kind: "HANDOFF_NEUTRAL_FUND" };
   const start = person.ladder.startedAt;

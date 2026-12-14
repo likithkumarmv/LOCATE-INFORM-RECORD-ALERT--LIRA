@@ -10,9 +10,10 @@ import type { Printer } from "../../packages/reporting/print.js";
 import { words } from "../../packs/karnataka.js";
 import { casePath, Core, orgPath, pathFor, type Context, type Identity, type PageInput, type Scope, type WriteInput } from "./core.js";
 import { digest, withoutStorage } from "./integrity.js";
+import { evidenceBinding } from "./evidenceBinding.js";
 
 type Projection = ReturnType<typeof packetProjection>;
-interface StoredProposal extends Proposal { projection?: Projection }
+interface StoredProposal extends Proposal { projection?: Projection; evidenceBinding?: string }
 interface Packet { id: string; contentHash: string; projection: Projection; approvalId: string; issuedAt: string; localReceipt: { kind: "LOCAL_DESK_RECEIPT"; issuedAt: string; recordId: string; locale: Locale; label: string } }
 type HandoffContext = Pick<Context, "org" | "now" | "record"> & { tx: Reader };
 
@@ -73,6 +74,7 @@ export class Effects {
     if (proposal.expiresAt <= ctx.now) throw block("APPROVAL_EXPIRED");
     if (proposal.caseId !== row.id || proposal.revision !== row.revision ||
       proposal.purpose !== row.material.input.purpose || proposal.locality !== row.material.input.locality) throw block("APPROVAL_REVISION_STALE");
+    if (!proposal.evidenceBinding || proposal.evidenceBinding !== await evidenceBinding(ctx.tx, ctx.org, row)) throw block("APPROVAL_EVIDENCE_STALE");
     const pack = await this.freshPack(ctx.tx, ctx.org, row, ctx.now);
     if (pack.version !== proposal.packVersion) throw block("APPROVAL_PACK_STALE");
     this.allowed(row, pack, proposal, ctx.now);
@@ -96,7 +98,7 @@ export class Effects {
           this.valuationReleasable(valuation, row, pack, ctx.now) ? withoutStorage(valuation) : undefined;
         projection = packetProjection(row, pack, help, ctx.now, input.audience as Projection["audience"], currentValue, pack.synthetic);
       }
-      const data = { id, caseId: row.id, revision: row.revision, packVersion: pack.version, proposer: scope.uid,
+      const data = { id, evidenceBinding: await evidenceBinding(ctx.tx, ctx.org, row), caseId: row.id, revision: row.revision, packVersion: pack.version, proposer: scope.uid,
         kind: input.kind, audience: input.audience, questionCode: input.questionCode,
         purpose: row.material.input.purpose, locality: row.material.input.locality, createdAt: ctx.now,
         expiresAt: new Date(Date.parse(ctx.now) + (input.expiresMinutes ?? 60) * 60_000).toISOString(),
@@ -128,9 +130,10 @@ export class Effects {
       const page = await this.core.page<StoredProposal>(tx, path + "/proposals", input,
         digest([scope.org, scope.id, scope.uid, member.role, "case-records"]), now, undefined, "createdAt", proposal => proposal.createdAt);
       const pack = page.rows.length ? await this.core.pack(tx, scope.org, row.material.input.locality, now) : undefined;
+      const fingerprint = page.rows.length ? await evidenceBinding(tx, scope.org, row) : undefined;
       const items = await Promise.all(page.rows.map(async proposal => {
         const approval = await tx.get<Approval>(path + "/approvals/" + proposal.id);
-        const historical = row.revision !== proposal.revision;
+        const historical = row.revision !== proposal.revision || !proposal.evidenceBinding || proposal.evidenceBinding !== fingerprint;
         const metadata = { id: proposal.id, kind: proposal.kind, audience: proposal.audience, revision: proposal.revision,
           historical, createdAt: proposal.createdAt, expiresAt: proposal.expiresAt, decision: approval?.decision ?? "PENDING",
           decidedAt: approval?.decidedAt ?? null, decisionReason: approval?.reason ?? null,
@@ -146,8 +149,9 @@ export class Effects {
         if (proposal.audience === "STAFF_REVIEW" && member.role !== "REVIEWER") return metadata;
         const packet = await tx.get<Packet>(path + "/packets/" + proposal.id);
         if (!packet || (packet.projection?.audience === "STAFF_REVIEW" && member.role !== "REVIEWER")) return metadata;
+        const currentEvidence = Boolean(proposal.evidenceBinding && proposal.evidenceBinding === fingerprint);
         return { ...metadata, packet: { id: packet.id, issuedAt: packet.issuedAt, contentHash: packet.contentHash,
-          status: pack && packetIntact(packet, proposal.id) && this.packetCurrent(packet, row, pack, now) ? "AVAILABLE" : "REVIEW_REQUIRED" } };
+          status: currentEvidence && pack && packetIntact(packet, proposal.id) && this.packetCurrent(packet, row, pack, now) ? "AVAILABLE" : "REVIEW_REQUIRED" } };
       }));
       return { items, cursor: page.cursor, readyAt: page.readyAt };
     });
@@ -298,6 +302,7 @@ export class Effects {
       const prior = await ctx.tx.get<Packet>(path);
       if (prior) {
         if (!packetIntact(prior, id)) throw block("PACKET_INTEGRITY_MISMATCH");
+        await this.validate(ctx, approval.proposal, approval.reviewer);
         return { id, status: "ISSUED_ADVISORY", digest: prior.contentHash };
       }
       await this.validate(ctx, approval.proposal, approval.reviewer);
@@ -327,6 +332,9 @@ export class Effects {
       const packet = await tx.get<Packet>(casePath(scope.org, scope.id) + "/packets/" + id);
       if (!packet || (packet.projection?.audience === "STAFF_REVIEW" && member.role !== "REVIEWER")) throw hidden();
       if (!packetIntact(packet, id)) throw block("PACKET_INTEGRITY_MISMATCH");
+      const approval = await tx.get<Approval>(casePath(scope.org, scope.id) + "/approvals/" + id);
+      const binding = (approval?.proposal as StoredProposal | undefined)?.evidenceBinding;
+      if (!binding || binding !== await evidenceBinding(tx, scope.org, row)) throw block("PACKET_REVIEW_REQUIRED");
       if (!this.packetCurrent(packet, row, await this.freshPack(tx, scope.org, row, now), now)) throw block("PACKET_REVIEW_REQUIRED");
       return withoutStorage(packet);
     });

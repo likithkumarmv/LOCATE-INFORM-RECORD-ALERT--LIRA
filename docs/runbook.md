@@ -1,5 +1,7 @@
 # LiRA operations and data policy
 
+For an outreach SMS whose provider acceptance is unknown, the desk shows an uncertain delivery after two minutes. A central reviewer checks the provider records and records delivered, undelivered or not sent. LiRA does not automatically resend the message, because the provider may already have accepted it. For heads-up messages, the next ladder step waits for a provider receipt or reviewer reconciliation. An application restart or lost provider response may leave this check pending.
+
 ## Runtime profiles
 
 | Profile | Case authority | Inputs |

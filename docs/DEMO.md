@@ -1,5 +1,7 @@
 # LiRA staff app: run and demo
 
+For the current hackathon presentation without outreach, use [HACKATHON.md](HACKATHON.md) and run `npm run demo:hackathon`. The original walkthrough below includes a separate notification workflow.
+
 Everything here is free and runs on your own computer. No account, no card, no real keys.
 
 ## Run
@@ -22,6 +24,12 @@ Run `npm run demo:heirs` from the repository root. The walkthrough creates a fic
 
 For the visual walkthrough below, start the staff app in advance and rehearse the role changes. The local case list resets when the app stops.
 
+To prepare one fictional case for the graphical walkthrough, keep `npm run desk:web` running and run `npm run demo:web:seed` in another terminal. The command requires the local emulator and simulated calls. It creates a family, contact records and a survey mismatch, runs simulated outreach and records a not-reached decision with two roles. It checks that the file is incomplete and the price range is withheld because there are no comparable sales. It prints a link to the case's Land & price tab. Sign in as the local operator above, then open that link. Each run creates a fresh fictional case. If the command fails partway, its partial case remains in the emulator. Stop and restart the emulator to clear practice data.
+
+On the case page, show Overview for the incomplete heir record and the next action, then Land & price for the two recorded extents and the price abstention. Outreach shows simulated contacts and the not-reached decision. Switch between Kannada and English with the language button. The staff-app walkthrough below covers submission and the VA packet.
+
+The Land & price tab now opens with the Land Rights Digital Twin. Its source trail and contradictions are derived from the saved fictional case. Select a goal and a hypothetical change, then press **Compare scenarios**. The two columns show the current and changed review steps. The changed column is a read-only simulation. The **Reverse resolution** steps are the ordered actions under each column. Run `npm run benchmark:digital-twin` for synthetic comparable-sale checks. OCR accuracy is reported only when `LIRA_OCR_GEMINI_KEY` is configured and the synthetic image is actually read. This benchmark does not establish accuracy on real or handwritten records.
+
 ## Staff app walkthrough
 
 Use only made-up numbers. The last digit decides what the fake phone does: 3 no answer, 4 says someone is missing, 5 disputes, any other confirms.
@@ -42,7 +50,7 @@ Also worth showing: "Public pages" (no sign-in), the Reach report (central revie
 
 ## What to say honestly
 
-- SMS, payments and the government office are **simulated**. Voice calls are real only when Bolna is set up, and only to verified numbers; otherwise they are simulated too.
+- SMS and voice are simulated by default. Live Twilio SMS requires the approved template configuration in [TWILIO.md](TWILIO.md), and live calls require Twilio or Bolna with verified numbers. Payments and the government office are simulated.
 - It is not a title certificate or legal notice.
 - The Kannada wording has not been checked by a native reader.
 - `npm run desk:web` runs locally with fixed stand-ins for the AI agents. A hosted copy exists only after you follow [DEPLOY.md](DEPLOY.md).

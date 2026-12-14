@@ -29,6 +29,9 @@ try {
     await extractor.cleanup();
     const result = await extractor.extract(bytes, sniff(bytes, args[1]), "desk-preview");
     console.log(JSON.stringify(result, null, 2));
+    if (result.coverage?.pages.some(page => page.ocr === "SKIPPED_LIMIT")) console.error("Some pages were not OCRed because the processing limit was reached. Review those pages manually.");
+    if (result.coverage?.candidatesTruncated) console.error("Some readings were omitted because the candidate limit was reached. Review the original document.");
+    if (result.coverage?.pages.some(page => page.ocr === "SKIPPED_TEXT_FIELDS_FOUND")) console.error("Pages with parcel and extent in native text and no embedded image were not OCRed. Check the original pages manually.");
   } else if (command) {
     const demo = command === "--demo";
     const argv = demo ? args : [command, ...args];

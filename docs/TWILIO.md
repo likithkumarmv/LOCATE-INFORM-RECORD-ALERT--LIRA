@@ -7,7 +7,8 @@ LiRA rings an heir's phone, asks the questions (in Kannada and then English, or 
 - Calls only to numbers you have verified (**Console → Phone Numbers → Verified Caller IDs**), up to 5.
 - Twilio plays its own trial message first and asks the person to press a key. Tell them beforehand.
 - The call comes from a US number, so it shows as international.
-- Trial minutes are limited. SMS is not sent by this app.
+- Trial minutes are limited. Live SMS is off until you enable SMS and configure the message templates you intend to use.
+- For India delivery, confirm your Twilio account, sender and message templates are approved for the applicable DLT/carrier rules before enabling SMS.
 
 ## Settings
 
@@ -20,8 +21,22 @@ Twilio must be able to reach the app, so calls work on the **online** link (Rend
 | `LIRA_TWILIO_FROM` | Your Twilio number, like `+1XXXXXXXXXX` |
 | `LIRA_TWILIO_ALLOWED_NUMBERS` | Your verified Indian mobiles, comma separated |
 | `LIRA_PUBLIC_URL` | The online address, like `https://lira-desk.onrender.com` |
+| `LIRA_TWILIO_SMS_APPROVED` | Set to `true` only after the sender and templates are approved for your use |
+| `LIRA_TWILIO_SMS_TEMPLATES_JSON` | LiRA template IDs mapped to account-owned Twilio `HX...` Content Template SIDs |
 
 The app calls nobody outside the allowed list. When Twilio and Bolna are both set, Twilio is used.
+
+SMS uses Twilio's `ContentSid`/`ContentVariables` API. Configure the templates needed for your demo using the account-owned content SIDs. Map placeholder positions to LiRA variable names (for example `"variables":{"1":"village"}`). `.env.example` shows the available LiRA template names. Only listed recipients can receive messages. Missing templates are unavailable and never count as successfully delivered. Twilio's signed status callback updates delivery state. A timeout remains uncertain and requires reviewer reconciliation before any resend. The SMS path is enabled only in the fixture/demo profile. Protected people are never texted by the outreach workflow.
+
+## Automatic processing
+
+With a configured real provider in hosted fixture mode, the desk processes due queued work when its listener starts and every 30 seconds while awake. It also synchronizes provider call outcomes. A staff member still starts the case's outreach workflow, and heirs answer for themselves. Calling windows, contact caps, protected status and opt-outs remain enforced. Unknown provider acceptance does not trigger an automatic resend.
+
+A sleeping free host cannot execute its timer. The existing secret-authenticated `POST /v1/internal/cron/tick` endpoint can wake the service and process due work when invoked by an external scheduler. No external scheduler has been configured by this change.
+
+Run `node --env-file-if-exists=.env scripts/contact-readiness.mjs` for a non-secret configuration report. This checks presence only and does not send a call or SMS. Keep verified numbers in the private `.env` allowlist. Use your verified phone for one demo participant and never interpret one phone's answers as independent confirmation from multiple heirs.
+
+The string `sms_appointment_reminders` from a curl `Body=` parameter would be sent as literal message text. It is not an SMS template SID and is not a LiRA message. Do not use it for family notices.
 
 ## Quick test call
 

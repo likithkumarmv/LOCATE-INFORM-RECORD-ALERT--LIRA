@@ -1,7 +1,8 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { LiRAError } from "../../../packages/contracts/errors.js";
 import type { ContactKeys, LogSigner, TaskQueue } from "../../../packages/domain/ports.js";
 import { AesContactKeys } from "./keys.js";
+import type { Store, Transaction } from "../../../packages/firebase/store.js";
 
 // These adapters talk to Google Cloud through small structural interfaces, so they compile and test without the SDK.
 // main.ts passes the real `@google-cloud/kms` and `@google-cloud/tasks` clients, which already have these shapes.
@@ -51,7 +52,7 @@ export async function wrapNewDek(client: KmsClient, keyName: string) {
 }
 
 export interface TasksClient {
-  createTask(request: { parent: string; task: { httpRequest: { httpMethod: "POST"; url: string; headers: Record<string, string>; body: string };
+  createTask(request: { parent: string; task: { name?: string; httpRequest: { httpMethod: "POST"; url: string; headers: Record<string, string>; body: string };
     scheduleTime?: { seconds: number } } }): Promise<unknown>;
 }
 /** Cloud Tasks: each ladder step or callback becomes an HTTP task back to this service's internal route. */
@@ -61,9 +62,35 @@ export class CloudTasksQueue implements TaskQueue {
     if (!/^https:\/\//.test(serviceUrl)) throw new Error("Cloud Tasks target must be an https URL");
   }
   async enqueue(task: Parameters<TaskQueue["enqueue"]>[0]) {
+    await this.send(task);
+  }
+  private async send(task: Parameters<TaskQueue["enqueue"]>[0], name?: string) {
     await this.client.createTask({ parent: this.queue, task: {
+      ...(name ? { name: this.queue + "/tasks/" + name } : {}),
       httpRequest: { httpMethod: "POST", url: this.serviceUrl.replace(/\/$/, "") + "/v1/internal/tasks",
         headers: { "content-type": "application/json", "x-lira-webhook-token": this.webhookToken }, body: Buffer.from(JSON.stringify(task)).toString("base64") },
       scheduleTime: { seconds: Math.ceil(Date.parse(task.at) / 1000) } } });
+  }
+  /** Stage a uniquely named task alongside its case update. A retry uses the same Cloud Tasks name. */
+  enqueueInTransaction(tx: Transaction, task: Parameters<TaskQueue["enqueue"]>[0]) {
+    const id = randomUUID();
+    tx.create("outreachTaskOutbox/" + id, { id, task });
+  }
+  /** Safe to run concurrently and after restart. A duplicate Cloud Tasks name is already delivered. */
+  async flush(store: Store) {
+    let after: [string, string] | undefined;
+    for (;;) {
+      const rows = await store.list<{ id: string; task: Parameters<TaskQueue["enqueue"]>[0] }>("outreachTaskOutbox", { limit: 100, ...(after ? { after } : {}) });
+      for (const row of rows) {
+        try { await this.send(row.task, row.id); }
+        catch (error) {
+          if ((error as { code?: number }).code !== 6) continue;
+        }
+        await store.transaction(async tx => { if (await tx.get("outreachTaskOutbox/" + row.id)) tx.remove("outreachTaskOutbox/" + row.id); });
+      }
+      if (rows.length < 100) return;
+      const last = rows.at(-1)!;
+      after = [last.id, last.id];
+    }
   }
 }

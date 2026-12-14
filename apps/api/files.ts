@@ -2,7 +2,7 @@ import { block, conflict, deny, hidden } from "../../packages/contracts/errors.j
 import type { CaseRecord, Flag, Freeze, IdentityTier, Person, Referral, Role, Statement } from "../../packages/contracts/model.js";
 import { exportFooter, secondHumanOk, unreached, type TwoPersonKind } from "../../packages/domain/invariants.js";
 import { seesProtected } from "../../packages/domain/protected.js";
-import { readiness } from "../../packages/domain/readiness.js";
+import { readiness, sameDayPatterns } from "../../packages/domain/readiness.js";
 import { canonical } from "../../packages/domain/statements.js";
 import type { Reader } from "../../packages/firebase/store.js";
 import type { Printer } from "../../packages/reporting/print.js";
@@ -30,23 +30,28 @@ export class Files {
   private path(org: string, caseId: string, rest: string) { return casePath(org, caseId) + "/" + rest; }
 
   async state(reader: Reader, org: string, caseId: string) {
-    const [people, rules, flags, freezes, statements, holds] = await Promise.all([
+    const [people, rules, flags, freezes, statements, holds, visitChecks] = await Promise.all([
       reader.list<Person>(this.path(org, caseId, "persons"), { limit: 41 }),
       reader.get<Rules>(this.path(org, caseId, "heirs/rules")),
       reader.list<Flag>(this.path(org, caseId, "flags"), { limit: 100 }),
       reader.list<Freeze>(this.path(org, caseId, "freezes"), { limit: 100 }),
       reader.list<Statement>(this.path(org, caseId, "statements"), { limit: 500 }),
       reader.list<{ code: string; releasedAt?: string; expiresAt?: string }>(this.path(org, caseId, "holds"), { limit: 60 }),
+      reader.list<{ id: string; confirmedBy?: string }>(this.path(org, caseId, "visitChecks"), { limit: 500 }),
     ]);
     const confirmedAt: Record<string, string> = {};
+    const confirmedVisits = new Set(visitChecks.filter(row => row.confirmedBy).map(row => row.id));
     for (const row of statements.filter(item => item.status === "RECORDED").sort((a, b) => a.version - b.version)) {
-      if (people.find(person => person.id === row.personId)?.contactStatus === "HEARD_CONFIRMED") confirmedAt[row.personId] = row.createdAt;
+      const person = people.find(item => item.id === row.personId);
+      if (person?.contactStatus !== "HEARD_CONFIRMED" || row.answers.some(answer => ["MISSING_PERSON", "WRONG", "DISPUTE"].includes(answer.value))) continue;
+      if (row.channel === "IN_PERSON" && !confirmedVisits.has(row.id)) continue;
+      confirmedAt[row.personId] = row.createdAt;
     }
     const tree = await reader.get<{ treeMembers?: number; treeChecked?: boolean }>(this.path(org, caseId, "v2/filing"));
     const result = readiness({ people, rules: rules ?? undefined, flags, freezes, confirmedAt, listProven: Boolean(tree?.treeChecked) && tree?.treeMembers === people.length });
     // An open hold (watchlist match, fraud report) keeps the file from reading as complete.
     const held = [...new Set(holds.filter(row => !row.releasedAt).map(row => "HOLD:" + row.code))];
-    return { people, rules, flags, freezes, statements, result: held.length ? { state: "INCOMPLETE" as const, reasons: [...result.reasons, ...held] } : result };
+    return { people, rules, flags, freezes, statements, confirmedAt, result: held.length ? { state: "INCOMPLETE" as const, reasons: [...result.reasons, ...held] } : result };
   }
 
   async readiness(scope: Scope) {
@@ -151,9 +156,10 @@ export class Files {
       if (state.result.reasons.includes("FROZEN")) throw block("CASE_FROZEN");
       if (ctx.record!.stage === "SUBMITTED_TO_VA") throw conflict("ALREADY_SUBMITTED");
       // T49: turn the same-day pattern into a flag that two people must close.
-      if (state.result.reasons.includes("SAME_DAY_FEMALE_CONFIRMATIONS") && !state.flags.some(flag => flag.kind === "SAME_DAY_FEMALE_CONFIRMATIONS")) {
-        const id = digest(["SAME_DAY_FEMALE_CONFIRMATIONS"]).slice(0, 24);
-        ctx.tx.create(this.path(ctx.org, scope.id, "flags/" + id), { id, kind: "SAME_DAY_FEMALE_CONFIRMATIONS", raisedBy: "RULES", persons: [], evidence: [], createdAt: ctx.now } satisfies Flag & { id: string });
+      for (const pattern of sameDayPatterns(state.people, state.confirmedAt)) {
+        if (state.flags.some(flag => flag.kind === "SAME_DAY_FEMALE_CONFIRMATIONS" && flag.sameDayKey === pattern.key)) continue;
+        const id = digest(["SAME_DAY_FEMALE_CONFIRMATIONS", pattern.key]).slice(0, 24);
+        ctx.tx.create(this.path(ctx.org, scope.id, "flags/" + id), { id, kind: "SAME_DAY_FEMALE_CONFIRMATIONS", raisedBy: "RULES", persons: pattern.persons, evidence: [], createdAt: ctx.now, sameDayKey: pattern.key } satisfies Flag & { id: string });
       }
       return { label: state.result.state, reasons: state.result.reasons };
     }, async ctx => {

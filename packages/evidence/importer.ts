@@ -23,11 +23,16 @@ const markers: Record<string, Field> = {
   "ENCUMBRANCE": "ENCUMBRANCE", "BOUNDARY": "BOUNDARY",
 };
 export type EvidenceKind = "pdf" | "jpeg" | "png";
+export interface ExtractionCoverage {
+  pages: { pageIndex: number; textRead: boolean; ocr: "COMPLETED" | "SKIPPED_TEXT_FIELDS_FOUND" | "SKIPPED_LIMIT" }[];
+  candidatesTruncated: boolean;
+}
 export interface Extraction {
   pages: number;
   sha256: string;
   status: "CANDIDATES" | "NEEDS_SOURCE";
   candidates: Candidate[];
+  coverage?: ExtractionCoverage;
 }
 export interface Extractor {
   extract(bytes: Buffer, format: EvidenceKind, sourceId: string, signal?: AbortSignal): Promise<Extraction>;
@@ -81,7 +86,6 @@ function fromText(text: string, pageIndex: number, sourceId: string, method: "te
     const fieldCode = markers[label];
     if (fieldCode) candidates.push({ fieldCode, original: match[2]!, pointer: { sourceId, pageIndex,
       field: (method === "ocr" ? "ocr-line-" : "line-") + (lineIndex + 1) } });
-    if (candidates.length >= 12) break;
   }
   return candidates;
 }
@@ -140,6 +144,7 @@ export class LocalExtractor implements Extractor {
       const upload = join(cwd, "source." + format);
       let pages = 1;
       const candidates: Candidate[] = [];
+      const coverage: ExtractionCoverage = { pages: [], candidatesTruncated: false };
       if (format === "pdf") {
         await writeFile(upload, bytes, { mode: 0o600, flag: "wx" });
         const info = await run("pdfinfo", [upload]);
@@ -149,20 +154,37 @@ export class LocalExtractor implements Extractor {
         const attached = await run("pdfdetach", ["-list", upload]);
         if (!/^0 embedded files/i.test(attached)) throw new LiRAError(422, "UNSAFE_OR_LOCKED_PDF");
         const text = await run("pdftotext", ["-f", "1", "-l", String(pages), "-layout", "-enc", "UTF-8", upload, "-"]);
+        // A page can have both native parcel/extent text and an embedded scan with additional
+        // or conflicting values. pdfimages lists images actually drawn on each page.
+        const imageList = await run("pdfimages", ["-list", upload]);
+        const pagesWithImages = new Set(imageList.split(/\r?\n/).flatMap(line => {
+          const match = /^\s*(\d+)\s+\d+\s+(?:image|mask|smask)\s/i.exec(line);
+          return match ? [Number(match[1]) - 1] : [];
+        }));
         const extractedPages = text.split("\f");
-        for (let index = 0; index < pages && candidates.length < 30; index++) {
+        for (let index = 0; index < pages; index++) {
           candidates.push(...fromText(extractedPages[index] ?? "", index, sourceId, "text"));
         }
         let ocrPages = 0;
-        for (let index = 0; index < pages && ocrPages < 3 && candidates.length < 30; index++) {
+        for (let index = 0; index < pages; index++) {
           const found = new Set(candidates.filter(row => row.pointer.pageIndex === index).map(row => row.fieldCode));
-          if (found.has("PARCEL") && found.has("EXTENT")) continue;
+          if (found.has("PARCEL") && found.has("EXTENT") && !pagesWithImages.has(index)) {
+            coverage.pages.push({ pageIndex: index, textRead: true, ocr: "SKIPPED_TEXT_FIELDS_FOUND" });
+            continue;
+          }
+          if (ocrPages >= 3 || candidates.length >= 30) {
+            coverage.pages.push({ pageIndex: index, textRead: true, ocr: "SKIPPED_LIMIT" });
+            continue;
+          }
           ocrPages++;
           const prefix = join(cwd, "scan-" + index);
           await run("pdftoppm", ["-f", String(index + 1), "-l", String(index + 1), "-singlefile", "-scale-to", "2600", "-png", upload, prefix]);
           const imagePath = prefix + ".png";
           if ((await stat(imagePath)).size > MAX_BYTES * 2) throw new LiRAError(422, "PIXEL_LIMIT");
-          candidates.push(...(await ocr(imagePath, index)).filter(row => !found.has(row.fieldCode)));
+          const scanned = await ocr(imagePath, index);
+          candidates.push(...scanned.filter(row => !candidates.some(existing => existing.pointer.pageIndex === index &&
+            existing.fieldCode === row.fieldCode && existing.original === row.original)));
+          coverage.pages.push({ pageIndex: index, textRead: true, ocr: "COMPLETED" });
         }
       } else {
         const decoded = sharp(bytes, { limitInputPixels: MAX_PIXELS, failOn: "error", sequentialRead: true });
@@ -173,8 +195,10 @@ export class LocalExtractor implements Extractor {
         await decoded.rotate().flatten({ background: "#ffffff" }).greyscale()
           .resize({ width: 2600, height: 2600, fit: "inside", withoutEnlargement: true }).png().toFile(normalized);
         candidates.push(...await ocr(normalized, 0));
+        coverage.pages.push({ pageIndex: 0, textRead: false, ocr: "COMPLETED" });
       }
-      return { pages, sha256, status: candidates.length ? "CANDIDATES" : "NEEDS_SOURCE", candidates: candidates.slice(0, 30) };
+      coverage.candidatesTruncated = candidates.length > 30;
+      return { pages, sha256, status: candidates.length ? "CANDIDATES" : "NEEDS_SOURCE", candidates: candidates.slice(0, 30), coverage };
     } catch (error) {
       if (error instanceof LiRAError) throw error;
       const code = (error as NodeJS.ErrnoException).code;

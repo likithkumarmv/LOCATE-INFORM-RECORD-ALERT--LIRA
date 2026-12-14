@@ -38,6 +38,7 @@ export interface TelephonyPort {
   sendSms(input: { templateId: string; vars: Record<string, string>; to: string; attemptToken: string }): Promise<{ providerRef: string }>;
   /** False when this provider cannot text: nothing is then recorded as sent. */
   readonly sendsSms?: boolean;
+  canSendSms?(templateId: string): boolean;
   verifyWebhook(headers: Record<string, string | string[] | undefined>): boolean;
   /** Rings a number and reads a sign-in code. Only a real phone provider has it. */
   speakCode?(to: string, code: string): Promise<void>;

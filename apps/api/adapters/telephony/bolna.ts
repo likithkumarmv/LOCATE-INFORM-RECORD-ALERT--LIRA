@@ -21,13 +21,15 @@ export class BolnaTelephony extends FakeTelephony {
   override async startCall(input: { attemptToken: string; to: string; scriptVersion: string }) {
     let executionId = "", status = "not-allowed";
     if (this.settings.allowed.includes(input.to)) {
-      status = "failed";
+      // An interrupted request can have been accepted by the provider, so it needs reconciliation.
+      status = "unknown";
       try {
         const response = await this.call("/call", { method: "POST", body: JSON.stringify({ agent_id: this.settings.agentId, recipient_phone_number: input.to }) });
         const body = await response.json() as { execution_id?: string; run_id?: string };
         executionId = body.execution_id ?? body.run_id ?? "";
         if (response.ok && executionId) status = "queued";
-      } catch { /* stays "failed" */ }
+        else if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) status = "failed";
+      } catch { /* acceptance remains unknown */ }
     }
     this.live.push({ attemptToken: input.attemptToken, executionId, to: input.to, status });
     return { providerRef: executionId || status };

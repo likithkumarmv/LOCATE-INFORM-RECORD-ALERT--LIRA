@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { ApiError, org, request, type CaseSummary, type Page } from "./api";
+import { ApiError, org, request, session, type CaseSummary, type Page } from "./api";
 import { text } from "./i18n";
 
 export type Lang = "kn" | "en";
@@ -70,13 +70,14 @@ export function useCases(enabled = true) {
   const load = useCallback(async () => {
     const items: CaseSummary[] = [];
     let cursor: string | null = null;
-    // shortcut: stops at 500 cases; add newest-first paging to the API when a desk holds more.
-    for (let page = 0; page < 10; page++) {
+    const seen = new Set<string>();
+    do {
       const next: Page<CaseSummary> = await request(org() + "/cases?limit=50" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""));
       items.push(...next.items);
       cursor = next.cursor;
-      if (!cursor) break;
-    }
+      if (cursor && seen.has(cursor)) throw new ApiError("INTERNAL_ERROR", 500);
+      if (cursor) seen.add(cursor);
+    } while (cursor);
     return items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }, []);
   const [state, setState] = useState<{ data?: CaseSummary[]; error?: ApiError }>({});
@@ -158,11 +159,34 @@ export function Check({ name, label, defaultChecked, required }: { name: string;
 export function Form({ onSubmit, submit, busy, children }: { onSubmit: (values: Record<string, string>) => Promise<unknown> | void; submit: string; busy?: boolean; children?: ReactNode }) {
   const { t } = useText();
   const ref = useRef<HTMLFormElement>(null);
+  const draftKey = "lira-draft:" + session?.uid + ":" + location.hash + ":" + submit;
+  const [draftStatus, setDraftStatus] = useState("");
+  const restore = () => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null") as Record<string, string> | null;
+      if (!saved || !ref.current) return setDraftStatus("No draft saved in this tab.");
+      for (const control of Array.from(ref.current.elements)) if ((control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement) && control.name in saved && control.type !== "password" && control.type !== "file") {
+        if (control instanceof HTMLInputElement && ["checkbox", "radio"].includes(control.type)) control.checked = saved[control.name] === control.value;
+        else control.value = saved[control.name]!;
+        control.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      setDraftStatus("Draft restored. Review before submitting.");
+    } catch { setDraftStatus("Draft could not be restored."); }
+  };
   return <form ref={ref} className="form" onSubmit={async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = Object.fromEntries([...new FormData(event.currentTarget)].filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1] !== ""));
-    if (await onSubmit(values) !== undefined) ref.current?.reset();
-  }}>{children}<button className="btn" disabled={busy}>{t(submit)}</button></form>;
+    if (await onSubmit(values) !== undefined) { ref.current?.reset(); sessionStorage.removeItem(draftKey); setDraftStatus(""); }
+  }}>{children}<button className="btn" disabled={busy}>{t(submit)}</button>
+    {session?.practice && <div className="row"><Button kind="quiet" onClick={() => {
+      if (!ref.current) return;
+      const values = Object.fromEntries(Array.from(ref.current.elements).flatMap(control => {
+        if (!(control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLTextAreaElement) || !control.name || ["password", "file"].includes(control.type)) return [];
+        return [[control.name, control instanceof HTMLInputElement && ["checkbox", "radio"].includes(control.type) ? control.checked ? control.value : "" : control.value]];
+      }));
+      try { sessionStorage.setItem(draftKey, JSON.stringify(values)); setDraftStatus("Synthetic draft saved in this tab."); } catch { setDraftStatus("Draft storage unavailable."); }
+    }}>Save practice draft</Button><Button kind="quiet" onClick={restore}>Restore practice draft</Button><span role="status">{draftStatus}</span></div>}
+  </form>;
 }
 export function Button({ onClick, children, kind, disabled }: { onClick: () => void; children: ReactNode; kind?: "quiet" | "danger"; disabled?: boolean }) {
   return <button type="button" className={"btn" + (kind ? " btn-" + kind : "")} disabled={disabled} onClick={onClick}>{children}</button>;

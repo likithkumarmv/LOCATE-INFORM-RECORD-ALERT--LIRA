@@ -14,6 +14,59 @@ import { demoEmail, demoPassword } from "../fixtures/seed.js";
 import { syntheticPdf } from "../fixtures/pdf.js";
 import { LocalExtractor, MAX_BYTES, pdfTool, sniff } from "../packages/evidence/importer.js";
 
+/** Four native-text pages followed by a scanned page, generated from fictional labels. */
+async function mixedPdf(imageWithNative = false) {
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="360"><rect width="100%" height="100%" fill="white"/><g font-family="Arial" font-size="62" fill="#000"><text x="34" y="105">PARCEL: 42/2A</text><text x="34" y="220">EXTENT: 1.5 acres</text></g></svg>');
+  const jpeg = await sharp(svg).jpeg().toBuffer();
+  const stream = (data: Buffer) => Buffer.concat([Buffer.from(`<< /Length ${data.length} >>\nstream\n`), data, Buffer.from("\nendstream")]);
+  const native = Buffer.from("BT /F1 18 Tf 40 750 Td (PARCEL: 10/2) Tj 0 -30 Td (EXTENT: 2 acres) Tj ET");
+  const image = Buffer.from("q 550 0 0 180 20 500 cm /Im1 Do Q");
+  const objects: Buffer[] = [
+    Buffer.from("<< /Type /Catalog /Pages 2 0 R >>"),
+    Buffer.from("<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /Count 5 >>"),
+    Buffer.from("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+    Buffer.concat([Buffer.from(`<< /Type /XObject /Subtype /Image /Width 1100 /Height 360 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>\nstream\n`), jpeg, Buffer.from("\nendstream")]),
+    ...Array.from({ length: 5 }, (_, index) => Buffer.from(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> /Contents ${index === 4 ? (imageWithNative ? 12 : 11) : 10} 0 R >>`)),
+    stream(native), stream(image), stream(Buffer.concat([native, Buffer.from("\n"), image])),
+  ];
+  const chunks = [Buffer.from("%PDF-1.4\n")];
+  const offsets = [0];
+  let length = chunks[0]!.length;
+  for (const [index, object] of objects.entries()) {
+    offsets.push(length);
+    const piece = Buffer.concat([Buffer.from(`${index + 1} 0 obj\n`), object, Buffer.from("\nendobj\n")]);
+    chunks.push(piece); length += piece.length;
+  }
+  const xref = length;
+  chunks.push(Buffer.from(`xref\n0 ${offsets.length}\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`));
+  return Buffer.concat(chunks);
+}
+
+test("mixed text and scanned PDF reports processed and skipped pages", { timeout: 50_000 }, async () => {
+  const result = await new LocalExtractor(resolve("artifacts/evidence-work")).extract(await mixedPdf(), "pdf", "mixed-fixture");
+  assert.equal(result.pages, 5);
+  assert.deepEqual(result.coverage?.pages.map(page => page.ocr), ["SKIPPED_TEXT_FIELDS_FOUND", "SKIPPED_TEXT_FIELDS_FOUND", "SKIPPED_TEXT_FIELDS_FOUND", "SKIPPED_TEXT_FIELDS_FOUND", "COMPLETED"]);
+  assert(result.candidates.some(candidate => candidate.original === "10/2" && candidate.pointer.pageIndex === 0));
+  assert(result.candidates.some(candidate => candidate.fieldCode === "PARCEL" && candidate.pointer.pageIndex === 4 && candidate.pointer.field?.startsWith("ocr-line-")));
+  assert.equal(result.coverage?.candidatesTruncated, false);
+});
+
+test("a page with native parcel and extent still scans its embedded image", { timeout: 50_000 }, async () => {
+  const result = await new LocalExtractor(resolve("artifacts/evidence-work")).extract(await mixedPdf(true), "pdf", "mixed-same-page");
+  assert.equal(result.coverage?.pages[4]?.ocr, "COMPLETED");
+  assert(result.candidates.some(candidate => candidate.original === "10/2" && candidate.pointer.pageIndex === 4));
+  assert(result.candidates.some(candidate => candidate.fieldCode === "PARCEL" && candidate.pointer.pageIndex === 4 && candidate.pointer.field?.startsWith("ocr-line-")));
+});
+
+test("PDF reports candidate truncation while still inspecting native text on every page", { timeout: 20_000 }, async () => {
+  const lines = Array.from({ length: 12 }, (_, index) => `VILLAGE: PLACE${index}`);
+  const result = await new LocalExtractor(resolve("artifacts/evidence-work")).extract(syntheticPdf(lines, 4), "pdf", "many-readings");
+  assert.equal(result.candidates.length, 30);
+  assert.equal(result.coverage?.candidatesTruncated, true);
+  assert.equal(result.coverage?.pages.length, 4);
+  assert(result.coverage?.pages.every(page => page.textRead && page.ocr === "SKIPPED_LIMIT"));
+});
+
 test("T01/T02/T13/T15/T17/T19/B13 three real HTTP journeys and Kannada A4 proof", { timeout: 160_000 }, async () => {
   const output = "artifacts/e2e";
   await runStory(output);

@@ -21,7 +21,7 @@ export interface Config {
   /** Real calls through Bolna, to listed numbers only, never in a mode that holds real applicants. */
   bolna?: { apiKey: string; agentId: string; allowed: string[] };
   /** Real calls through Twilio, under the same limits as Bolna; Twilio calls back on publicUrl. */
-  twilio?: { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; sarvamKey?: string };
+  twilio?: { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; smsTemplates?: Record<string, { contentSid: string; variables?: Record<string, string> }>; sarvamKey?: string };
   webhookToken: string; ladder: LadderSettings;
   /** `realDataApproved` is true only in AUTHORIZED_DESK with the flag, a processor agreement reference and confirmed data residency. */
   ai: { realDataApproved: boolean; perCase: number; perDay: number; kbVersion?: string; live?: { apiKey: string; agentIds: Partial<Record<AgentKey | UpgradeAgentKey, string>> } };
@@ -94,7 +94,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       !/^\+[1-9]\d{7,14}$/.test(env.LIRA_TWILIO_FROM ?? "") || !/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(publicUrl) || !allowed.length || allowed.some(item => !item)) {
       fail("Twilio requires a non-production mode, an account SID, auth token, From number, https LIRA_PUBLIC_URL and a list of verified Indian mobile numbers");
     }
-    twilio = { accountSid: env.LIRA_TWILIO_ACCOUNT_SID, authToken: env.LIRA_TWILIO_AUTH_TOKEN!, from: env.LIRA_TWILIO_FROM!, allowed: allowed as string[], publicUrl, ...(env.LIRA_SARVAM_API_KEY ? { sarvamKey: env.LIRA_SARVAM_API_KEY } : {}) };
+    let smsTemplates: NonNullable<Config["twilio"]>["smsTemplates"];
+    if (env.LIRA_TWILIO_SMS_TEMPLATES_JSON) {
+      try {
+        const parsed = JSON.parse(env.LIRA_TWILIO_SMS_TEMPLATES_JSON) as Record<string, { contentSid?: string; variables?: Record<string, string> }>;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.keys(parsed).length > 50) fail("Invalid Twilio SMS template map");
+        for (const [templateId, template] of Object.entries(parsed)) {
+          if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(templateId) || !template || !/^HX[0-9a-f]{32}$/i.test(template.contentSid ?? "") ||
+            (template.variables !== undefined && (typeof template.variables !== "object" || Array.isArray(template.variables) ||
+              Object.entries(template.variables).some(([position, name]) => !/^[1-9][0-9]?$/.test(position) || typeof name !== "string" || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name))))) {
+            fail("Invalid Twilio SMS template map");
+          }
+        }
+        if (env.LIRA_TWILIO_SMS_APPROVED !== "true") fail("Twilio SMS needs explicit enablement");
+        smsTemplates = parsed as NonNullable<typeof smsTemplates>;
+      } catch { fail("Invalid Twilio SMS template map"); }
+    }
+    twilio = { accountSid: env.LIRA_TWILIO_ACCOUNT_SID, authToken: env.LIRA_TWILIO_AUTH_TOKEN!, from: env.LIRA_TWILIO_FROM!, allowed: allowed as string[], publicUrl,
+      ...(smsTemplates ? { smsTemplates } : {}), ...(env.LIRA_SARVAM_API_KEY ? { sarvamKey: env.LIRA_SARVAM_API_KEY } : {}) };
   }
   const projectId = env.FIREBASE_PROJECT_ID ?? (mode === "EMULATOR" ? "demo-lira" : "");
   const host = env.LIRA_HOST ?? "127.0.0.1";

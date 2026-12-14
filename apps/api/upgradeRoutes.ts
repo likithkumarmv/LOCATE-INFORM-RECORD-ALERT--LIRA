@@ -8,6 +8,7 @@ import { Type as T, type TSchema } from "@sinclair/typebox";
 import * as s from "../../packages/contracts/schema.js";
 import { block, LiRAError } from "../../packages/contracts/errors.js";
 import { docTypes } from "../../packages/domain/v2/documents.js";
+import { simulateTwin, type TwinChange, type TwinGoal } from "../../packages/domain/v2/digitalTwin.js";
 import { defects, officeSteps, papers, type Filing } from "../../packages/domain/v2/filing.js";
 import { packTypes, type Upgrades } from "./upgrades.js";
 import type { Config } from "./config.js";
@@ -36,9 +37,9 @@ export const upgradeBodies = {
     eswathuForm: s.optional(choice(["FORM_9_11A", "FORM_11B", "NA_AGRICULTURAL"] as const)),
     dishaankGpsPin: s.optional(closed({ lat: T.Number({ minimum: -90, maximum: 90 }), lng: T.Number({ minimum: -180, maximum: 180 }), accuracyMeters: T.Number({ minimum: 0, maximum: 100_000 }) })),
     parcel: s.optional(closed(parcel)) }),
-  approvePrice: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }) }),
+  approvePrice: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }), salesReviewed: s.optional(T.Boolean()) }),
   price: closed({ guidancePerAcreInr: T.Integer({ minimum: 1, maximum: 1_000_000_000 }), guidanceSource: text(160), sales: T.Array(closed({ deedRef: T.String({ pattern: "^[A-Za-z0-9/ .-]{3,40}$" }), date: T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
-    acres: count(10_000), guntas: count(39), priceInr: T.Integer({ minimum: 1, maximum: 2_000_000_000 }), related: T.Boolean() }), { maxItems: 20 }) }),
+    acres: count(10_000), guntas: count(39), priceInr: T.Integer({ minimum: 1, maximum: 2_000_000_000 }), related: T.Boolean(), village: s.optional(text(60)), landClass: s.optional(choice(["DRY", "WET", "GARDEN"] as const)), source: s.optional(text(160)) }), { maxItems: 20 }) }),
   filing: closed({ ...Object.fromEntries([...papers, ...officeSteps, ...defects].map(name => [name, s.optional(T.Boolean())])),
     treeAttestationNo: s.optional(text(40)), treeMembers: s.optional(T.Integer({ minimum: 1, maximum: 100 })), ecYears: s.optional(count(60)), earlierSketches: s.optional(count(50)), bankReply: s.optional(choice(["BANK_ACCEPTED", "BANK_ASKED_MORE", "BANK_REFUSED"] as const)), bankNote: s.optional(text(200)), form21Date: s.optional(T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })), orderDate: s.optional(T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })) }),
   ocr: closed(image),
@@ -79,6 +80,29 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
   const post = (path: string, summary: string, body: TSchema, handler: (context: any) => Promise<unknown>, extra: object = {}) => // eslint-disable-line @typescript-eslint/no-explicit-any
     route({ method: "POST", path, summary, body, response: any, mutate: true, match: true, ...extra }, handler);
   route({ method: "GET", path: kase + "/upgrades", summary: "Land, documents, price, legal gates and holds", response: any }, async ({ scope }) => upgrades.view(scope));
+  route({ method: "GET", path: kase + "/collective", summary: "Reviewed shared-source candidates in this organization", response: any }, async ({ scope }) => upgrades.collective(scope));
+  post(kase + "/collective/review", "Record a central decision on a reviewed shared-source candidate",
+    closed({ candidateId: s.sha, decision: choice(["SHARED_SOURCE_CONFIRMED", "FALSE_MATCH"] as const), note: text(300) }),
+    async ({ scope, write, body }) => upgrades.reviewCollective(scope, write, body));
+  post(kase + "/impact-measurement", "Record before and after case outcomes for the organization workload view",
+    closed({ provenance: choice(["OBSERVED", "SYNTHETIC"] as const), repeatVisitsBefore: count(1000), repeatVisitsAfter: count(1000),
+      staffMinutesBefore: count(100000), staffMinutesAfter: count(100000), householdCostBeforeInr: count(1000000),
+      householdCostAfterInr: count(1000000), householdTravelMinutesBefore: s.optional(count(100000)),
+      householdTravelMinutesAfter: s.optional(count(100000)), note: text(300) }), async ({ scope, write, body }) => upgrades.recordImpact(scope, write, body));
+  post(kase + "/office-return", "Record an office return reason for preparation analysis",
+    closed({ code: T.String({ minLength: 2, maxLength: 80, pattern: "^[A-Z][A-Z0-9_ -]*$" }),
+      provenance: choice(["OBSERVED", "SYNTHETIC"] as const), note: text(300), office: s.optional(text(100)), requirement: s.optional(text(200)) }),
+    async ({ scope, write, body }) => upgrades.recordOfficeReturn(scope, write, body));
+  post(kase + "/cultivation", "Record a reported cultivation account separately from official ownership",
+    closed({ asOf: T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }), description: text(300), source: text(150) }),
+    async ({ scope, write, body }) => upgrades.recordCultivation(scope, write, body));
+  post(kase + "/impact-second-review", "Independent reviewer checks an observed paired measurement",
+    closed({ evidenceReference: text(300) }), async ({ scope, write, body }) => upgrades.verifyImpact(scope, write, body));
+  post(kase + "/closure-review", "Record an evidence-bound independent closure review", s.empty, async ({ scope, write }) => upgrades.recordClosure(scope, write));
+  post(kase + "/evidence-baseline", "Record evidence fingerprints for subsequent impact alerts", s.empty, async ({ scope, write }) => upgrades.recordEvidence(scope, write));
+  route({ method: "POST", path: kase + "/what-if", summary: "Read-only land scenario and goal resolution plan", response: any,
+    body: closed({ goal: choice(["MUTATION", "PARTITION", "SALE", "LOAN"] as const), change: T.Union([choice(["CURRENT", "ADD_MISSING_HEIR", "RESOLVE_DOCUMENT_CONFLICT", "CLEAR_CHARGE", "COMPLETE_RECORD_CHECKS"] as const), T.Array(choice(["CURRENT", "ADD_MISSING_HEIR", "RESOLVE_DOCUMENT_CONFLICT", "CLEAR_CHARGE", "COMPLETE_RECORD_CHECKS"] as const), { maxItems: 5, uniqueItems: true })]) }) },
+  async ({ scope, body }) => simulateTwin((await upgrades.view(scope)).digitalTwin, body.goal as TwinGoal, body.change as TwinChange));
   post(kase + "/land-profile", "Record land registry facts and legal cautions", b.profile, async ({ scope, write, body }) => upgrades.profile(scope, write, body));
   post(kase + "/spatial", "Record RTC and Akarband extents and check the watchlist", b.spatial, async ({ scope, write, body }) => upgrades.spatial(scope, write, body));
   route({ method: "POST", path: kase + "/graph", summary: "Send this family, tokens only, to the Neo4j graph", body: s.empty, response: any }, async ({ scope }) => upgrades.graph(scope));

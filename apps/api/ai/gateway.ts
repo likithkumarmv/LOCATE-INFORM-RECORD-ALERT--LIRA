@@ -87,6 +87,10 @@ export class AiGateway {
   async upgrade(agentKey: UpgradeAgentKey, scope: { org: string; caseId: string }, payload: unknown) {
     if (!(upgradeAgentKeys as readonly string[]).includes(agentKey)) throw new LiRAError(422, "AGENT_NOT_ALLOWED");
     this.gate();
+    // Free-form transcripts can contain names and addresses that digit and field redaction cannot remove.
+    if (agentKey === "voice_triage" && this.transport.kind === "LYZR") throw block("AI_TRANSCRIPT_NOT_SUPPORTED");
+    // Free text can contain names and addresses that a digit redactor cannot reliably remove.
+    if (agentKey === "missing_heir" && this.transport.kind === "LYZR" && realData(this.core.config.mode)) throw block("AI_TRANSCRIPT_NOT_SUPPORTED");
     const agentId = this.agentIds[agentKey];
     if (this.transport.kind === "LYZR" && !agentId) throw block("AI_AGENT_NOT_CONFIGURED");
     const safe = redactForAi(payload);
@@ -118,6 +122,9 @@ export class AiGateway {
   async call<K extends AgentKey>(agentKey: K, scope: { org: string; caseId: string }, payload: unknown): Promise<AiResult<K>> {
     if (!(agentKeys as readonly string[]).includes(agentKey)) throw new LiRAError(422, "AGENT_NOT_ALLOWED");
     this.gate();
+    if (this.transport.kind === "LYZR" && realData(this.core.config.mode) && ["doc_reader_assist", "referral_drafter", "script_checker"].includes(agentKey)) {
+      throw block("AI_TRANSCRIPT_NOT_SUPPORTED");
+    }
     const schema = inputs[agentKey];
     if (schema.type !== undefined && !Value.Check(schema, payload)) throw new LiRAError(422, "INVALID_AI_INPUT");
     const message = JSON.stringify(redactForAi(payload));

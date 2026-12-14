@@ -11,6 +11,7 @@ import { publicHelp } from "../../packages/domain/explain.js";
 import { questionFor } from "../../packages/domain/policy.js";
 import type { ContactKeys, SyntheticModel, TaskQueue, TelephonyPort } from "../../packages/domain/ports.js";
 import { MemoryTaskQueue } from "./adapters/tasks.js";
+import { CloudTasksQueue } from "./adapters/gcp.js";
 import { FakeTelephony } from "./adapters/telephony/fake.js";
 import { Outreach } from "./outreach.js";
 import { LocalLogSigner } from "./adapters/signer.js";
@@ -110,7 +111,16 @@ export async function buildApp(deps: Dependencies) {
   // shortcut: local P-256 signer until the Cloud KMS adapter lands (M10).
   const translog = new TransLog(core, deps.signer ?? new LocalLogSigner(config.cursorSecret));
   const statements = new Statements(core, keys, translog, telephony);
-  const outreach = new Outreach(core, keys, telephony, deps.tasks ?? new MemoryTaskQueue(), statements);
+  const outreachTasks = deps.tasks ?? new MemoryTaskQueue();
+  const outreach = new Outreach(core, keys, telephony, outreachTasks, statements);
+  // An outbox entry survives process failure. Every running instance resumes delivery on startup and periodically.
+  if (outreachTasks instanceof CloudTasksQueue) {
+    const flush = () => { void outreachTasks.flush(deps.store).catch(error => app.log.error(error, "Outreach task outbox delivery failed")); };
+    flush();
+    const timer = setInterval(flush, 10_000);
+    timer.unref();
+    app.addHook("onClose", async () => clearInterval(timer));
+  }
   const alerts = new Alerts(core, outreach, translog, statements);
   const files = new Files(core, translog, statements, outreach, deps.printer ?? new ChromiumPrinter());
   const gateway = new AiGateway(core, deps.agents ?? (config.ai.live ? new LyzrAgentTransport(config.ai.live.apiKey) : new FixtureAgentTransport()), config.ai.live?.agentIds);
@@ -158,7 +168,10 @@ export async function buildApp(deps: Dependencies) {
     return Readable.from(raw);
   });
   app.addHook("onRequest", async (request, reply) => {
-    reply.header("x-request-id", request.id).header("cache-control", "no-store").header("x-content-type-options", "nosniff");
+    reply.header("x-request-id", request.id).header("cache-control", "no-store").header("x-content-type-options", "nosniff")
+      .header("x-frame-options", "DENY").header("referrer-policy", "no-referrer")
+      .header("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+    if (config.mode === "HOSTED_FIXTURE" || realData(config.mode)) reply.header("strict-transport-security", "max-age=31536000; includeSubDomains");
     const host = request.headers.host ?? "";
     const origin = request.headers.origin;
     if (config.mode === "HOSTED_FIXTURE" ? !config.hosts.includes(host) : !loopbackHost(host) ||
@@ -468,6 +481,10 @@ export async function buildApp(deps: Dependencies) {
     response: s.mutation, mutate: true, match: true }, async ({ scope, write }) => { await upgrades.assertOutreachAllowed(scope); return outreach.start(scope, write); });
   route({ method: "GET", path: kase + "/outreach", summary: "Ladder state per person, without numbers", response: h.outreachView },
     async ({ scope }) => outreach.view(scope));
+  route({ method: "POST", path: kase + "/attempts/:attemptId/reconcile", summary: "Reviewer records a provider-confirmed outcome for an uncertain call", body: h.reconcileCallInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => outreach.reconcileCall(scope, write, params.attemptId!, body.outcome));
+  route({ method: "POST", path: kase + "/attempts/:attemptId/reconcile-sms", summary: "Reviewer records a provider-confirmed outcome for an uncertain SMS", body: h.reconcileSmsInput,
+    response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => outreach.reconcileSms(scope, write, params.attemptId!, body.outcome));
   route({ method: "POST", path: kase + "/attempts/:attemptId/visit", summary: "Record an in-person visit", body: h.visitInput,
     response: s.mutation, mutate: true, match: true }, async ({ scope, write, body, params }) => outreach.visit(scope, write, params.attemptId!, body));
   route({ method: "POST", path: "/v1/telephony/:provider/gather", public: true, summary: "Provider DTMF step", body: h.gatherInput, response: h.gatherReply },

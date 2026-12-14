@@ -172,6 +172,9 @@ const timelineSandbox = obj({ id, kind: T.Literal("SANDBOX_HANDOFF"), environmen
 export const timeline = obj({ ...paged(T.Union([timelineReminder, timelineSource])).properties, help: helpView, nextStep: str(500),
   followUp: obj({ nextReminder: nill(timelineReminder), latestVerifiedSource: nill(timelineSource), latestSandboxHandoff: nill(timelineSandbox) }) });
 export const job = obj({ id, kind: T.Literal("SOURCE_IMPORT"), status: code, submittedAt: timestamp, sourceId: nill(id), error: nill(code),
+  extractionIncomplete: optional(nill(T.Boolean())),
+  coverage: optional(nill(obj({ pages: list(obj({ pageIndex: T.Integer({ minimum: 0, maximum: 14 }), textRead: T.Boolean(),
+    ocr: enumeration(["COMPLETED", "SKIPPED_TEXT_FIELDS_FOUND", "SKIPPED_LIMIT"]) }), 15), candidatesTruncated: T.Boolean() }))),
   transientCandidates: list(candidate, 30) });
 export const agentRun = obj({ id, revision: positive, goal, state: code, expiresAt: timestamp, steps: list(code, 5),
   sourceIds: list(id), packVersion: nill(code), reason: code, nextActionCode: question, provider: code,

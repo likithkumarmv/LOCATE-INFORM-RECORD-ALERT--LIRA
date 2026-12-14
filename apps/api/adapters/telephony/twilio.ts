@@ -5,15 +5,19 @@ import { FakeTelephony } from "./fake.js";
 import type { LiveCall } from "./bolna.js";
 
 /** Real voice calls through Twilio, only to numbers listed by the owner of the deployment (docs/TWILIO.md). */
-export interface TwilioSettings { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; sarvamKey?: string }
+export interface TwilioSmsTemplate { contentSid: string; variables?: Record<string, string> }
+export interface TwilioSettings { accountSid: string; authToken: string; from: string; allowed: string[]; publicUrl: string; smsTemplates?: Record<string, TwilioSmsTemplate>; sarvamKey?: string }
 export interface TwilioCall extends LiveCall { language?: CallLanguage; prompt?: string; answers: { missing?: string; wrong?: string }; family?: FamilyCounts; reported?: boolean }
 
 export class TwilioTelephony extends FakeTelephony {
-  readonly sendsSms = false;
+  readonly sendsSms: boolean;
   readonly live: TwilioCall[] = [];
   /** Sarvam recordings of the fixed script, by clip id. No case data is ever in them. */
   private readonly recordings = new Map<string, Buffer>();
-  constructor(webhookToken: string, private readonly settings: TwilioSettings, private readonly request: typeof fetch = fetch) { super(webhookToken); }
+  constructor(webhookToken: string, private readonly settings: TwilioSettings, private readonly request: typeof fetch = fetch) {
+    super(webhookToken);
+    this.sendsSms = Boolean(settings.smsTemplates && Object.keys(settings.smsTemplates).length);
+  }
 
   /** A call that cannot be placed is recorded as such; nothing is ever pretended. SMS is not sent by this adapter. */
   override async startCall(input: { attemptToken: string; to: string; scriptVersion: string; language?: string }) {
@@ -21,7 +25,8 @@ export class TwilioTelephony extends FakeTelephony {
     let executionId = "", status = "not-allowed";
     const language = callLanguage(input.language);
     if (allowed.includes(input.to)) {
-      status = "failed";
+      // A timeout or server error can occur after the provider accepted the call.
+      status = "unknown";
       // Record before dialling, so no webhook waits on Sarvam.
       if (language) await this.record(language);
       const hook = (path: string) => publicUrl + "/desk/twilio/" + path + "?call=" + encodeURIComponent(input.attemptToken);
@@ -33,7 +38,10 @@ export class TwilioTelephony extends FakeTelephony {
         const body = await response.json() as { sid?: string; code?: number };
         if (response.ok && body.sid) { executionId = body.sid; status = "queued"; }
         // The error code only: Twilio's message can repeat the number.
-        else console.error("Twilio refused a call (error " + Number(body.code ?? response.status) + ")");
+        else {
+          if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) status = "failed";
+          console.error("Twilio could not confirm a call (error " + Number(body.code ?? response.status) + ")");
+        }
       } catch { console.error("Twilio could not be reached"); }
     }
     this.live.push({ attemptToken: input.attemptToken, executionId, to: input.to, status, answers: {}, ...(language ? { language } : {}) });
@@ -52,6 +60,35 @@ export class TwilioTelephony extends FakeTelephony {
       body: new URLSearchParams({ To: to, From: from, Twiml: speech }) });
     if (!response.ok) throw new Error("Twilio refused the code call");
   }
+
+  /** Send only an explicitly configured Twilio Content Template. Free-form message bodies are never accepted. */
+  override async sendSms(input: { templateId: string; vars: Record<string, string>; to: string; attemptToken: string }) {
+    const template = this.settings.smsTemplates?.[input.templateId];
+    if (!template || !this.settings.allowed.includes(input.to)) return { providerRef: "not-allowed" };
+    const contentVariables: Record<string, string> = {};
+    for (const [position, name] of Object.entries(template.variables ?? {})) {
+      const value = input.vars[name];
+      if (typeof value !== "string" || value.length > 300) return { providerRef: "failed" };
+      contentVariables[position] = value;
+    }
+    // A Content Template is selected by its account-owned HX SID. Attempt token is an opaque random correlation value.
+    const callback = this.settings.publicUrl + "/desk/twilio/sms?attempt=" + encodeURIComponent(input.attemptToken);
+    let status = "unknown";
+    try {
+      const response = await this.request("https://api.twilio.com/2010-04-01/Accounts/" + this.settings.accountSid + "/Messages.json", {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+        headers: { authorization: "Basic " + Buffer.from(this.settings.accountSid + ":" + this.settings.authToken).toString("base64") },
+        body: new URLSearchParams({ To: input.to, From: this.settings.from, ContentSid: template.contentSid,
+          ...(Object.keys(contentVariables).length ? { ContentVariables: JSON.stringify(contentVariables) } : {}), StatusCallback: callback }) });
+      const body = await response.json() as { sid?: string; code?: number };
+      if (response.ok && body.sid) return { providerRef: body.sid };
+      if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) status = "failed";
+      console.error("Twilio could not confirm an SMS (error " + Number(body.code ?? response.status) + ")");
+    } catch { console.error("Twilio could not be reached for SMS"); }
+    return { providerRef: status };
+  }
+
+  canSendSms(templateId: string) { return Boolean(this.settings.smsTemplates?.[templateId]); }
 
   private clipId(language: CallLanguage, text: string) { return createHash("sha256").update(language + "|" + text).digest("hex").slice(0, 32); }
 

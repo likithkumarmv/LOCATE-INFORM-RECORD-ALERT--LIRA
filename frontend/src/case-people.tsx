@@ -164,6 +164,13 @@ export function OutreachTab({ kase }: { kase: Case }) {
         {row.attempts ? <>
           {!row.heard && <p className="muted">{t("preconsent")}: {t("smsUsed")} {Math.min(1, used("SMS_HEADSUP"))}/1 · {t("callsUsed")} {Math.min(2, used("PUSH_CALL"))}/2</p>}
           <ol className="timeline">{attempts.map(item => <li key={item.id}><strong>{t(item.channel)}</strong> — {t(item.outcome)}<div className="muted">{day(item.scheduledAt)}</div>
+            {item.deliveryConflict && <p className="notice notice-warn" role="alert">{t("smsProviderConflict")} {t(item.deliveryConflict.recorded)} / {t(item.deliveryConflict.provider)}</p>}
+            {item.deliveryUncertain && <div className="notice notice-warn"><p>{t(item.channel.startsWith("SMS_") ? "smsUncertain" : "callUncertain")}</p>
+              {item.providerReference && <p>{t("callProviderReference")}: <code>{item.providerReference}</code></p>}
+              {is("CENTRAL_REVIEWER") && <details><summary>{t(item.channel.startsWith("SMS_") ? "reconcileSms" : "reconcileCall")}</summary><Form busy={kase.busy} submit="save" onSubmit={values => kase.write("/attempts/" + item.id + (item.channel.startsWith("SMS_") ? "/reconcile-sms" : "/reconcile"), { outcome: values.outcome })}>
+                <Field label={item.channel.startsWith("SMS_") ? "reconcileSms" : "reconcileCall"}><Select name="outcome" options={item.channel.startsWith("SMS_") ? ["DELIVERED", "UNDELIVERED", "NOT_SENT"] : ["FAILED", "NO_ANSWER", "BUSY", "COMPLETED"]} blank required /></Field>
+                <Check name="providerVerified" label="providerVerified" required />
+              </Form></details>}</div>}
             {operator && item.channel === "IN_PERSON" && item.outcome === "QUEUED" && <Visit kase={kase} attempt={item.id} />}</li>)}</ol>
         </> : <p className="notice notice-warn">{t("protectedText")} · {t("attemptMade")}</p>}
       </article>;

@@ -60,11 +60,11 @@ function Shell({ route, tools, onSignOut }: { route: string[]; tools: React.Reac
   const items = nav.filter(item => item.roles.includes(role));
   const [section = "", id, tab] = route;
   const [finding, setFinding] = useState(false);
-  const page = section === "case" && id ? <CasePage key={id} id={id} tab={tab ?? "overview"} />
+  const allowed = section === "case" ? ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD"].includes(role) : items.some(item => item.path === section);
+  const page = !allowed ? null : section === "case" && id ? <CasePage key={id} id={id} tab={tab ?? "overview"} />
     : section === "review" ? <ReviewPage /> : section === "cases" ? <CasesPage /> : section === "rights" ? <RightsPage />
     : section === "field" ? <FieldPage /> : section === "grievances" ? <GrievancePage /> : section === "report" ? <ReportPage /> : section === "scripts" ? <ScriptsPage />
     : section === "admin" ? <AdminPage /> : section === "partner" ? <PartnerPage /> : null;
-  const allowed = section === "case" || items.some(item => item.path === section);
   useEffect(() => { if (!allowed) go("/" + items[0]!.path); }, [allowed, items]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setFinding(true); } };
@@ -94,6 +94,12 @@ function Shell({ route, tools, onSignOut }: { route: string[]; tools: React.Reac
 }
 
 function App() {
+  const [online, setOnline] = useState(navigator.onLine);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine);
+    addEventListener("online", update); addEventListener("offline", update);
+    return () => { removeEventListener("online", update); removeEventListener("offline", update); };
+  }, []);
   const [lang, setLang] = useState<Lang>(localStorage.getItem("lang") === "en" ? "en" : "kn");
   const [route, setRoute] = useState(location.hash);
   const [, setSeat] = useState(session?.uid);
@@ -132,6 +138,7 @@ function App() {
     }}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
   </>;
   return <LangContext.Provider value={lang}><ToastContext.Provider value={setToast}>
+    {!online && <p role="status" className="notice notice-warn">{lang === "en" ? "Offline. Live case records and submissions need a connection. Practice drafts can be saved in this tab." : "ಸಂಪರ್ಕ ಇಲ್ಲ. ಕಡತ ವೀಕ್ಷಣೆ ಮತ್ತು ಸಲ್ಲಿಕೆಗೆ ಸಂಪರ್ಕ ಬೇಕು."}</p>}
     {parts[0] === "public" ? <Public page={parts[1] ?? "help"} language={tools} />
       : session ? <Shell key={session.uid} route={parts} tools={tools} onSignOut={() => signOut()} />
       : <Landing language={languageButton} onDone={() => { scrollTo(0, 0); setSeat(session?.uid); }} />}
@@ -141,4 +148,5 @@ function App() {
 }
 
 startMotion();
+if ("serviceWorker" in navigator && import.meta.env.PROD) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
