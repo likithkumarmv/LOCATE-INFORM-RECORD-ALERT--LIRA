@@ -19,6 +19,32 @@ export interface Case {
 
 const is = (...roles: string[]) => roles.includes(session!.role);
 
+/** A hypothetical ending for the hosted fictional case. It never changes readiness or submits a file. */
+function DemoContinuation({ kase }: { kase: Case }) {
+  const { t, explain } = useText();
+  const [shown, setShown] = useState(false);
+  const person = kase.people[0];
+  const fictional = kase.summary?.locality === "ka-demo";
+  const soleAdultChild = kase.people.length === 1 && person?.relation.kin === "CHILD" && !person.minor && person.isApplicant;
+  if (!fictional || !soleAdultChild || kase.ready.state === "COMPLETE") return null;
+  const assumed = new Set(["IDENTITY_NOT_PROVEN:" + person.displayToken, "ONLY_APPLICANTS_WORD"]);
+  const stillOpen = kase.ready.reasons.filter(reason => !assumed.has(reason));
+  return <Card title={t("demoContinuationTitle")} tone="warn">
+    <p className="notice notice-warn"><strong>{t("demoOnly")}</strong> {t("demoContinuationIntro")}</p>
+    <ol>
+      <li>{t("demoIdentityAssumption")}</li>
+      <li>{t("demoTreeAssumption")}</li>
+    </ol>
+    <p><a href="/demo/lira-family-tree-specimen.pdf" target="_blank" rel="noopener noreferrer">{t("demoSpecimen")}</a></p>
+    <Button kind="quiet" onClick={() => setShown(!shown)}>{t(shown ? "hideDemoPreview" : "showDemoPreview")}</Button>
+    {shown && <div className="stack" style={{ marginTop: "1rem" }}>
+      <div className="row"><Badge tone={stillOpen.length ? "bad" : "ok"}>{t(stillOpen.length ? "demoStillBlocked" : "demoWouldBeComplete")}</Badge></div>
+      {stillOpen.length > 0 && <ul>{stillOpen.map(reason => <li key={reason}>{explain(reason, kase.tokens)}</li>)}</ul>}
+      <p className="muted">{t("demoNoChanges")}</p>
+    </div>}
+  </Card>;
+}
+
 /** Who proposed what, and that a second person is needed (V15). */
 export function Pending({ approvals, tokens }: { approvals: Approval[]; tokens: Record<string, string> }) {
   const { t } = useText();
@@ -93,6 +119,7 @@ function Overview({ kase }: { kase: Case }) {
     </Card>
     <AgentCard kase={kase} />
     <MissingHeirCard kase={kase} />
+    <DemoContinuation kase={kase} />
     <Pending approvals={kase.approvals} tokens={tokens} />
     <Family kase={kase} />
     <div className="grid">
@@ -128,6 +155,7 @@ function Submit({ kase }: { kase: Case }) {
   const mediationBlocked = people.some(person => person.minor || !person.heardAt);
   return <div className="stack">
     <Pending approvals={approvals} tokens={tokens} />
+    <DemoContinuation kase={kase} />
     <Card title={t("submitTitle")}>
       <p className="muted">{t("twoPeople")}</p>
       <p><Badge tone={ready.state === "COMPLETE" ? "ok" : "bad"}>{t(ready.state)}</Badge></p>
