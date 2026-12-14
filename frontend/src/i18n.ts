@@ -26,6 +26,7 @@ export const text: Record<string, [string, string]> = {
   demoWouldBeComplete: ["Would be complete in this fictional scenario", "ಈ ಕಲ್ಪಿತ ಸಂದರ್ಭದಲ್ಲಷ್ಟೇ ಪೂರ್ಣವಾಗುತ್ತದೆ"],
   demoStillBlocked: ["Other checks would still be open", "ಇತರೆ ಪರಿಶೀಲನೆಗಳು ಇನ್ನೂ ಬಾಕಿ ಇರುತ್ತವೆ"],
   demoNoChanges: ["Preview only. No proof was recorded, no case was submitted, and no message was sent. The real case status remains INCOMPLETE.", "ಇದು ಮುನ್ನೋಟ ಮಾತ್ರ. ಸಾಕ್ಷ್ಯ ದಾಖಲಾಗಿಲ್ಲ, ಪ್ರಕರಣ ಸಲ್ಲಿಸಿಲ್ಲ, ಸಂದೇಶ ಕಳುಹಿಸಿಲ್ಲ. ನಿಜವಾದ ಪ್ರಕರಣದ ಸ್ಥಿತಿ ಅಪೂರ್ಣವಾಗಿಯೇ ಇರುತ್ತದೆ."],
+  identityEvidenceWarning: ["Confirm an identity level only after checking its actual proof. A completed call or this fictional specimen is not proof.", "ನಿಜವಾದ ಸಾಕ್ಷ್ಯವನ್ನು ಪರಿಶೀಲಿಸಿದ ಬಳಿಕವೇ ಗುರುತಿನ ಮಟ್ಟವನ್ನು ದೃಢೀಕರಿಸಿ. ಪೂರ್ಣಗೊಂಡ ಕರೆ ಅಥವಾ ಈ ಕಲ್ಪಿತ ಮಾದರಿ ಸಾಕ್ಷ್ಯವಲ್ಲ."],
   noFamily: ["Family not recorded", "ಕುಟುಂಬ ದಾಖಲಾಗಿಲ್ಲ"],
   noCases: ["No cases yet. Create the first one.", "ಇನ್ನೂ ಪ್ರಕರಣಗಳಿಲ್ಲ. ಮೊದಲನೆಯದನ್ನು ರಚಿಸಿ."],
   callsLive: ["Calls in progress", "ಕರೆಗಳು ನಡೆಯುತ್ತಿವೆ"],

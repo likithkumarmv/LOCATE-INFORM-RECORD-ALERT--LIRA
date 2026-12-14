@@ -117,9 +117,9 @@ function Overview({ kase }: { kase: Case }) {
     <Card title={t("journey")}><ol className="steps">{steps.map(([label, done, tab]) => <li key={label} className={done ? "done" : next?.[0] === label ? "now" : ""}><a href={"#/case/" + kase.id + "/" + tab}>{t(label)}</a></li>)}</ol>
       {next && <div className="row" style={{ marginTop: "1rem" }}><span>{t("nextStep")}: <strong>{t(next[0])}</strong></span><Button onClick={() => go("/case/" + kase.id + "/" + next[2])}>{t("next")} →</Button></div>}
     </Card>
+    <DemoContinuation kase={kase} />
     <AgentCard kase={kase} />
     <MissingHeirCard kase={kase} />
-    <DemoContinuation kase={kase} />
     <Pending approvals={kase.approvals} tokens={tokens} />
     <Family kase={kase} />
     <div className="grid">

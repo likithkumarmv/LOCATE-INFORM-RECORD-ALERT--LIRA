@@ -44,9 +44,10 @@ function HeirCard({ kase, person }: { kase: Case; person: Person }) {
       <details><summary>{t("moreOptions")} · {person.displayToken}</summary><div className="stack">
         {decides && !person.heardAt && person.contactStatus !== "NOT_REACHED_NOT_INFORMED" && mayAct("NOT_REACHED") &&
           <Button kind="quiet" disabled={kase.busy} onClick={() => void send("not-reached")}>{t(is("OPERATOR") ? "proposeNotReached" : "confirmNotReached")}</Button>}
-        {decides && mayAct("ACCEPT_IDENTITY") && <div className="row">
-          <Select value={tier} onChange={setTier} options={["TIER_B_IN_PERSON", "TIER_B_REFEREE", "TIER_A_HANDSET", "TIER_A_SHARED_PHONE"]} />
-          <Button kind="quiet" disabled={kase.busy} onClick={() => void send("identity", { tier })}>{t(is("OPERATOR") ? "proposeIdentity" : "confirmIdentity")}</Button></div>}
+        {decides && mayAct("ACCEPT_IDENTITY") && <div className="stack">
+          <p className="muted">{t("identityEvidenceWarning")}</p>
+          <div className="row"><Select value={tier} onChange={setTier} options={["TIER_B_IN_PERSON", "TIER_B_REFEREE", "TIER_A_HANDSET", "TIER_A_SHARED_PHONE"]} />
+            <Button kind="quiet" disabled={kase.busy} onClick={() => void send("identity", { tier })}>{t(is("OPERATOR") ? "proposeIdentity" : "confirmIdentity")}</Button></div></div>}
         {decides && !person.dnc && <Button kind="danger" disabled={kase.busy} onClick={() => { if (confirm(t("optOutConfirm"))) void send("opt-out"); }}>{t("optOut")}</Button>}
         {decides && person.alive !== "DEATH_VERIFIED" && <details><summary>{t("recordDeath")}</summary><p className="muted">{t("deathRule")}</p>
           <Form busy={kase.busy} submit="save" onSubmit={values => send("death-claim", Object.fromEntries(["certificateVerified", "triedOwnNumber", "triedSpouse", "triedChildren"].map(name => [name, values[name] === "on"])))}>
