@@ -201,7 +201,13 @@ export async function buildApp(deps: Dependencies) {
       : fault.statusCode === 415 ? new LiRAError(415, "UNSUPPORTED_MEDIA")
       : fault.statusCode && fault.statusCode < 500 ? new LiRAError(fault.statusCode, "INVALID_REQUEST")
       : new LiRAError(500, "INTERNAL_ERROR");
-    if (typed.status >= 500) request.log.warn({ requestId: request.id, code: typed.code, kind: error instanceof Error ? error.name : "unknown" }, "failure");
+    if (typed.status >= 500) {
+      const diagnostic = { requestId: request.id, route: request.routeOptions.url, code: typed.code,
+        kind: error instanceof Error ? error.name : "unknown", detail: error instanceof Error ? error.message : "unknown" };
+      // The hosted desk disables Fastify's request logger. Keep failures observable there without logging request bodies or credentials.
+      if (deps.log) request.log.warn(diagnostic, "failure");
+      else console.error("LiRA API failure", diagnostic);
+    }
     if (typed.status === 429) reply.header("retry-after", "60");
     reply.code(typed.status).send({ error: { code: typed.code, messageKey: "error." + typed.code.toLowerCase(),
       retryable: typed.retryable }, requestId: request.id });
