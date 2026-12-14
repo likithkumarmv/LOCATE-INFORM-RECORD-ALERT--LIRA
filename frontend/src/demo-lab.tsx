@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Goal, Story } from "./demo";
+import { read, type Listed } from "../../packages/domain/missingHeir";
 
 type Lang = "en" | "kn";
-type Line = [string, string];
+type Line = readonly [string, string];
 type RecordCard = { name: Line; value: Line; detail: Line };
 type Mission = {
   records: [RecordCard, RecordCard]; person: "H1" | "H2"; key: "1" | "2";
@@ -50,7 +51,7 @@ const missions: Record<Goal, Mission> = {
 
 const copy = (text: Line, lang: Lang) => text[lang === "en" ? 0 : 1];
 
-export function InteractiveLab({ goal, story, lang, nextCase }: { goal: Goal; story: Story; lang: Lang; nextCase?: () => void }) {
+export function InteractiveLab({ goal, story, lang, nextCase, openFullCall }: { goal: Goal; story: Story; lang: Lang; nextCase?: () => void; openFullCall: () => void }) {
   const mission = missions[goal];
   const [stage, setStage] = useState(0);
   const [inspected, setInspected] = useState<[boolean, boolean]>([false, false]);
@@ -58,18 +59,24 @@ export function InteractiveLab({ goal, story, lang, nextCase }: { goal: Goal; st
   const [channels, setChannels] = useState({ sms: false, whatsapp: false });
   const [preview, setPreview] = useState<"sms" | "whatsapp" | null>(null);
   const [key, setKey] = useState<string | null>(null);
+  const [transcript, setTranscript] = useState("");
+  const [possibleHeirs, setPossibleHeirs] = useState(0);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const audio = useRef<HTMLAudioElement | null>(null);
   const [feedback, setFeedback] = useState<Line | null>(null);
   const [events, setEvents] = useState<Line[]>([]);
   const add = (entry: Line) => setEvents(value => [...value, entry]);
-  const reset = () => { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); setStage(0); setInspected([false, false]); setPerson(null); setChannels({ sms: false, whatsapp: false }); setPreview(null); setKey(null); setFeedback(null); setEvents([]); };
-  useEffect(() => () => { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); }, []);
+  const stopAudio = () => { audio.current?.pause(); audio.current = null; setAudioPlaying(false); };
+  const reset = () => { stopAudio(); setStage(0); setInspected([false, false]); setPerson(null); setChannels({ sms: false, whatsapp: false }); setPreview(null); setKey(null); setTranscript(""); setPossibleHeirs(0); setFeedback(null); setEvents([]); };
+  useEffect(() => () => { audio.current?.pause(); }, []);
   const speak = () => {
-    if (!("speechSynthesis" in window)) { setFeedback(["Audio is unavailable in this browser. The call script is shown below.", "ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಧ್ವನಿ ಲಭ್ಯವಿಲ್ಲ. ಕರೆ ಪಠ್ಯ ಕೆಳಗೆ ಇದೆ."]); return; }
-    window.speechSynthesis.cancel();
-    const voice = new SpeechSynthesisUtterance(copy(story.callPrompt, lang));
-    voice.lang = lang === "en" ? "en-IN" : "kn-IN";
-    voice.rate = .88;
-    window.speechSynthesis.speak(voice);
+    if (audioPlaying) { stopAudio(); return; }
+    stopAudio();
+    const clip = new Audio("/audio/demo-call/" + lang + "/lab_" + goal + ".mp3");
+    audio.current = clip;
+    clip.onended = () => { audio.current = null; setAudioPlaying(false); };
+    clip.onerror = () => { audio.current = null; setAudioPlaying(false); setFeedback(["Audio could not play. The full script is shown below.", "ಧ್ವನಿ ಚಲಿಸಲಿಲ್ಲ. ಪೂರ್ಣ ಪಠ್ಯ ಕೆಳಗೆ ಇದೆ."]); };
+    void clip.play().then(() => setAudioPlaying(true), () => { audio.current = null; setFeedback(["Audio could not play. The full script is shown below.", "ಧ್ವನಿ ಚಲಿಸಲಿಲ್ಲ. ಪೂರ್ಣ ಪಠ್ಯ ಕೆಳಗೆ ಇದೆ."]); });
   };
   const inspect = (index: 0 | 1) => { setInspected(value => index === 0 ? [true, value[1]] : [value[0], true]); setFeedback(null); };
   const flag = (safe: boolean) => {
@@ -95,7 +102,16 @@ export function InteractiveLab({ goal, story, lang, nextCase }: { goal: Goal; st
       : digit === "0" ? ["The caller asked for a person. A real case needs a human follow-up; the demo can be retried now.", "ವ್ಯಕ್ತಿಯೊಂದಿಗೆ ಮಾತನಾಡಲು ಕೇಳಿದ್ದಾರೆ. ನಿಜವಾದ ಪ್ರಕರಣಕ್ಕೆ ಮಾನವ ಮುಂದಿನ ಕ್ರಮ ಬೇಕು; ಈಗ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."]
         : ["That response changes the case. For this fictional story, follow the response shown in the script.", "ಈ ಉತ್ತರ ಪ್ರಕರಣವನ್ನು ಬದಲಾಯಿಸುತ್ತದೆ. ಈ ಕಲ್ಪಿತ ಕಥೆಗೆ ಪಠ್ಯದಲ್ಲಿ ತೋರಿಸಿದ ಉತ್ತರ ಅನುಸರಿಸಿ."]);
   };
-  const confirm = () => { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); add(["Response read back and recorded as a simulated statement", "ಉತ್ತರ ಮರುಓದಿ ಕಲ್ಪಿತ ಹೇಳಿಕೆಯಾಗಿ ದಾಖಲಿಸಲಾಗಿದೆ"]); setStage(3); setFeedback(null); };
+  const confirm = () => {
+    if (!transcript.trim()) { setFeedback(["Write the fictional response or use the sample reply before read-back.", "ಮರುಓದಿಗೆ ಮೊದಲು ಕಲ್ಪಿತ ಉತ್ತರ ಬರೆಯಿರಿ ಅಥವಾ ಮಾದರಿ ಉತ್ತರ ಬಳಸಿ."]); return; }
+    stopAudio();
+    const family: Listed[] = [{ token: "H1", kin: "CHILD", via: false, sex: "F", alive: "ALIVE" }];
+    const found = goal === "inherit" ? read(transcript, [], family, "H1").missing.length : 0;
+    setPossibleHeirs(found);
+    add(["Response read back and recorded as a simulated statement", "ಉತ್ತರ ಮರುಓದಿ ಕಲ್ಪಿತ ಹೇಳಿಕೆಯಾಗಿ ದಾಖಲಿಸಲಾಗಿದೆ"]);
+    if (found) add(["Possible unlisted heir detected; identity still unverified", "ಪಟ್ಟಿಯಲ್ಲಿಲ್ಲದ ಸಾಧ್ಯ ವಾರಸುದಾರ ಪತ್ತೆ; ಗುರುತು ಇನ್ನೂ ಪರಿಶೀಲಿಸಿಲ್ಲ"]);
+    setStage(3); setFeedback(null);
+  };
   const decide = (safe: boolean) => {
     if (!safe) { setFeedback(mission.safety); return; }
     add(["Human review route selected; no official decision made", "ಮಾನವ ಪರಿಶೀಲನೆ ಮಾರ್ಗ ಆಯ್ಕೆ; ಅಧಿಕೃತ ತೀರ್ಮಾನ ಇಲ್ಲ"]); setStage(4); setFeedback(null);
@@ -107,8 +123,18 @@ export function InteractiveLab({ goal, story, lang, nextCase }: { goal: Goal; st
     <div className="demo-lab-grid"><div className="demo-lab-work">
       {stage === 0 && <><div className="demo-lab-task"><span>01 / 05</span><h3>{lang === "en" ? "Something in these records does not match" : "ಈ ದಾಖಲೆಗಳಲ್ಲಿ ಏನೋ ಹೊಂದಿಕೆಯಾಗುವುದಿಲ್ಲ"}</h3><p>{lang === "en" ? "Open both records, then choose how to handle the difference." : "ಎರಡೂ ದಾಖಲೆ ತೆರೆಯಿರಿ, ನಂತರ ವ್ಯತ್ಯಾಸವನ್ನು ಹೇಗೆ ನಿರ್ವಹಿಸಬೇಕು ಆಯ್ಕೆಮಾಡಿ."}</p></div><div className="demo-lab-records">{mission.records.map((record, index) => <button type="button" key={index} className={inspected[index] ? "seen" : ""} onClick={() => inspect(index as 0 | 1)}><small>{lang === "en" ? `SOURCE ${index + 1} · ${inspected[index] ? "INSPECTED" : "TAP TO INSPECT"}` : `ಮೂಲ ${index + 1} · ${inspected[index] ? "ಪರಿಶೀಲಿಸಲಾಗಿದೆ" : "ಪರಿಶೀಲಿಸಲು ಒತ್ತಿ"}`}</small><strong>{copy(record.name, lang)}</strong><span>{copy(record.value, lang)}</span>{inspected[index] && <p>{copy(record.detail, lang)}</p>}</button>)}</div>{inspected.every(Boolean) && <div className="demo-lab-actions"><button type="button" className="primary" onClick={() => flag(true)}>{lang === "en" ? "Flag for source review" : "ಮೂಲ ಪರಿಶೀಲನೆಗೆ ಗುರುತಿಸಿ"}</button><button type="button" onClick={() => flag(false)}>{lang === "en" ? "Accept as settled" : "ತೀರ್ಮಾನವಾಗಿದೆ ಎಂದು ಒಪ್ಪಿ"}</button></div>}</>}
       {stage === 1 && <><div className="demo-lab-task"><span>02 / 05</span><h3>{lang === "en" ? "Who should LiRA contact next?" : "LiRA ಮುಂದೆ ಯಾರನ್ನು ಸಂಪರ್ಕಿಸಬೇಕು?"}</h3><p>{copy(mission.finding, lang)}</p></div><div className="demo-lab-persons">{(["H1", "H2"] as const).map(token => <button key={token} type="button" aria-pressed={person === token} onClick={() => choosePerson(token)}><b>{token}</b><span>{token === "H1" ? (lang === "en" ? "Applicant / requester" : "ಅರ್ಜಿದಾರರು") : (lang === "en" ? "Other affected person" : "ಇನ್ನೊಬ್ಬ ಪರಿಣಾಮಿತ ವ್ಯಕ್ತಿ")}</span></button>)}</div>{person && <><p className="demo-lab-hint">{lang === "en" ? "Open both message previews. They are not sent. Then start the browser call." : "ಎರಡೂ ಸಂದೇಶ ಮುನ್ನೋಟ ತೆರೆಯಿರಿ. ಅವು ಕಳುಹಿಸಲಾಗುವುದಿಲ್ಲ. ನಂತರ ಬ್ರೌಸರ್ ಕರೆ ಆರಂಭಿಸಿ."}</p><div className="demo-lab-actions"><button type="button" aria-pressed={preview === "sms"} onClick={() => showChannel("sms")}>SMS {channels.sms ? "✓" : ""}</button><button type="button" aria-pressed={preview === "whatsapp"} onClick={() => showChannel("whatsapp")}>WhatsApp {channels.whatsapp ? "✓" : ""}</button></div>{preview && <div className="demo-lab-message"><small>{preview.toUpperCase()} · {lang === "en" ? "SIMULATED · NOT SENT" : "ಕಲ್ಪಿತ · ಕಳುಹಿಸಿಲ್ಲ"}</small><p>{lang === "en" ? `LiRA demo ${story.number}: Please privately review a land record question with the desk. No payment, OTP or Aadhaar is requested.` : `LiRA ಮಾದರಿ ${story.number}: ಜಮೀನು ದಾಖಲೆ ಪ್ರಶ್ನೆಯನ್ನು ಡೆಸ್ಕ್ ಜೊತೆಗೆ ಖಾಸಗಿಯಾಗಿ ಪರಿಶೀಲಿಸಿ. ಹಣ, OTP ಅಥವಾ ಆಧಾರ್ ಕೇಳುವುದಿಲ್ಲ.`}</p></div>}{channels.sms && channels.whatsapp && <button type="button" className="demo-lab-callbtn" onClick={startCall}>{lang === "en" ? "Start simulated call →" : "ಕಲ್ಪಿತ ಕರೆ ಆರಂಭಿಸಿ →"}</button>}</>}</>}
-      {stage === 2 && <><div className="demo-lab-task"><span>03 / 05</span><h3>{lang === "en" ? "A fictional participant answers" : "ಕಲ್ಪಿತ ವ್ಯಕ್ತಿ ಕರೆ ಸ್ವೀಕರಿಸುತ್ತಾರೆ"}</h3><p>{lang === "en" ? "Listen to the browser script if you like, then press the key that matches the response. This does not call a phone." : "ಬೇಕಿದ್ದರೆ ಬ್ರೌಸರ್ ಪಠ್ಯ ಕೇಳಿ, ನಂತರ ಉತ್ತರಕ್ಕೆ ಹೊಂದುವ ಗುಂಡಿ ಒತ್ತಿ. ಇದು ದೂರವಾಣಿಗೆ ಕರೆ ಮಾಡುವುದಿಲ್ಲ."}</p></div><div className="demo-lab-call"><div className="demo-lab-call-top"><i /><strong>{lang === "en" ? "SIMULATED CALL · IN BROWSER" : "ಕಲ್ಪಿತ ಕರೆ · ಬ್ರೌಸರ್‌ನಲ್ಲಿ"}</strong><span>{person}</span></div><p>“{copy(story.callPrompt, lang)}”</p><button type="button" className="demo-lab-audio" onClick={speak}>{lang === "en" ? "▶ Hear script" : "▶ ಪಠ್ಯ ಕೇಳಿ"}</button><div className="demo-lab-response"><span>{lang === "en" ? "Fictional response" : "ಕಲ್ಪಿತ ಉತ್ತರ"}</span><blockquote>“{copy(story.answer, lang)}”</blockquote></div><div className="demo-lab-keypad">{["1", "2", "8", "0"].map(digit => <button type="button" key={digit} aria-pressed={key === digit} onClick={() => press(digit)}>{digit}</button>)}</div>{key === mission.key && <button type="button" className="demo-lab-readback" onClick={confirm}>{lang === "en" ? "Read back and save simulated response →" : "ಮರುಓದಿ ಕಲ್ಪಿತ ಉತ್ತರ ಉಳಿಸಿ →"}</button>}</div></>}
-      {stage === 3 && <><div className="demo-lab-task"><span>04 / 05</span><h3>{lang === "en" ? "Decide what happens next" : "ಮುಂದೆ ಏನಾಗಬೇಕು ನಿರ್ಧರಿಸಿ"}</h3><p>{copy(story.reply, lang)}</p></div><div className="demo-lab-decision"><button type="button" onClick={() => decide(true)}><b>{copy(mission.safe, lang)}</b><small>{lang === "en" ? "Send the uncertainty to an independent human reviewer" : "ಅನಿಶ್ಚಿತತೆಯನ್ನು ಸ್ವತಂತ್ರ ಮಾನವ ಪರಿಶೀಲಕರಿಗೆ ಕಳುಹಿಸಿ"}</small></button><button type="button" onClick={() => decide(false)}><b>{copy(mission.unsafe, lang)}</b><small>{lang === "en" ? "Close the question without the required checks" : "ಅಗತ್ಯ ಪರಿಶೀಲನೆಯಿಲ್ಲದೆ ಪ್ರಶ್ನೆ ಮುಚ್ಚಿ"}</small></button></div></>}
+      {stage === 2 && <><div className="demo-lab-task"><span>03 / 05</span><h3>{lang === "en" ? "A fictional participant answers" : "ಕಲ್ಪಿತ ವ್ಯಕ್ತಿ ಕರೆ ಸ್ವೀಕರಿಸುತ್ತಾರೆ"}</h3><p>{lang === "en" ? "Hear the recorded script, press the participant's key, then record their words. This does not call a phone." : "ದಾಖಲಾದ ಪಠ್ಯ ಕೇಳಿ, ವ್ಯಕ್ತಿಯ ಗುಂಡಿ ಒತ್ತಿ, ನಂತರ ಅವರ ಮಾತು ದಾಖಲಿಸಿ. ಇದು ದೂರವಾಣಿಗೆ ಕರೆ ಮಾಡುವುದಿಲ್ಲ."}</p></div>
+        <div className="demo-lab-call">
+          <div className="demo-lab-call-top"><i /><strong>{lang === "en" ? "SIMULATED CALL · IN BROWSER" : "ಕಲ್ಪಿತ ಕರೆ · ಬ್ರೌಸರ್‌ನಲ್ಲಿ"}</strong><span>{person}</span></div>
+          <p>“{copy(story.callPrompt, lang)}”</p>
+          <button type="button" className="demo-lab-audio" onClick={speak}>{audioPlaying ? (lang === "en" ? "■ Stop audio" : "■ ಧ್ವನಿ ನಿಲ್ಲಿಸಿ") : (lang === "en" ? "▶ Hear recorded script" : "▶ ದಾಖಲಾದ ಪಠ್ಯ ಕೇಳಿ")}</button>
+          {goal === "inherit" && <button type="button" className="demo-lab-full-call" onClick={() => { stopAudio(); openFullCall(); }}>{lang === "en" ? "Open full five-language keypad call ↗" : "ಐದು ಭಾಷೆಯ ಪೂರ್ಣ ಗುಂಡಿ ಕರೆ ತೆರೆಯಿರಿ ↗"}</button>}
+          <div className="demo-lab-response"><span>{lang === "en" ? "Participant's example reply" : "ವ್ಯಕ್ತಿಯ ಮಾದರಿ ಉತ್ತರ"}</span><blockquote>“{copy(story.answer, lang)}”</blockquote></div>
+          <div className="demo-lab-keypad">{["1", "2", "8", "0"].map(digit => <button type="button" key={digit} aria-pressed={key === digit} onClick={() => press(digit)}>{digit}</button>)}</div>
+          {key === mission.key && <div className="demo-lab-transcript"><label htmlFor="demo-transcript">{lang === "en" ? "Record what the participant said" : "ವ್ಯಕ್ತಿ ಹೇಳಿದ್ದನ್ನು ದಾಖಲಿಸಿ"}</label><textarea id="demo-transcript" rows={3} maxLength={300} value={transcript} onChange={event => setTranscript(event.target.value)} placeholder={copy(story.answer, lang)} /><button type="button" onClick={() => setTranscript(copy(story.answer, lang))}>{lang === "en" ? "Use example reply" : "ಮಾದರಿ ಉತ್ತರ ಬಳಸಿ"}</button></div>}
+          {key === mission.key && <button type="button" className="demo-lab-readback" onClick={confirm}>{lang === "en" ? "Read back and save simulated response →" : "ಮರುಓದಿ ಕಲ್ಪಿತ ಉತ್ತರ ಉಳಿಸಿ →"}</button>}
+        </div></>}
+      {stage === 3 && <><div className="demo-lab-task"><span>04 / 05</span><h3>{lang === "en" ? "Decide what happens next" : "ಮುಂದೆ ಏನಾಗಬೇಕು ನಿರ್ಧರಿಸಿ"}</h3><p>{copy(story.reply, lang)}</p></div><div className="demo-lab-statement"><small>{lang === "en" ? "SIMULATED STATEMENT · EXACT WORDS" : "ಕಲ್ಪಿತ ಹೇಳಿಕೆ · ನಿಖರ ಪದಗಳು"}</small><blockquote>“{transcript}”</blockquote>{goal === "inherit" && <p>{possibleHeirs ? (lang === "en" ? "The word rules found a possible unlisted relation. A person must verify who was meant." : "ಪದ ನಿಯಮಗಳು ಪಟ್ಟಿಯಲ್ಲಿಲ್ಲದ ಸಾಧ್ಯ ಸಂಬಂಧವನ್ನು ಕಂಡಿವೆ. ಯಾರು ಎಂಬುದನ್ನು ವ್ಯಕ್ತಿ ಪರಿಶೀಲಿಸಬೇಕು.") : (lang === "en" ? "The word rules found no new relation. That does not prove the family list is complete." : "ಪದ ನಿಯಮಗಳು ಹೊಸ ಸಂಬಂಧ ಕಂಡಿಲ್ಲ. ಅದರಿಂದ ಕುಟುಂಬ ಪಟ್ಟಿ ಪೂರ್ಣವೆಂದು ಸಾಬೀತಾಗುವುದಿಲ್ಲ.")}</p>}</div><div className="demo-lab-decision"><button type="button" onClick={() => decide(true)}><b>{copy(mission.safe, lang)}</b><small>{lang === "en" ? "Send the uncertainty to an independent human reviewer" : "ಅನಿಶ್ಚಿತತೆಯನ್ನು ಸ್ವತಂತ್ರ ಮಾನವ ಪರಿಶೀಲಕರಿಗೆ ಕಳುಹಿಸಿ"}</small></button><button type="button" onClick={() => decide(false)}><b>{copy(mission.unsafe, lang)}</b><small>{lang === "en" ? "Close the question without the required checks" : "ಅಗತ್ಯ ಪರಿಶೀಲನೆಯಿಲ್ಲದೆ ಪ್ರಶ್ನೆ ಮುಚ್ಚಿ"}</small></button></div></>}
       {stage === 4 && <div className="demo-lab-result"><span>✓</span><small>{lang === "en" ? "PRACTICE CASE COMPLETE" : "ಅಭ್ಯಾಸ ಪ್ರಕರಣ ಪೂರ್ಣ"}</small><h3>{copy(mission.safe, lang)}</h3><p>{copy(story.outcome, lang)}</p><div><strong>{lang === "en" ? "What a real desk does next" : "ನಿಜವಾದ ಡೆಸ್ಕ್ ಮುಂದೇನು ಮಾಡುತ್ತದೆ"}</strong><p>{copy(mission.next, lang)}</p></div><div className="demo-lab-actions"><button type="button" onClick={reset}>{lang === "en" ? "Try again" : "ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ"}</button>{nextCase && <button type="button" className="primary" onClick={nextCase}>{lang === "en" ? "Try the next case →" : "ಮುಂದಿನ ಪ್ರಕರಣ ಪ್ರಯತ್ನಿಸಿ →"}</button>}</div></div>}
       {feedback && <p className="demo-lab-feedback" role="status">{copy(feedback, lang)}</p>}
     </div><aside className="demo-lab-side"><div className="demo-lab-file"><span className="demo-eyebrow">{story.number}</span><h3>{copy(story.title, lang)}</h3><p>{copy(story.subtitle, lang)}</p><dl><div><dt>{lang === "en" ? "CASE STATE" : "ಪ್ರಕರಣದ ಸ್ಥಿತಿ"}</dt><dd>{stage === 4 ? (lang === "en" ? "Human review" : "ಮಾನವ ಪರಿಶೀಲನೆ") : (lang === "en" ? "In progress" : "ಪ್ರಗತಿಯಲ್ಲಿದೆ")}</dd></div><div><dt>{lang === "en" ? "EVIDENCE" : "ಸಾಕ್ಷ್ಯ"}</dt><dd>{stage > 0 ? (lang === "en" ? "Mismatch flagged" : "ವ್ಯತ್ಯಾಸ ಗುರುತಿಸಲಾಗಿದೆ") : (lang === "en" ? "Unverified samples" : "ಪರಿಶೀಲಿಸದ ಮಾದರಿಗಳು")}</dd></div><div><dt>{lang === "en" ? "OUTREACH" : "ಸಂಪರ್ಕ"}</dt><dd>{stage > 2 ? (lang === "en" ? "Simulated response" : "ಕಲ್ಪಿತ ಉತ್ತರ") : stage === 2 ? (lang === "en" ? "Simulated call" : "ಕಲ್ಪಿತ ಕರೆ") : (lang === "en" ? "Not sent" : "ಕಳುಹಿಸಿಲ್ಲ")}</dd></div></dl></div><div className="demo-lab-activity"><h3>{lang === "en" ? "Activity in this practice file" : "ಈ ಅಭ್ಯಾಸ ಕಡತದ ಚಟುವಟಿಕೆ"}</h3>{events.length ? <ol>{events.map((event, index) => <li key={index}>{copy(event, lang)}</li>)}</ol> : <p>{lang === "en" ? "Your actions will appear here." : "ನಿಮ್ಮ ಕ್ರಮಗಳು ಇಲ್ಲಿ ಕಾಣುತ್ತವೆ."}</p>}</div><p className="demo-lab-disclaimer">{lang === "en" ? "Local simulation only. No account, case, person, number or external service is changed." : "ಸ್ಥಳೀಯ ಕಲ್ಪಿತ ಪ್ರಾತ್ಯಕ್ಷಿಕೆ ಮಾತ್ರ. ಖಾತೆ, ಪ್ರಕರಣ, ವ್ಯಕ್ತಿ, ಸಂಖ್ಯೆ ಅಥವಾ ಹೊರಗಿನ ಸೇವೆ ಬದಲಾಗುವುದಿಲ್ಲ."}</p></aside></div>

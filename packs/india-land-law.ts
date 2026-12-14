@@ -3,10 +3,10 @@ import officialSources from "./south-india-sources.json" with { type: "json" };
 export const landLawGoals = ["inherit", "sell", "borrow", "keep"] as const;
 export type LandLawGoal = typeof landLawGoals[number];
 
-const transfer = "https://www.indiacode.nic.in/bitstream/123456789/14648/1/tpa.pdf";
-const registration = "https://www.indiacode.nic.in/bitstream/123456789/5753/1/indian_registration_act_1908_searchable.pdf";
-const succession = "https://www.indiacode.nic.in/bitstream/123456789/5519/1/hindu_succession_act%2C_1956.pdf";
-const karnataka = "https://upload.indiacode.nic.in/showfile?actid=AC_KA_71_596_00007_12_1551859218716&filename=12_of_1964_%28e%29.pdf&type=actfile";
+const transfer = "https://indiacode.gov.in/server/api/core/bitstreams/df9f8770-4efe-4cf9-85ba-1ea884649679/content";
+const registration = "https://indiacode.gov.in/server/api/core/bitstreams/68fce2b6-753d-4b78-8552-27a40a4336fe/content";
+const succession = "https://indiacode.gov.in/server/api/core/bitstreams/08b1e3ba-8e9d-4022-8cb7-b0b2ac577f3e/content";
+const karnataka = "https://indiacode.gov.in/server/api/core/bitstreams/2b21d735-b27e-477e-ba6c-e088ba22c07f/content";
 
 interface Reference {
   id: string; goals: LandLawGoal[]; jurisdiction: "IN" | "KA" | "AP" | "KL" | "TN" | "TS" | "PY";
@@ -16,27 +16,27 @@ interface Reference {
 const references: Reference[] = [
   { id: "ap-ror", goals: ["inherit", "sell", "borrow", "keep"], jurisdiction: "AP",
     act: "Andhra Pradesh Rights in Land and Pattadar Pass Books Act, 1971", sections: ["3", "4", "5", "6", "7"],
-    sourceUrl: "https://www.indiacode.nic.in/bitstream/123456789/19253/1/ror_act_5.12.2022_.pdf",
+    sourceUrl: "https://indiacode.gov.in/server/api/core/bitstreams/37046e3d-bf5a-48c1-b435-90b415cada06/content",
     use: "The published Act covers maintenance and amendment of records of rights, reporting acquisition of rights, and inspection and copies.",
     check: "Request the current Record of Rights and ask the recording authority about pending mutation or resurvey and the applicable version." },
   { id: "kl-survey-boundaries", goals: ["sell", "borrow", "keep", "inherit"], jurisdiction: "KL",
     act: "Kerala Survey and Boundaries Act, 1961", sections: ["6", "9", "10", "11"],
-    sourceUrl: "https://sanchitha.lsgkerala.gov.in/sites/default/files/Survey_Boundaries_%20Act1961.pdf",
+    sourceUrl: "https://indiacode.gov.in/server/api/core/bitstreams/139241b9-6ffd-43b4-a5ab-ca8abdf3086d/content",
     use: "These provisions concern survey notifications, recording undisputed or disputed boundaries, and appeals against survey orders.",
     check: "Ask the Survey and Land Records office for the applicable survey record, whether the village has completed resurvey, and the boundary review route." },
   { id: "tn-patta", goals: ["inherit", "sell", "borrow", "keep"], jurisdiction: "TN",
     act: "Tamil Nadu Patta Pass Book Act, 1983", sections: ["2", "3", "5", "8", "9", "10"],
-    sourceUrl: "https://www.indiacode.nic.in/bitstream/123456789/16934/1/4_of_1986.pdf",
+    sourceUrl: "https://indiacode.gov.in/server/api/core/bitstreams/0d09e968-7da9-4e07-ac4d-f9df1d1b5d1b/content",
     use: "This Act defines its agricultural land scope and addresses the patta pass book, certain transfers, certified copies, credit entries, and changes after a death or transfer.",
     check: "Ask the Tahsildar which patta, transfer history and supporting documents apply. For a house-site, verify the appropriate record regime separately." },
   { id: "ts-bhu-bharati-rules", goals: ["inherit", "sell", "borrow", "keep"], jurisdiction: "TS",
     act: "Telangana Bhu Bharati (Record of Rights in Land) Rules, 2025", sections: ["5", "7", "8"],
-    sourceUrl: "https://bhubharati.telangana.gov.in/assets/images/userManuals/G_O_Ms_no_39_Dated_14_04_2025.pdf",
+    sourceUrl: "https://cdn.s3waas.gov.in/s3fa3a3c407f82377f55c19c5d403335c7/uploads/2025/04/2025041980.pdf",
     use: "The published rules describe procedures for registration-linked changes, mutation following a will or succession, and other mutation cases.",
     check: "Ask the Tahsildar which mutation procedure, land classification, supporting documents and supplementary notifications apply to this date and location." },
   { id: "ts-bhu-bharati-repeal", goals: ["inherit", "sell", "borrow", "keep"], jurisdiction: "TS",
     act: "Telangana Bhu Bharati (Record of Rights in Lands) Act, 2025", sections: ["23"],
-    sourceUrl: "https://bhubharati.telangana.gov.in/assets/images/userManuals/Telangana_Gazette_Part_IV_B_Act_No_1_of_2025.pdf#page=23",
+    sourceUrl: "https://prsindia.org/files/bills_acts/acts_states/telangana/2025/Act1of2025TS.pdf",
     use: "Section 23 repeals the 2020 Act and preserves the validity and enforceability of actions taken and decisions made while that Act was in force.",
     check: "Ask which regime applies to the dates of the transaction and any earlier mutation decision." },
   { id: "py-survey-boundaries", goals: ["sell", "keep", "inherit", "borrow"], jurisdiction: "PY",
@@ -55,7 +55,7 @@ const references: Reference[] = [
     check: "Ask which succession law applies, whether there is a will, the date of death and what evidence is needed for other heirs." },
   { id: "in-will-form", goals: ["inherit"], jurisdiction: "IN",
     act: "Indian Succession Act, 1925", sections: ["57", "58", "63"],
-    sourceUrl: "https://upload.indiacode.nic.in/view-casepdf?id=AC_CEN_3_20_00058_192539_1523349789879&type=act#page=28",
+    sourceUrl: "https://indiacode.gov.in/server/api/core/bitstreams/41509b2e-8cd2-4c49-ade6-828777492d8c/content",
     use: "These provisions concern the scope of testamentary provisions and execution of unprivileged wills.",
     check: "Ask a qualified adviser which testamentary provisions apply and what the relevant office requires for this will." },
   { id: "in-mutation-title-2023", goals: ["inherit", "sell", "keep"], jurisdiction: "IN",
@@ -77,7 +77,7 @@ const references: Reference[] = [
     check: "Ask the lender for its current collateral checklist and ask an adviser to verify the mortgage form and local requirements." },
   { id: "in-agricultural-security", goals: ["borrow"], jurisdiction: "IN",
     act: "SARFAESI Act, 2002", sections: ["31(i)"],
-    sourceUrl: "https://upload.indiacode.nic.in/showfile?actid=AC_CEN_2_11_00037_200254_1517807324604&filename=a2002-54.pdf&type=actfile#page=34",
+    sourceUrl: "https://indiacode.gov.in/server/api/core/bitstreams/f87a5734-d3ee-4515-b98b-9d7730e364d2/content",
     use: "Section 31(i) excludes security interests created in agricultural land from that Act's application.",
     check: "Ask a qualified adviser to verify the land classification and enforcement rules. Ask the lender separately whether it accepts the collateral." },
   { id: "ka-records-mutation", goals: ["inherit", "sell", "keep"], jurisdiction: "KA",
@@ -90,12 +90,12 @@ const references: Reference[] = [
     check: "Ask the authority to confirm the recorded land use and applicable permissions before any proposed change of use." },
   { id: "ka-agricultural-transfer", goals: ["sell", "borrow", "keep"], jurisdiction: "KA",
     act: "Karnataka Land Reforms Act, 1961", sections: ["80"],
-    sourceUrl: "https://www.indiacode.nic.in/indiacode/handle/123456789/7740?view_type=browse",
+    sourceUrl: "https://indiacode.gov.in/server/api/core/bitstreams/e7401747-d4f8-4e60-a453-0d4fc1dc2065/content",
     use: "Check the agricultural land transfer provision together with its applicable amendments and exceptions.",
     check: "Ask a qualified local adviser to verify the version for the transaction date and any restrictions related to the land or parties." },
   { id: "ka-2020-reforms-amendment", goals: ["sell", "borrow", "keep"], jurisdiction: "KA",
     act: "Karnataka Land Reforms (Second Amendment) Act, 2020 (Karnataka Act 56 of 2020)", sections: ["1"],
-    sourceUrl: "https://upload.indiacode.nic.in/showfile?actid=AC_KA_71_596_00003_10_1551858304230&filename=10_of_1962_%28e%29.pdf&type=actfile#page=98",
+    sourceUrl: "https://prsindia.org/files/bills_acts/acts_states/karnataka/1962/1962Karnataka10.pdf",
     use: "The published amendment sets different deemed commencement dates for different provisions.",
     check: "Ask which version and savings provisions apply to the transaction date. Use later Gazette amendments if relevant." },
 ];
@@ -109,7 +109,7 @@ export function landLawReferences(jurisdiction: string, goal: LandLawGoal, query
       return { ...reference, title, authorityType: reference.court ? "JUDGMENT" : "LEGISLATION" };
     });
   return {
-    jurisdiction, goal, sourceCheckedOn: "2026-12-09",
+    jurisdiction, goal, sourceCheckedOn: "2026-12-14",
     coverage: !matching.length ? "NO_COVERAGE_FOR_GOAL" as const :
       jurisdiction === "KA" ? "SELECTED_CENTRAL_AND_KARNATAKA" as const :
       matching.some(row => row.jurisdiction !== "IN") ? "SELECTED_CENTRAL_AND_LOCAL" as const : "SELECTED_CENTRAL_ONLY" as const,

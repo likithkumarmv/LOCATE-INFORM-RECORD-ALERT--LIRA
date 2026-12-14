@@ -420,8 +420,19 @@ a.logo { color: inherit; text-decoration: none; border-radius: 12px; }
 .person:nth-child(5n+3) .avatar { background: linear-gradient(135deg, #ead2a8, #cfa66b); }
 
 /* ---------- try the call ---------- */
-dialog.phone { padding: 0; width: min(23rem, calc(100vw - 1.2rem)); max-height: calc(100vh - 1.2rem); border-radius: 38px; border: 2px solid #ffffff33; background: linear-gradient(170deg, #17352a, #0a1710 55%, #2b2413); color: #f4f1ea; animation: pop .4s cubic-bezier(.3,1.4,.4,1); }
-.phone-body { display: grid; gap: .7rem; padding: 1.3rem 1.4rem 1.5rem; }
+dialog.phone { box-sizing: border-box; padding: 0; width: min(23rem, calc(100vw - 1.2rem)); max-width: calc(100vw - 1.2rem); max-height: calc(100vh - 1.2rem); overflow-x: hidden; overflow-y: auto; border-radius: 24px; border: 2px solid #ffffff33; background: linear-gradient(170deg, #17352a, #0a1710 55%, #2b2413); color: #f4f1ea; animation: pop .4s cubic-bezier(.3,1.4,.4,1); }
+.phone-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; min-width: 0; padding: 1.3rem 1.4rem 1.5rem; }
+.phone-body > * { min-width: 0; overflow-wrap: anywhere; }
+.phone-body > .row.between { flex-wrap: nowrap; align-items: flex-start; }
+.phone-body > .row.between strong { flex: 1; min-width: 0; }
+.phone-body > .row.between .iconbtn { flex: none; }
+.phone-body textarea { box-sizing: border-box; width: 100%; max-width: 100%; }
+.phone-body .btn { max-width: 100%; white-space: normal; }
+.phone-audio-status { min-height: 1.2rem; margin: 0; color: #c3d9d4; font-size: .78rem; }
+dialog.missing-demo { width: min(34rem, calc(100vw - 1.2rem)); }
+.missing-demo-examples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.missing-demo-examples button { min-width: 0; padding-inline: .45rem; }
+@media (max-width: 480px) { .missing-demo-examples { grid-template-columns: minmax(0, 1fr); } }
 .phone .muted { color: #aab1c6; margin: 0; }
 .phone .iconbtn, .phone .btn-quiet { color: #fff; border-color: #ffffff33; background: #ffffff14; }
 .langs { flex-wrap: wrap; border-radius: 16px; border-color: #ffffff22; }

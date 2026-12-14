@@ -50,9 +50,18 @@
 .demo-lab-call-top span { margin-left: auto; }
 .demo-lab-call > p { line-height: 1.6; }
 .demo-lab-audio { padding: .4rem .65rem; border: 1px solid #66848a; border-radius: 6px; background: transparent; color: #d8ece6; }
+.demo-lab-full-call { display: block; margin-top: .6rem; padding: .4rem .65rem; border: 1px solid #66848a; border-radius: 6px; background: transparent; color: #d8ece6; }
 .demo-lab-response { margin-top: 1.1rem; padding: .8rem 1rem; border-left: 3px solid #69c5aa; background: #ffffff0b; }
 .demo-lab-response span { color: #a8d8c6; font-size: .72rem; font-weight: 700; }
 .demo-lab-response blockquote { margin: .35rem 0 0; font-size: .94rem; }
+.demo-lab-transcript { display: grid; gap: .45rem; margin: .3rem 0 1rem; }
+.demo-lab-transcript label { color: #c7e9de; font-size: .8rem; font-weight: 750; }
+.demo-lab-transcript textarea { width: 100%; min-width: 0; padding: .7rem; border: 1px solid #789793; border-radius: 7px; background: #f8fbfa; color: #172e39; font: .9rem/1.5 var(--font); resize: vertical; }
+.demo-lab-transcript button { justify-self: start; padding: .3rem .55rem; border: 1px solid #66848a; border-radius: 6px; background: transparent; color: #d8ece6; }
+.demo-lab-statement { margin: 0 0 1rem; padding: 1rem; border: 1px solid #cbdcd5; border-radius: 8px; background: #f3faf6; }
+.demo-lab-statement small { color: #197463; font-size: .7rem; font-weight: 800; }
+.demo-lab-statement blockquote { margin: .6rem 0; overflow-wrap: anywhere; font-size: 1rem; line-height: 1.5; }
+.demo-lab-statement p { margin: .6rem 0 0; color: var(--text-2); font-size: .83rem; line-height: 1.5; }
 .demo-lab-keypad { display: flex; gap: .6rem; margin: 1.1rem 0; }
 .demo-lab-keypad button { width: 2.6rem; height: 2.6rem; border: 1px solid #6f8f93; border-radius: 50%; background: #24444c; color: #fff; }
 .demo-lab-keypad button[aria-pressed="true"] { background: #51b691; color: #122e29; }
