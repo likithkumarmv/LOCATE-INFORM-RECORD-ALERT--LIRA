@@ -137,7 +137,7 @@ export function OutreachTab({ kase }: { kase: Case }) {
       <Button kind="quiet" disabled={running || waiting || !kase.outreach.length || (!session!.practice && session!.calling !== "live")} onClick={async () => {
         setRunning(true);
         try {
-          const made = await request<{ calls: number; live: number }>("/desk/calls", { body: {} });
+          const made = await request<{ calls: number; live: number }>("/desk/calls", { body: { caseId: kase.id } });
           if (made.live) setRinging(Array.from({ length: made.live }, () => ({ hint: "", status: "queued" })));
           toast({ tone: "ok", message: t("played") + ": " + (made.live || made.calls) });
           kase.reload();

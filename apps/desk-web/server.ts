@@ -16,6 +16,7 @@ import { LiRAError } from "../../packages/contracts/errors.js";
 import { buildApp } from "../api/app.js";
 import { loadConfig, loopbackHost, type Config } from "../api/config.js";
 import { orgPath } from "../api/core.js";
+import { casePath } from "../api/core.js";
 import { StoreTaskQueue } from "../api/adapters/tasks.js";
 import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telephony/bolna.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
@@ -233,6 +234,20 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     const uid = await auth.verify((request.headers.authorization ?? "").replace(/^Bearer /, ""));
     const member = await store.get<{ role: string; active: boolean }>(orgPath(demoOrg) + "/members/" + uid);
     if (!member?.active || !["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"].includes(member.role)) throw new LiRAError(403, "FORBIDDEN");
+    return { uid, role: member.role };
+  }
+
+  // An explicit operator click may bring forward one already queued synthetic demo job.
+  // The ladder still enforces the IST window, cooldown and pre-consent call cap.
+  async function fastTrackDemo(caseId: unknown, actor: { uid: string; role: string }) {
+    if (!hosted || process.env.LIRA_DEMO_FAST_CALLS !== "true") return;
+    if (actor.role !== "OPERATOR" || typeof caseId !== "string" || !/^[0-9a-f-]{36}$/i.test(caseId)) throw new LiRAError(403, "FORBIDDEN");
+    const record = await store.get<{ assigned: string[] }>(casePath(demoOrg, caseId));
+    if (!record?.assigned.includes(actor.uid)) throw new LiRAError(403, "FORBIDDEN");
+    const now = clock();
+    for (const job of await tasks.pending()) {
+      if (job.kind === "LADDER" && job.caseId === caseId && job.at > now) await tasks.enqueue({ ...job, at: now });
+    }
   }
 
   /** The page a phone opens from a test QR. Plain HTML, no script, no personal data, and it says TEST everywhere. */
@@ -324,7 +339,10 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       return json(response, 200, { uid: await addStaff(store, accounts, emailFrom(given.email), given.role as StaffRole, by) });
     }
     if (method === "POST" && (url.pathname === "/desk/calls" || url.pathname === "/desk/calls/sync")) {
-      await caller(request);
+      const actor = await caller(request);
+      if (url.pathname === "/desk/calls" && hosted && process.env.LIRA_DEMO_FAST_CALLS === "true") {
+        await fastTrackDemo((await parsed(request)).caseId, actor);
+      }
       return json(response, 200, url.pathname === "/desk/calls" ? await playCalls() : await syncCalls());
     }
     if (url.pathname === "/v1/internal/cron/tick" && request.method === "POST") {
