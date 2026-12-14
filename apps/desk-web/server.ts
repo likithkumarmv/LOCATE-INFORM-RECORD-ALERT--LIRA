@@ -31,7 +31,7 @@ import { firebaseAccounts, type Accounts } from "./accounts.js";
 export const staffRoles = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD", "ADMIN", "DLSA_PARTNER"] as const;
 type StaffRole = typeof staffRoles[number];
 const address = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
-const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".woff2": "font/woff2", ".svg": "image/svg+xml" };
+const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".pdf": "application/pdf" };
 /** The built staff app (frontend/dist in this repository). */
 const site = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 /** How a fictional phone behaves, chosen by the last digit so the demo operator can pick the story. */
