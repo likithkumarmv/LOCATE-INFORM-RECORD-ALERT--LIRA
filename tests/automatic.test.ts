@@ -28,6 +28,17 @@ test("unsigned trial exception requires enrolled fixture call, recipient, expiry
   for (const override of [{ test: undefined }, { signature: "forged" }, { mode: "AUTHORIZED_DESK" }, { step: "status" }, { token: "short" }, { to: "+919845000002" }, { callSid: "CA" + "2".repeat(32) }, { now: "2026-12-13T16:06:00Z" }])
     assert.equal(trialInterviewAllowed({ ...input, ...override }), false);
 });
+test("hosted Twilio calls enroll only accepted provider call IDs", async () => {
+  const settings = { accountSid: "AC" + "0".repeat(32), authToken: "synthetic-secret", from: "+15005550006",
+    allowed: ["+919845000001"], publicUrl: "https://example.test" };
+  const enrolled: string[] = [];
+  const provider = (async () => new Response(JSON.stringify({ sid: "CA" + "1".repeat(32) }), { status: 201 })) as typeof fetch;
+  const phone = new TwilioTelephony("token", settings, provider, async (token, sid) => { enrolled.push(token + ":" + sid); });
+  await phone.startCall({ attemptToken: "x".repeat(32), to: settings.allowed[0]!, scriptVersion: "synthetic" });
+  assert.deepEqual(enrolled, ["x".repeat(32) + ":CA" + "1".repeat(32)]);
+  await phone.startCall({ attemptToken: "y".repeat(32), to: "+919845000002", scriptVersion: "synthetic" });
+  assert.equal(enrolled.length, 1);
+});
 test("SMS uses configured content, blocks unlisted recipients and preserves uncertain sends", async () => {
   const number = "+919845000001";
   const settings = { accountSid: "AC" + "0".repeat(32), authToken: "synthetic-secret", from: "+15005550006", allowed: [number], publicUrl: "https://example.test",

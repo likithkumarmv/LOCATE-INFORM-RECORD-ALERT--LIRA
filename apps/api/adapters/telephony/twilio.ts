@@ -14,7 +14,8 @@ export class TwilioTelephony extends FakeTelephony {
   readonly live: TwilioCall[] = [];
   /** Sarvam recordings of the fixed script, by clip id. No case data is ever in them. */
   private readonly recordings = new Map<string, Buffer>();
-  constructor(webhookToken: string, private readonly settings: TwilioSettings, private readonly request: typeof fetch = fetch) {
+  constructor(webhookToken: string, private readonly settings: TwilioSettings, private readonly request: typeof fetch = fetch,
+    private readonly authorizeTrialCall?: (attemptToken: string, callSid: string) => Promise<void>) {
     super(webhookToken);
     this.sendsSms = Boolean(settings.smsTemplates && Object.keys(settings.smsTemplates).length);
   }
@@ -36,7 +37,12 @@ export class TwilioTelephony extends FakeTelephony {
           headers: { authorization: "Basic " + Buffer.from(accountSid + ":" + authToken).toString("base64") },
           body: new URLSearchParams({ To: input.to, From: from, Url: hook("voice"), StatusCallback: hook("status") }) });
         const body = await response.json() as { sid?: string; code?: number };
-        if (response.ok && body.sid) { executionId = body.sid; status = "queued"; }
+        if (response.ok && body.sid) {
+          executionId = body.sid; status = "queued";
+          if (this.authorizeTrialCall) await this.authorizeTrialCall(input.attemptToken, body.sid).catch(() => {
+            console.error("Could not enroll the synthetic trial call; a signed webhook is still required");
+          });
+        }
         // The error code only: Twilio's message can repeat the number.
         else {
           if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) status = "failed";

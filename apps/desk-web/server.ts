@@ -58,7 +58,11 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   // The fake phones call the API in-process as localhost:80; browsers never reach the API except through the routes below.
   const inner = hosted ? { ...config, hosts: [...config.hosts, "localhost:80"] } : config;
   const bolna = config.bolna ? new BolnaTelephony(config.webhookToken, config.bolna) : undefined;
-  const twilio = config.twilio ? new TwilioTelephony(config.webhookToken, config.twilio) : undefined;
+  const twilio = config.twilio ? new TwilioTelephony(config.webhookToken, config.twilio, fetch,
+    hosted ? async (attemptToken, callSid) => {
+      await store.transaction(async tx => tx.put("trialInterviewAuthorizations/" + attemptToken,
+        { callSid, synthetic: true, expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() }));
+    } : undefined) : undefined;
   const real = twilio ?? bolna;
   const telephony = real ?? new FakeTelephony(config.webhookToken), tasks = new StoreTaskQueue(store);
   // The demo clock starts at 10:30 IST today (inside the calling window) and only jumps forward.
