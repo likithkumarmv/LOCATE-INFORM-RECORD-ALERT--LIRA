@@ -60,5 +60,6 @@ export interface LogSigner {
 /** B02 payment links. Nothing here knows about heirs or outreach (V17). */
 export interface PaymentsPort {
   readonly provider: "FAKE" | "RAZORPAY";
+  readonly simulated?: boolean;
   createLink(input: { amountPaise: string; referenceId: string }): Promise<{ providerRef: string; url?: string; paid: boolean }>;
 }

@@ -27,6 +27,7 @@ export interface Config {
   ai: { realDataApproved: boolean; perCase: number; perDay: number; kbVersion?: string; live?: { apiKey: string; agentIds: Partial<Record<AgentKey | UpgradeAgentKey, string>> } };
   /** B02 fixed desk fee (paise) and the secret that signs payment webhooks. */
   payments: { feePaise: string; webhookSecret: string };
+  razorpayTest?: { keyId: string; keySecret: string };
   /** Which adapters are real. Everything is FAKE unless its gate passed at startup. */
   providers: { telephony: "FAKE" | "EXOTEL" | "PLIVO"; voice: "FAKE" | "SARVAM"; payments: "FAKE" | "RAZORPAY" };
   /** Hosted infrastructure (Cloud KMS, Cloud Tasks). Present only in AUTHORIZED_DESK, where fake keys are refused. */
@@ -157,6 +158,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const feePaise = env.LIRA_B02_FEE_PAISE ?? "20000";
   if (!/^(0|[1-9][0-9]{0,9})$/.test(feePaise)) fail("Invalid desk fee");
   const paymentsSecret = env.LIRA_RAZORPAY_WEBHOOK_SECRET ?? (mode === "EMULATOR" ? "emulator-razorpay-webhook-secret-00000000" : randomBytes(32).toString("hex"));
+  const testKey = env.LIRA_RAZORPAY_TEST_KEY_ID, testSecret = env.LIRA_RAZORPAY_TEST_KEY_SECRET;
+  if (testKey || testSecret) {
+    if (mode !== "HOSTED_FIXTURE" || (env.CI && env.CI !== "false") || !/^rzp_test_[A-Za-z0-9]+$/.test(testKey ?? "") ||
+      !testSecret || testSecret.length < 8 || !env.LIRA_RAZORPAY_WEBHOOK_SECRET || env.LIRA_RAZORPAY_WEBHOOK_SECRET.length < 16)
+      fail("Razorpay test mode requires hosted fictional data, a test key, secret and webhook secret");
+  }
   if (paymentsSecret.length < 16) fail("Invalid payment webhook secret");
   const perCase = Number(env.LIRA_AI_MAX_CALLS_PER_CASE ?? "20"), perDay = Number(env.LIRA_AI_MAX_CALLS_PER_DAY ?? "200");
   if (![perCase, perDay].every(value => Number.isInteger(value) && value >= 0 && value <= 10_000)) fail("Invalid AI budget");
@@ -230,7 +237,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookToken = env.LIRA_WEBHOOK_PATH_TOKEN ?? (mode === "EMULATOR" ? "emulator-webhook-token-0000000000000000" : randomBytes(32).toString("hex"));
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(webhookToken)) fail("Webhook token must be a 32 to 128 character secret");
   return {
-    mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), ...(twilio ? { twilio } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, kbVersion: env.LIRA_LYZR_KB_VERSION ?? "v2_2026_12", ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
+    mode, projectId, host, port, hosts, origins, desk, lyzr, ...(bolna ? { bolna } : {}), ...(twilio ? { twilio } : {}), ...(testKey && testSecret ? { razorpayTest: { keyId: testKey, keySecret: testSecret } } : {}), webhookToken, ai: { realDataApproved, perCase, perDay, kbVersion: env.LIRA_LYZR_KB_VERSION ?? "v2_2026_12", ...(live ? { live } : {}) }, payments: { feePaise, webhookSecret: paymentsSecret }, providers, ...(infra ? { infra } : {}),
     ladder: { ...defaultLadder, pushWindow, maxSms, maxCalls, ...(mode === "HOSTED_FIXTURE" && env.LIRA_DEMO_FAST_CALLS === "true" ? { headsUpMinutes: 1, retryMinutes: 2 } : {}) },
     cursorSecret: env.LIRA_CURSOR_SECRET || randomBytes(32).toString("hex"),
     // Upgrade settings. OCR sends a record image outside, so it stays off wherever real applicants are held.
@@ -238,7 +245,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     neo4j: env.NEO4J_URI && env.NEO4J_PASSWORD && !realData(mode) && !(env.CI && env.CI !== "false") ? { uri: env.NEO4J_URI, user: env.NEO4J_USERNAME ?? "neo4j", password: env.NEO4J_PASSWORD, database: env.NEO4J_DATABASE ?? "neo4j" } : undefined,
     speakKey: realData(mode) || (env.CI && env.CI !== "false") ? undefined : env.LIRA_SARVAM_API_KEY,
     upi: /^[\w.-]{2,64}@[A-Za-z]{2,32}$/.test(env.LIRA_UPI_VPA ?? "") ? { vpa: env.LIRA_UPI_VPA!, payee: env.LIRA_UPI_PAYEE_NAME ?? "LiRA Land Desk" } : undefined,
-    requireRetainer: env.LIRA_REQUIRE_RETAINER === "true",
+    requireRetainer: false,
     superflow: /^https:\/\//.test(env.LIRA_SUPERFLOW_WEBHOOK_URL ?? "") && (env.LIRA_SUPERFLOW_SECRET ?? "").length >= 16 ? { url: env.LIRA_SUPERFLOW_WEBHOOK_URL!, secret: env.LIRA_SUPERFLOW_SECRET! } : undefined,
     callbackSecret: (env.LIRA_LYZR_CALLBACK_SECRET ?? "").length >= 16 ? env.LIRA_LYZR_CALLBACK_SECRET : undefined,
     cronSecret: (env.LIRA_CRON_SECRET ?? "").length >= 16 ? env.LIRA_CRON_SECRET : undefined,

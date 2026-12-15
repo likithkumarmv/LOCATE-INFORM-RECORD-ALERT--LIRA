@@ -108,6 +108,8 @@ function Overview({ kase }: { kase: Case }) {
     return () => { active = false; };
   }, [base, contactIds, contactKey, rules?.contactList.length]);
   const payments = useLoad<{ items: { id: string; amountPaise: string; state: string; waiverReason?: string }[] }>(is("OPERATOR", "REVIEWER", "CENTRAL_REVIEWER") ? base + "/payments" : null);
+  const billing = useLoad<{ assignment?: { model: string; payerId: string; period: string; amountPaise: number; state: string; paymentUrl?: string; subscriptionActive?: boolean; simulated?: boolean } }>(is("OPERATOR", "REVIEWER", "CENTRAL_REVIEWER") ? base + "/institutional-billing" : null);
+  const billingHistory = useLoad<{ items: { id: string; period: string; amountPaise: number; state: string; simulated: boolean; paymentUrl?: string }[] }>(is("OPERATOR", "REVIEWER", "CENTRAL_REVIEWER") ? base + "/institutional-billing/history" : null);
   const reached = people.filter(person => person.heardAt).length;
   const steps = [
     ["stepFamily", people.length > 0, "family"], ["stepRules", Boolean(rules), "family"], ["stepContacts", contacts.key === contactKey && contacts.ready, "contacts"],
@@ -132,13 +134,37 @@ function Overview({ kase }: { kase: Case }) {
       <div className="stack">
         {people.length > 0 && <Card title={t("heard")}><p><strong>{reached} / {people.length}</strong></p>
           <div className="bar" role="progressbar" aria-valuenow={reached} aria-valuemin={0} aria-valuemax={people.length}><i style={{ width: (reached / people.length) * 100 + "%" }} /></div></Card>}
-        {payments.data && <Card title={t("fee")}><p className="muted">{t("feeNote")}</p>
-          {payments.data.items.map(row => <p key={row.id}><strong>₹{Number(row.amountPaise) / 100}</strong> <Badge tone="ok">{t(row.state)}{row.waiverReason ? " – " + t(row.waiverReason) : ""}</Badge></p>)}
-          {is("OPERATOR") && !payments.data.items.length && <Form busy={kase.busy} submit="createFee" onSubmit={async values => {
-            const made = await kase.write("/payments", { ...(values.bpl ? { bpl: true } : {}), ...(values.heirWatch ? { heirWatch: true } : {}) });
-            payments.reload();
+        {billing.data && <Card title={t("institutionalBilling")}><p>{t("institutionalRates")}</p>
+          {billing.data.assignment && <><p>{t(billing.data.assignment.model)} · {billing.data.assignment.payerId} · {billing.data.assignment.period} · ₹{billing.data.assignment.amountPaise / 100} · {t(billing.data.assignment.state)}</p>
+            {billing.data.assignment.simulated && <p>{t("simulatedPayment")}</p>}
+            {billing.data.assignment.paymentUrl && <a href={billing.data.assignment.paymentUrl} target="_blank" rel="noreferrer">{t("institutionalPaymentLink")}</a>}
+            {is("CENTRAL_REVIEWER") && billing.data.assignment.state === "UNPAID" && <Button onClick={() => { void kase.write("/institutional-billing/collect", {}).then(() => { billing.reload(); billingHistory.reload(); }); }}>{t("createInstitutionalLink")}</Button>}
+            {is("CENTRAL_REVIEWER") && billing.data.assignment.model === "BRANCH" && <Button kind="quiet" onClick={() => { void kase.write("/institutional-billing/subscription", { active: !billing.data?.assignment?.subscriptionActive }).then(() => billing.reload()); }}>{t(billing.data.assignment.subscriptionActive ? "stopSubscription" : "resumeSubscription")}</Button>}
+            {is("CENTRAL_REVIEWER") && ["UNKNOWN", "SENDING"].includes(billing.data.assignment.state) && <Form busy={kase.busy} submit="reconcileInvoice" onSubmit={async values => {
+              const made = await kase.write("/institutional-billing/reconcile", { result: values.result, reference: values.reference });
+              billing.reload(); billingHistory.reload();
+              return made;
+            }}><p>{t("reconcileInvoiceHelp")}</p><Field label="providerOutcome"><Select name="result" options={["PAID", "NOT_CREATED"]} required /></Field>
+              <Field label="providerReference"><input name="reference" required maxLength={120} /></Field></Form>}
+          </>}
+          {is("OPERATOR") && !billing.data.assignment && <Form busy={kase.busy} submit="recordInstitutionalInvoice" onSubmit={async values => {
+            const made = await kase.write("/institutional-billing", { model: values.model, payerId: values.payerId });
+            billing.reload(); billingHistory.reload();
             return made;
-          }}><Check name="bpl" label="bpl" /><Check name="heirWatch" label="heirWatch" /></Form>}
+          }}><Field label="fundingModel"><Select name="model" options={["PROGRAMME", "BRANCH"]} required /></Field>
+            <Field label="payerIdentifier"><input name="payerId" required pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,95}" /></Field></Form>}
+          {billingHistory.data && billingHistory.data.items.length > 0 && <details><summary>{t("invoiceHistory")}</summary>
+            {billingHistory.data.items.map(row => <div key={row.id}><p>{row.period} · ₹{row.amountPaise / 100} · {t(row.state)} {row.simulated && "· " + t("simulatedPayment")}</p>
+              {row.paymentUrl && <a href={row.paymentUrl} target="_blank" rel="noreferrer">{t("institutionalPaymentLink")}</a>}
+              {is("CENTRAL_REVIEWER") && row.state === "UNPAID" && <Button onClick={() => { void kase.write("/institutional-billing/collect", { invoiceId: row.id }).then(() => { billing.reload(); billingHistory.reload(); }); }}>{t("createInstitutionalLink")}</Button>}
+              {is("CENTRAL_REVIEWER") && ["UNKNOWN", "SENDING"].includes(row.state) && <Form busy={kase.busy} submit="reconcileInvoice" onSubmit={async values => {
+                const made = await kase.write("/institutional-billing/reconcile", { invoiceId: row.id, result: values.result, reference: values.reference }); billing.reload(); billingHistory.reload(); return made;
+              }}><p>{t("reconcileInvoiceHelp")}</p><Field label="providerOutcome"><Select name="result" options={["PAID", "NOT_CREATED"]} required /></Field>
+                <Field label="providerReference"><input name="reference" required maxLength={120} /></Field></Form>}
+            </div>)}</details>}
+        </Card>}
+        {payments.data && payments.data.items.length > 0 && <Card title={t("fee")}><p className="muted">{t("historicalPayments")}</p>
+          {payments.data.items.map(row => <p key={row.id}><strong>₹{Number(row.amountPaise) / 100}</strong> <Badge tone="ok">{t(row.state)}{row.waiverReason ? " – " + t(row.waiverReason) : ""}</Badge></p>)}
         </Card>}
       </div>
     </div>

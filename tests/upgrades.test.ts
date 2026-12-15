@@ -615,10 +615,13 @@ test("documents keep confirmed values only, and differ from the declared family"
 test("a payment needs two people, the fund takes a tenth, and a fraud report holds the file", async () => {
   const d = await desk();
   try {
-    const intent = await d.ok(d.post("/payments/upi-intent", { tier: "TIER_2_BANK_999", stage: "RETAINER" }));
-    await d.ok(d.post("/payments/confirm", { txId: intent.id, utr: "UTR123456789" }));
-    assert.equal((await d.post("/payments/confirm", { txId: intent.id, utr: "UTR123456789" })).json().error.code, "SECOND_PERSON_REQUIRED");
-    await d.ok(d.post("/payments/confirm", { txId: intent.id, utr: "UTR123456789" }, "reviewer"));
+    assert.equal((await d.post("/payments/upi-intent", { tier: "TIER_2_BANK_999", stage: "RETAINER" })).statusCode, 410);
+    const id = "legacy-payment";
+    await d.store.transaction(async tx => tx.put(orgPath("org-a") + "/paymentLedger/" + id,
+      { id, caseId: d.path.split("/").at(-1), amountInr: 999, status: "PENDING", neutralFundAllocationInr: 99.9 }));
+    await d.ok(d.post("/payments/confirm", { txId: id, utr: "UTR123456789" }));
+    assert.equal((await d.post("/payments/confirm", { txId: id, utr: "UTR123456789" })).json().error.code, "SECOND_PERSON_REQUIRED");
+    await d.ok(d.post("/payments/confirm", { txId: id, utr: "UTR123456789" }, "reviewer"));
     assert.equal((await d.read("/money")).neutralFundBalanceInr, 99.9);
     await d.ok(d.post("/fraud-flag"));
     assert.ok((await d.read("/readiness")).reasons.includes("HOLD:FRAUD_REPORTED"));
@@ -655,10 +658,10 @@ test("the six upgrade agents answer in their schemas and a repeat costs nothing"
   } finally { await d.app.close(); }
 });
 
-test("outreach can require a first payment only when the host switches it on", async () => {
+test("outreach never requires a family retainer", async () => {
   const d = await desk({ ...config, requireRetainer: true });
   try {
-    assert.equal((await d.post("/outreach/start")).json().error.code, "RETAINER_REQUIRED");
+    assert.equal((await d.post("/outreach/start")).statusCode, 200);
   } finally { await d.app.close(); }
 });
 
@@ -833,11 +836,13 @@ test("state law pack, address code and the planner's limits", () => {
 test("a scanned test payment shows as paid, is never counted as money, and happens once", async () => {
   const d = await desk();
   try {
-    await d.ok(d.post("/payments/upi-intent", { tier: "TIER_2_BANK_999", stage: "RETAINER" }));
-    const row = (await d.read("/money")).payments[0];
-    assert.match(row.testPayUrl, /^\/pay\/[0-9a-f]{32}$/);
-    assert.equal(row.upiDeepLink, undefined, "no link a real UPI app could pay");
-    const url = "/v1/public/test-pay/" + row.testPayUrl.split("/").at(-1);
+    assert.equal((await d.post("/payments/upi-intent", { tier: "TIER_2_BANK_999", stage: "RETAINER" })).statusCode, 410);
+    const token = "a".repeat(32), id = "legacy-test-payment";
+    await d.store.transaction(async tx => {
+      tx.put("testPayments/" + token, { org: "org-a", caseId: d.path.split("/").at(-1), txId: id });
+      tx.put(orgPath("org-a") + "/paymentLedger/" + id, { id, caseId: d.path.split("/").at(-1), status: "PENDING" });
+    });
+    const url = "/v1/public/test-pay/" + token;
     assert.equal((await d.app.inject({ method: "POST", url, payload: { outcome: "SUCCESS" } })).json().status, "TEST_PAID");
     assert.equal((await d.app.inject({ method: "POST", url, payload: { outcome: "FAILURE" } })).json().status, "TEST_PAID");
     const after = await d.read("/money");

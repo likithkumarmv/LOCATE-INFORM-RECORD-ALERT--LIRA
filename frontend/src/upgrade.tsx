@@ -567,24 +567,17 @@ function Qr({ value, size = 132 }: { value: string; size?: number }) {
 export function MoneyTab({ kase }: { kase: Case }) {
   const { t } = useText();
   const money = useLoad<View>(kase.base + "/money");
-  // While a test QR is waiting to be scanned, look again every few seconds.
-  const waiting = money.data?.payments.some((row: any) => row.status === "PENDING" && row.testPayUrl);
-  useEffect(() => { if (!waiting) return; const timer = setInterval(money.reload, 3000); return () => clearInterval(timer); }, [waiting, money.reload]);
   const write = async (path: string, body: unknown = {}) => { const done = await kase.write(path, body); money.reload(); return done; };
   if (!money.data) return <State loading={money.loading} error={money.error} />;
   return <div className="stack">
     <p className="notice">{t("feeNever")}</p>
     <div className="tiles"><Figure label="fundBalance" value={"₹" + money.data.neutralFundBalanceInr} big /></div>
     <Card title={t("feeTitle")}>
-      {is("OPERATOR", "REVIEWER") && <Form busy={kase.busy} submit="makeQr" onSubmit={values => write("/payments/upi-intent", { tier: values.tier, stage: values.stage })}>
-        <Field label="tier"><Select name="tier" options={["TIER_2_BANK_999", "TIER_3_B2G_120"]} /></Field>
-        <Field label="stageField"><Select name="stage" options={["RETAINER", "DELIVERY_BALANCE"]} /></Field>
-      </Form>}
+      <p>{t("legacyFeeHistory")}</p>
       <div className="grid">{money.data.payments.map((row: any) => <div key={row.id} className="person">
         <div className="row between"><strong>{rupees(row.amountInr)} · {t(row.stage)}</strong><Badge tone={row.status === "VERIFIED" ? "ok" : "warn"}>{t(row.status)}</Badge></div>
         {row.status === "TEST_PAID" && <p className="notice notice-ok" role="status">✓ {t("testDone")} {row.testReference}</p>}
-        {row.status === "PENDING" && row.testPayUrl && <><p className="notice notice-warn">{t("testMode")}</p><Qr value={new URL(row.testPayUrl, location.origin).href} /><a href={new URL(row.testPayUrl, location.origin).href} target="_blank" rel="noreferrer">{t("testOpen")} ↗</a></>}
-        {row.status === "PENDING" && row.upiDeepLink && <><Qr value={row.upiDeepLink} /><a href={row.upiDeepLink}>UPI ↗</a>
+        {row.status === "PENDING" && row.upiDeepLink && <>
           {row.utrReference && <code>{row.utrReference}</code>}
           <Form busy={kase.busy} submit={row.reportedBy ? "confirmUtr" : "reportUtr"} onSubmit={values => write("/payments/confirm", { txId: row.id, utr: values.utr })}>
             <Field label="utr"><input name="utr" pattern="[A-Za-z0-9]{8,40}" required /></Field></Form></>}

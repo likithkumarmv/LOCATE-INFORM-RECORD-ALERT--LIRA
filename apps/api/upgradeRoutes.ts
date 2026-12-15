@@ -124,7 +124,7 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
     async ({ scope, write }) => upgrades.dossier(scope, write, type));
   post(kase + "/official-outcome", "Compare the official owners with the listed heirs", b.outcome, async ({ scope, write, body }) => upgrades.officialOutcome(scope, write, body), { status: 201 });
   route({ method: "GET", path: kase + "/money", summary: "Payment records, neutral fund and operator pay", response: any }, async ({ scope }) => upgrades.money(scope));
-  post(kase + "/payments/upi-intent", "Make a UPI link for a tier", b.intent, async ({ scope, write, body }) => upgrades.upiIntent(scope, write, body), { status: 201 });
+  post(kase + "/payments/upi-intent", "Legacy family UPI fee creation is unavailable", b.intent, async () => { throw new LiRAError(410, "FAMILY_PAYMENT_DISABLED"); }, { status: 201 });
   post(kase + "/payments/confirm", "Report, then independently confirm, a bank reference", b.confirm, async ({ scope, write, body }) => upgrades.confirmPayment(scope, write, body));
   post(kase + "/payments/neutral-override", "Let outreach run on the neutral fund", s.empty, async ({ scope, write }) => upgrades.neutralOverride(scope, write));
   post(kase + "/payouts/:payoutId/audit", "Central audit of an operator payout", b.audit, async ({ scope, write, params, body }) => upgrades.auditPayout(scope, write, params.payoutId, body.outcome));

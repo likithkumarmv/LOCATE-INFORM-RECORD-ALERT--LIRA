@@ -18,6 +18,7 @@ import { loadConfig, loopbackHost, type Config } from "../api/config.js";
 import { orgPath } from "../api/core.js";
 import { casePath } from "../api/core.js";
 import { StoreTaskQueue } from "../api/adapters/tasks.js";
+import { RazorpayPayments } from "../api/adapters/payments.js";
 import { BolnaTelephony, callSteps, finishedCall } from "../api/adapters/telephony/bolna.js";
 import { FakeTelephony } from "../api/adapters/telephony/fake.js";
 import { TwilioTelephony, twiml } from "../api/adapters/telephony/twilio.js";
@@ -71,7 +72,8 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   const live = Boolean(real) && hosted;
   let skew = live ? 0 : Date.parse(new Date().toISOString().slice(0, 10) + "T05:00:00.000Z") - Date.now();
   const clock = () => new Date(Date.now() + skew).toISOString();
-  const app = await buildApp({ config: inner, store, auth, telephony, tasks, clock, rate: 2000 });
+  const payments = config.razorpayTest ? new RazorpayPayments(config.razorpayTest.keyId, config.razorpayTest.keySecret, fetch, true) : undefined;
+  const app = await buildApp({ config: inner, store, auth, telephony, tasks, clock, rate: 2000, ...(payments ? { payments } : {}) });
   const phone = new MockPhone(app, telephony, config.webhookToken, new Proxy({}, { get: (_target, number) => personaFor(String(number)) }));
 
   /** Runs what is due now; a step that fails is put back for the next tick. */
@@ -345,11 +347,22 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       }
       return json(response, 200, url.pathname === "/desk/calls" ? await playCalls() : await syncCalls());
     }
-    if (url.pathname === "/v1/internal/cron/tick" && request.method === "POST") {
+    if (["/v1/internal/cron/tick", "/v1/internal/cron/billing"].includes(url.pathname) && request.method === "POST") {
       const given = Buffer.from(String(request.headers["x-cron-secret"] ?? "")), expected = Buffer.from(config.cronSecret ?? "");
       if (!expected.length || given.length !== expected.length || !timingSafeEqual(given, expected)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED");
-      await syncCalls();
-      return json(response, 200, { ran: await runDue() });
+      if (url.pathname.endsWith("/tick")) await syncCalls();
+      const billing = await app.inject({ method: "POST", url: "/v1/internal/jobs/institutional-billing",
+        headers: { host: hosted ? config.hosts[0]! : "127.0.0.1", "x-lira-webhook-token": config.webhookToken },
+        payload: { org: demoOrg } });
+      if (billing.statusCode !== 200) throw new LiRAError(503, "BILLING_JOB_FAILED");
+      return json(response, 200, { ran: url.pathname.endsWith("/tick") ? await runDue() : 0, billing: billing.json() });
+    }
+    if (url.pathname === "/v1/payments/razorpay/webhook" && method === "POST") {
+      const result = await app.inject({ method, url: url.pathname, headers: {
+        host: hosted ? config.hosts[0]! : "127.0.0.1", "content-type": String(request.headers["content-type"] ?? ""),
+        "x-razorpay-signature": String(request.headers["x-razorpay-signature"] ?? ""),
+      }, payload: await body(request) });
+      return reply(response, result.statusCode, String(result.headers["content-type"] ?? "application/json"), result.rawPayload);
     }
     // Lyzr calls back with its own secret, checked by the API.
     const lyzrHook = /^\/v1\/webhooks\/lyzr\/superflow-(resolved|fraud-hold)$/.test(url.pathname) && request.method === "POST";

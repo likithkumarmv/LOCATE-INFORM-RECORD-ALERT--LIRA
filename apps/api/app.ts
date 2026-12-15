@@ -580,9 +580,30 @@ export async function buildApp(deps: Dependencies) {
   // v2 M10: Cloud Scheduler job (daily 23:55 IST) that signs the tree head; authenticated by the same secret as the task queue.
   route({ method: "POST", path: "/v1/internal/jobs/tree-head", public: true, summary: "Scheduler: sign the current tree head", body: h.jobInput, response: h.jobResult },
     async ({ request, body }) => { if (!telephony.verifyWebhook(request.headers)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED"); return translog.signHeadJob(body.org); });
+  route({ method: "POST", path: "/v1/internal/jobs/institutional-billing", public: true, summary: "Generate branch invoices for the current month", body: h.jobInput, response: h.jobResult },
+    async ({ request, body }) => { if (!telephony.verifyWebhook(request.headers)) throw new LiRAError(401, "WEBHOOK_UNVERIFIED"); return payments.renew(body.org); });
   // v2 M9: B02 fixed fee (no link to outreach, V17) and the neutral-fund ledger for operators (B05).
-  route({ method: "POST", path: kase + "/payments", summary: "Create the fixed desk fee link, or record a waiver", body: h.paymentInput, response: s.mutation, mutate: true, match: true, status: 201 },
-    async ({ scope, write, body }) => payments.create(scope, write, body));
+  route({ method: "POST", path: kase + "/institutional-billing", summary: "Record an institutional invoice for a case", body: s.obj({
+    model: s.enumeration(["PROGRAMME", "BRANCH"]), payerId: s.id,
+  }), response: s.mutation, mutate: true, match: true, status: 201 },
+    async ({ scope, write, body }) => payments.invoice(scope, write, body));
+  route({ method: "GET", path: kase + "/institutional-billing", summary: "Institutional billing for a case", response: s.obj({
+    checkedAt: s.timestamp, assignment: s.optional(s.obj({ invoiceId: s.sha, model: s.enumeration(["PROGRAMME", "BRANCH"]),
+      payerId: s.id, familyPaise: T.Number(), period: T.String(), amountPaise: T.Number(), state: T.String(), paymentUrl: s.optional(T.String({ maxLength: 2048 })), subscriptionActive: s.optional(T.Boolean()), simulated: s.optional(T.Boolean()) })),
+  }) }, async ({ scope }) => payments.billing(scope));
+  route({ method: "GET", path: kase + "/institutional-billing/history", summary: "Invoice history for this case or branch", response: s.obj({
+    checkedAt: s.timestamp, items: T.Array(s.obj({ id: s.sha, period: T.String(), amountPaise: T.Number(), state: T.String(), simulated: T.Boolean(), paymentUrl: s.optional(T.String({ maxLength: 2048 })) })),
+  }) }, async ({ scope }) => payments.history(scope));
+  route({ method: "POST", path: kase + "/institutional-billing/collect", summary: "Create a payment link for the institutional invoice", body: s.obj({ invoiceId: s.optional(s.sha) }), response: s.mutation, mutate: true, match: true },
+    async ({ scope, write, body }) => payments.collect(scope, write, body.invoiceId));
+  route({ method: "POST", path: kase + "/institutional-billing/reconcile", summary: "Record a provider-checked outcome for an uncertain invoice", body: s.obj({
+    result: s.enumeration(["PAID", "NOT_CREATED"]), reference: s.str(120), invoiceId: s.optional(s.sha),
+  }), response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) => payments.reconcile(scope, write, body));
+  route({ method: "POST", path: kase + "/institutional-billing/subscription", summary: "Stop or resume a branch subscription", body: s.obj({
+    active: T.Boolean(),
+  }), response: s.mutation, mutate: true, match: true }, async ({ scope, write, body }) => payments.subscription(scope, write, body.active));
+  route({ method: "POST", path: kase + "/payments", summary: "Legacy family payment creation is unavailable", body: h.paymentInput, response: s.mutation, mutate: true, match: true, status: 201 },
+    async () => { throw new LiRAError(410, "FAMILY_PAYMENT_DISABLED"); });
   route({ method: "GET", path: kase + "/payments", summary: "Payment state for the file", response: h.paymentView }, async ({ scope }) => payments.view(scope));
   route({ method: "POST", path: "/v1/payments/razorpay/webhook", public: true, summary: "Razorpay payment events", body: h.razorpayEvent, response: h.ok },
     async ({ request, body }) => payments.webhook((request as unknown as { rawBody?: Buffer }).rawBody, headerValue(request.headers["x-razorpay-signature"]), body));

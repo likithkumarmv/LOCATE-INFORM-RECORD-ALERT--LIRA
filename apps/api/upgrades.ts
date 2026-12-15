@@ -738,11 +738,9 @@ export class Upgrades {
     return this.testPayment(token);
   }
 
-  /** Outreach never waits for money unless the host switches the retainer rule on; safety staff can always override. */
+  /** Institutional billing never blocks outreach. */
   async assertOutreachAllowed(scope: Scope) {
-    if (!this.core.config.requireRetainer) return;
-    const { payments } = await this.money(scope);
-    if (!payments.some(row => (row.status === "VERIFIED" || (row.status === "TEST_PAID" && this.core.config.mode === "EMULATOR")) && row.stage === "RETAINER") && !await this.core.store.get(this.at(scope.org, scope.id, "v2/neutralOverride"))) throw block("RETAINER_REQUIRED");
+    void scope;
   }
 
   async neutralOverride(scope: Scope, request: WriteInput) {

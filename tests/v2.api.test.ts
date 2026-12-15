@@ -648,9 +648,10 @@ test("M8 objector suggestion, human decision, flags, and two-person script publi
   } finally { await app.close(); }
 });
 
-test("M9 T75/T76 fixed fee never depends on heirs, payment never touches outreach, webhook signature, neutral-fund ledger", async () => {
+test("M9 institutional billing, signed callbacks, renewal and neutral-fund ledger", async () => {
   const links: string[] = [];
-  const razorpay: PaymentsPort = { provider: "RAZORPAY", async createLink(input) { links.push(input.amountPaise); return { providerRef: "plink_" + links.length, url: "https://pay.example/x", paid: false }; } };
+  let providerFails = false;
+  const razorpay: PaymentsPort = { provider: "RAZORPAY", async createLink(input) { links.push(input.amountPaise); if (providerFails) throw new Error("timeout"); return { providerRef: "plink_" + links.length, url: "https://pay.example/x", paid: false }; } };
   const ctx = await setup(config, new MemoryStore(), { payments: razorpay });
   const { app, telephony, time, drain, path } = ctx;
   const post = (url: string, version: number | undefined, seat: keyof typeof seats, payload: object = {}) => app.inject({ method: "POST", url, headers: headers(version, seat), payload });
@@ -662,37 +663,70 @@ test("M9 T75/T76 fixed fee never depends on heirs, payment never touches outreac
     await drain(plusMinutes(time.now, 2 * 1440), phone);
     const before = JSON.stringify(await outreachRows(ctx));
 
-    // V17: one fixed fee; it is the same for a one-heir file and a three-heir file; paying changes nothing about outreach.
-    const created = await post(path + "/payments", await caseVersion(), "operator");
+    // Families pay nothing. Each case receives at most one programme invoice.
+    assert.equal((await post(path + "/payments", await caseVersion(), "operator")).statusCode, 410);
+    const created = await post(path + "/institutional-billing", await caseVersion(), "operator", { model: "PROGRAMME", payerId: "programme-a" });
     assert.equal(created.statusCode, 201, created.body);
-    assert.equal(created.json().status, "PAYMENT_CREATED");
-    assert.equal((await post(path + "/payments", await caseVersion(), "operator")).statusCode, 409, "one fee per file");
-    const small = await newCase(app);
-    await app.inject({ method: "POST", url: small.path + "/family/intake", headers: headers(small.version), payload: { deceasedSex: "M", people: [member("H1", "CHILD", "M", { isApplicant: true })] } });
-    assert.equal((await post(small.path + "/payments", await caseVersion(small.path), "operator")).json().status, "PAYMENT_CREATED");
-    assert.deepEqual(links, [config.payments.feePaise, config.payments.feePaise]);
-    assert.equal(JSON.stringify(await outreachRows(ctx)), before, "paying changed nothing in outreach");
-
-    // Webhook: signed raw body moves CREATED to PAID; a bad signature, a replay and an unknown link change nothing wrong.
+    assert.equal((await post(path + "/institutional-billing", await caseVersion(), "operator", { model: "PROGRAMME", payerId: "programme-a" })).statusCode, 409);
+    const state = async () => (await app.inject({ url: path + "/institutional-billing", headers: headers() })).json().assignment;
+    assert.equal((await state()).familyPaise, 0);
+    assert.equal((await state()).amountPaise, 20000);
+    assert.equal((await post(path + "/institutional-billing/collect", await caseVersion(), "operator")).statusCode, 403);
+    assert.equal((await post(path + "/institutional-billing/collect", await caseVersion(), "central")).statusCode, 200);
+    assert.deepEqual(links, ["20000"]);
+    assert.equal((await state()).state, "PENDING");
     const event = JSON.stringify({ event: "payment_link.paid", payload: { payment_link: { entity: { id: "plink_1" } } } });
     const sign = (body: string) => createHmac("sha256", config.payments.webhookSecret).update(body).digest("hex");
     const send = (body: string, signature: string) => app.inject({ method: "POST", url: "/v1/payments/razorpay/webhook", headers: { "content-type": "application/json", "x-razorpay-signature": signature }, payload: body });
     assert.equal((await send(event, "00".repeat(32))).statusCode, 401);
     assert.equal((await send(event, sign(event))).statusCode, 200);
-    assert.equal((await send(event, sign(event))).statusCode, 200, "replay");
-    const state = async () => (await app.inject({ url: path + "/payments", headers: headers() })).json().items[0];
+    assert.equal((await send(event, sign(event))).statusCode, 200);
     assert.equal((await state()).state, "PAID");
-    const unknown = JSON.stringify({ event: "payment_link.paid", payload: { payment_link: { entity: { id: "plink_nope" } } } });
-    assert.equal((await send(unknown, sign(unknown))).statusCode, 422);
+    assert.equal(JSON.stringify(await outreachRows(ctx)), before);
 
-    // Waivers: a woman opening the file, and BPL.
-    const woman = await newCase(app);
-    await app.inject({ method: "POST", url: woman.path + "/family/intake", headers: headers(woman.version), payload: { deceasedSex: "M", people: [member("H1", "CHILD", "F", { isApplicant: true })] } });
-    assert.equal((await post(woman.path + "/payments", await caseVersion(woman.path), "operator")).json().status, "PAYMENT_WAIVED");
-    const bpl = await newCase(app);
-    await app.inject({ method: "POST", url: bpl.path + "/family/intake", headers: headers(bpl.version), payload: { deceasedSex: "M", people: [member("H1", "CHILD", "M", { isApplicant: true })] } });
-    assert.equal((await post(bpl.path + "/payments", await caseVersion(bpl.path), "operator", { bpl: true })).json().status, "PAYMENT_WAIVED");
-    assert.equal((await app.inject({ url: bpl.path + "/payments", headers: headers() })).json().items[0].waiverReason, "BPL");
+    const branch1 = await newCase(app);
+    const branch2 = await newCase(app);
+    const bill = async (base: string) => post(base + "/institutional-billing", await caseVersion(base), "operator", { model: "BRANCH", payerId: "branch-a" });
+    assert.equal((await bill(branch1.path)).json().status, "INVOICE_RECORDED");
+    assert.equal((await bill(branch2.path)).json().status, "INVOICE_REUSED");
+    const branch = (await app.inject({ url: branch1.path + "/institutional-billing", headers: headers() })).json().assignment;
+    assert.equal(branch.amountPaise, 500000);
+    time.now = "2027-01-02T10:00:00.000Z";
+    const job = () => app.inject({ method: "POST", url: "/v1/internal/jobs/institutional-billing", headers: { "x-lira-webhook-token": config.webhookToken }, payload: { org: "org-a" } });
+    assert.equal((await job()).json().size, 1);
+    assert.equal((await job()).json().size, 0);
+    assert.equal((await post(branch1.path + "/institutional-billing/subscription", await caseVersion(branch1.path), "operator", { active: false })).statusCode, 403);
+    assert.equal((await post(branch1.path + "/institutional-billing/subscription", await caseVersion(branch1.path), "central", { active: false })).statusCode, 200);
+    time.now = "2027-02-02T10:00:00.000Z";
+    assert.equal((await job()).json().size, 0);
+    const stoppedBranchCase = await newCase(app);
+    assert.equal((await bill(stoppedBranchCase.path)).statusCode, 409);
+    assert.equal((await post(branch1.path + "/institutional-billing/subscription", await caseVersion(branch1.path), "central", { active: true })).statusCode, 200);
+    assert.equal((await job()).json().size, 1);
+    time.now = "2027-04-02T10:00:00.000Z";
+    assert.equal((await job()).json().size, 2, "catch up missed active months");
+    assert.equal((await job()).json().size, 0);
+    const history = await app.inject({ url: branch1.path + "/institutional-billing/history", headers: headers() });
+    assert.equal(history.statusCode, 200, history.body);
+    assert.deepEqual(history.json().items.map((item: { period: string }) => item.period), ["2027-04", "2027-03", "2027-02", "2027-01", "2026-12"]);
+    const other = await newCase(app);
+    assert.equal((await post(other.path + "/institutional-billing", await caseVersion(other.path), "operator", { model: "PROGRAMME", payerId: "other" })).statusCode, 201);
+    assert.equal((await post(other.path + "/institutional-billing/collect", await caseVersion(other.path), "central", { invoiceId: history.json().items[0].id })).statusCode, 422);
+    const januaryId = history.json().items.find((item: { period: string }) => item.period === "2027-01").id as string;
+    assert.equal((await post(branch1.path + "/institutional-billing/collect", await caseVersion(branch1.path), "central", { invoiceId: januaryId })).statusCode, 200);
+    const updatedHistory = (await app.inject({ url: branch1.path + "/institutional-billing/history", headers: headers() })).json().items;
+    assert.equal(updatedHistory.find((item: { id: string }) => item.id === januaryId).state, "PENDING");
+    time.now = "2026-12-11T10:00:00.000Z";
+
+    const uncertain = await newCase(app);
+    assert.equal((await post(uncertain.path + "/institutional-billing", await caseVersion(uncertain.path), "operator", { model: "PROGRAMME", payerId: "programme-a" })).statusCode, 201);
+    providerFails = true;
+    assert.equal((await post(uncertain.path + "/institutional-billing/collect", await caseVersion(uncertain.path), "central")).statusCode, 503);
+    assert.equal((await post(uncertain.path + "/institutional-billing/collect", await caseVersion(uncertain.path), "central")).statusCode, 409);
+    assert.equal((await post(uncertain.path + "/institutional-billing/reconcile", await caseVersion(uncertain.path), "operator", { result: "NOT_CREATED", reference: "provider-check" })).statusCode, 403);
+    assert.equal((await post(uncertain.path + "/institutional-billing/reconcile", await caseVersion(uncertain.path), "central", { result: "NOT_CREATED", reference: "provider-check" })).statusCode, 200);
+    providerFails = false;
+    assert.equal((await post(uncertain.path + "/institutional-billing/collect", await caseVersion(uncertain.path), "central")).statusCode, 200);
 
     // B05: a verified visit and letters accrue to the neutral fund, once, never to the applicant.
     const rows = await outreachRows(ctx);

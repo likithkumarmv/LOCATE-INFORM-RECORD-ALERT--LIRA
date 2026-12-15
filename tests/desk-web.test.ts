@@ -88,8 +88,10 @@ test("web desk: the heir journey, role limits and no full phone numbers", async 
     assert.equal((await call("operator", path + "/submit-to-va", {}, await version())).status, "SUBMIT_TO_VA_PROPOSED");
     await call("operator", path + "/submit-to-va", {}, await version(), 403);
     assert.equal((await call("reviewer", path + "/submit-to-va", {}, await version())).status, "SUBMIT_TO_VA_APPLIED");
-    assert.equal((await call("operator", path + "/payments", {}, await version())).status, "PAYMENT_PAID");
-    await call("operator", path + "/payments");
+    assert.equal((await call("operator", path + "/institutional-billing", { model: "PROGRAMME", payerId: "demo-programme" }, await version())).status, "INVOICE_RECORDED");
+    assert.equal((await call("operator", path + "/institutional-billing")).assignment.familyPaise, 0);
+    assert.equal((await call("central", path + "/institutional-billing/collect", {}, await version("central"))).status, "INVOICE_CREATING");
+    assert.equal((await call("operator", path + "/institutional-billing")).assignment.state, "PAID");
 
     await call("operator", orgUrl + "/grievances", { channel: "DESK", category: "FEE" });
     const dsr = await call("central", orgUrl + "/dsr", { kind: "ACCESS", caseId: made.id, personId: ids.H2 });
@@ -120,6 +122,37 @@ test("web desk text exists in both Kannada and English, without forbidden words"
 const hostedEnv = { LIRA_MODE: "HOSTED_FIXTURE", FIREBASE_PROJECT_ID: "lira-test-project", LIRA_APPROVED_PROJECT_ID: "lira-test-project",
   LIRA_CURSOR_SECRET: "x".repeat(40), LIRA_HOST_ALLOWLIST: "lira.example", LIRA_ORIGIN_ALLOWLIST: "https://lira.example" };
 const lyzrEnv = { LIRA_AI_SYNTHETIC_LIVE: "true", LIRA_LYZR_API_KEY: "test-key-not-real", LIRA_LYZR_AGENT_OBJECTOR: "a".repeat(24), LIRA_LYZR_AGENT_STAFF_EXPLAINER: "b".repeat(24) };
+
+test("Razorpay fixture credentials accept test keys only", () => {
+  const settings = { ...hostedEnv, LIRA_RAZORPAY_TEST_KEY_ID: "rzp_test_123456789", LIRA_RAZORPAY_TEST_KEY_SECRET: "synthetic-secret", LIRA_RAZORPAY_WEBHOOK_SECRET: "synthetic-webhook-secret" };
+  assert.equal(loadConfig(settings).razorpayTest?.keyId, settings.LIRA_RAZORPAY_TEST_KEY_ID);
+  assert.throws(() => loadConfig({ ...settings, LIRA_RAZORPAY_TEST_KEY_ID: "rzp_live_123456789" }), /test mode requires/);
+  assert.throws(() => loadConfig({ ...settings, LIRA_RAZORPAY_WEBHOOK_SECRET: "" }), /test mode requires/);
+  assert.throws(() => loadConfig({ ...settings, CI: "true" }));
+});
+
+test("billing scheduler checks its secret and does not run contact work", async () => {
+  const secret = "billing-test-secret-00000000";
+  const desk = await createDesk({ config: loadConfig({ ...hostedEnv, LIRA_CRON_SECRET: secret }), store: new MemoryStore(), accounts,
+    auth: { async verify() { return "demo-operator"; } } });
+  await new Promise<void>(resolve => desk.server.listen(0, "127.0.0.1", resolve));
+  const port = (desk.server.address() as AddressInfo).port;
+  const post = (key: string) => new Promise<{ status: number; payload: unknown }>((resolve, reject) => {
+    const req = httpRequest({ port, host: "127.0.0.1", method: "POST", path: "/v1/internal/cron/billing",
+      headers: { host: "lira.example", "x-cron-secret": key } }, response => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => resolve({ status: response.statusCode!, payload: JSON.parse(Buffer.concat(chunks).toString()) }));
+    });
+    req.on("error", reject).end();
+  });
+  try {
+    assert.equal((await post("wrong")).status, 401);
+    const result = await post(secret);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.payload, { ran: 0, billing: { ok: true, size: 0 } });
+  } finally { await desk.close(); }
+});
 
 test("web desk online: only its own host, and live agents only on fictional data", async () => {
   const desk = await createDesk({ config: loadConfig(hostedEnv), store: new MemoryStore(), accounts,

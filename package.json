@@ -17,7 +17,7 @@
     "lint": "eslint .",
     "start": "node --env-file-if-exists=.env dist/apps/api/main.js",
     "dev": "tsx --env-file-if-exists=.env apps/api/main.ts",
-    "test": "tsx --test tests/unit.test.ts tests/api.test.ts tests/v2.unit.test.ts tests/v2.api.test.ts tests/desk-web.test.ts tests/upgrades.test.ts tests/task-queue.test.ts tests/validation.test.ts tests/automatic.test.ts tests/collective.test.ts tests/strategy.test.ts tests/founder.test.ts",
+    "test": "tsx --test tests/unit.test.ts tests/api.test.ts tests/v2.unit.test.ts tests/v2.api.test.ts tests/desk-web.test.ts tests/upgrades.test.ts tests/task-queue.test.ts tests/validation.test.ts tests/automatic.test.ts tests/collective.test.ts tests/strategy.test.ts tests/founder.test.ts tests/institutional-pricing.test.ts tests/billing-cron.test.ts",
     "benchmark:ocr-400": "node scripts/benchmark-ocr-400.mjs",
     "test:official-sources": "tsx scripts/benchmark-official-sources.ts",
     "benchmark:digital-twin": "tsx scripts/benchmark-digital-twin.ts",

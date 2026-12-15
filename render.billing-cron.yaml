@@ -1,0 +1,14 @@
+# Separate blueprint. Creating this service incurs Render cron charges.
+services:
+  - type: cron
+    name: lira-billing-daily
+    runtime: node
+    schedule: "0 3 * * *"
+    buildCommand: npm ci --include=dev
+    startCommand: node scripts/run-billing-cron.mjs
+    envVars:
+      - { key: NODE_VERSION, value: 24.19.0 }
+      - key: LIRA_PUBLIC_URL
+        fromService: { type: web, name: lira-hackathon, envVarKey: LIRA_PUBLIC_URL }
+      - key: LIRA_CRON_SECRET
+        fromService: { type: web, name: lira-hackathon, envVarKey: LIRA_CRON_SECRET }

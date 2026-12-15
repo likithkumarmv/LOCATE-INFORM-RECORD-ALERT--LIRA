@@ -1,0 +1,17 @@
+# Institutional billing
+
+The current pricing records no family charge. A programme is invoiced ₹200 per case. A branch is invoiced ₹5,000 per calendar month in India time. Assign a case to a programme or branch using its agreed identifier. The first branch assignment creates its subscription and current-month invoice. Further assignments for that branch reuse the same invoice. A case cannot be assigned twice.
+
+The previous family desk-fee and UPI-intent creation endpoints return 410. Existing payment records and their independent confirmation flow remain available for historical reconciliation. A legacy retainer setting no longer blocks outreach.
+
+An operator records the assignment. A central reviewer creates the payment link. An unpaid invoice is reserved before contacting the provider. A signed Razorpay payment-link webhook updates its status, and replayed callbacks do not create a second payment. If the provider outcome is unknown, a central reviewer must check the provider's records and record an evidence reference before retrying or marking it paid. Do not interpret a pending or unknown invoice as paid.
+
+The standalone API scheduler endpoint `POST /v1/internal/jobs/institutional-billing` accepts `{"org":"<org>"}` and the existing `x-lira-webhook-token` job credential. For the hosted fixture desk, invoke `POST /v1/internal/cron/billing` with its `x-cron-secret` credential. That endpoint runs billing only. The existing `/v1/internal/cron/tick` also runs billing along with the contact tick. The separate `render.billing-cron.yaml` blueprint defines a daily billing cron at 03:00 UTC and references the web service URL and cron secret. Render cron jobs incur charges, so this blueprint has not been deployed or activated. Configure and monitor the scheduler before relying on it. Repeated calls are safe. Stopping a subscription prevents future job creation. Resuming makes it eligible on the next run.
+
+## Operational limits
+
+The cron definition is a deployment configuration, not an active service. The job catches up missed months while a subscription remains active. Resuming a stopped subscription starts again from the current month. The case page shows branch invoice history and allows an authorised reviewer to create a link or reconcile an uncertain historical invoice. Payment links are created by a reviewer and must be shared through an approved channel. No payment reminder or automatic debit is sent. If the process dies while requesting a link, or a callback arrives before the provider reference is saved, check provider records before reconciliation.
+
+The hosted fixture desk defaults to simulated payments. It can use Razorpay test mode when `LIRA_RAZORPAY_TEST_KEY_ID`, `LIRA_RAZORPAY_TEST_KEY_SECRET` and `LIRA_RAZORPAY_WEBHOOK_SECRET` are configured as secrets. The key ID must start with `rzp_test_`. Configure the provider's test webhook for `payment_link.paid` at `https://<desk-host>/v1/payments/razorpay/webhook` using the same webhook secret. The desk marks test-mode results as simulated. Never paste secrets into source control or chat.
+
+No Razorpay credentials or webhook are configured in this workspace, so a real test-mode request and delivery could not be verified. Live payment collection uses the separately gated authorised-desk provider path and must not be enabled on the fictional desk. Invoices in this implementation are billing records and are not tax invoices. Obtain financial and legal review before using them for actual collection.

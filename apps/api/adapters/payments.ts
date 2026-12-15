@@ -14,7 +14,7 @@ export class FakePayments implements PaymentsPort {
 /** Razorpay payment links. Built only when the payments gate passes (spec 9.3); never constructed by the default app. */
 export class RazorpayPayments implements PaymentsPort {
   readonly provider = "RAZORPAY" as const;
-  constructor(private readonly keyId: string, private readonly keySecret: string, private readonly request: typeof fetch = fetch) {}
+  constructor(private readonly keyId: string, private readonly keySecret: string, private readonly request: typeof fetch = fetch, readonly simulated = false) {}
   async createLink(input: { amountPaise: string; referenceId: string }) {
     const response = await this.request("https://api.razorpay.com/v1/payment_links", { method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
       headers: { "content-type": "application/json", authorization: "Basic " + Buffer.from(this.keyId + ":" + this.keySecret).toString("base64") },
