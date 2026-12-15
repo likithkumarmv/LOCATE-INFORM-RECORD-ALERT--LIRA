@@ -32,7 +32,7 @@ import { firebaseAccounts, type Accounts } from "./accounts.js";
 export const staffRoles = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD", "ADMIN", "DLSA_PARTNER"] as const;
 type StaffRole = typeof staffRoles[number];
 const address = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/;
-const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".ttf": "font/ttf", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".pdf": "application/pdf", ".mp3": "audio/mpeg" };
+const mime: Record<string, string> = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".wasm": "application/wasm", ".css": "text/css", ".ttf": "font/ttf", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".pdf": "application/pdf", ".mp3": "audio/mpeg" };
 /** The built staff app (frontend/dist in this repository). */
 const site = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 /** How a fictional phone behaves, chosen by the last digit so the demo operator can pick the story. */
@@ -194,11 +194,12 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   }
 
   const guard = createGuard();
-  const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer) => {
+  const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer, voiceWorker = false) => {
     response.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff",
       "x-frame-options": "DENY", "referrer-policy": "no-referrer", "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin",
       "permissions-policy": "camera=(), microphone=(self), on-device-speech-recognition=(self), payment=(), geolocation=(self)", ...(hosted ? { "strict-transport-security": "max-age=31536000; includeSubDomains" } : {}),
-      "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
+      "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        + (voiceWorker ? "; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://huggingface.co https://*.cdn.hf.co https://*.huggingface.co" : "") });
     response.end(body);
   };
   const json = (response: ServerResponse, status: number, value: unknown) => reply(response, status, "application/json", JSON.stringify(value));
@@ -315,7 +316,8 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
       const path = resolve(site, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
       const type = mime[extname(path)];
       const file = type && path.startsWith(resolve(site) + sep) ? await readFile(path).catch(() => undefined) : undefined;
-      return file ? reply(response, 200, type!, file) : json(response, 404, { error: { code: "NOT_FOUND" } });
+      const voiceWorker = /^\/assets\/private-voice-worker-[\w-]+\.js$/.test(url.pathname);
+      return file ? reply(response, 200, type!, file, voiceWorker) : json(response, 404, { error: { code: "NOT_FOUND" } });
     }
     if (method === "POST" && url.pathname === "/desk/login") {
       const given = await parsed(request);
