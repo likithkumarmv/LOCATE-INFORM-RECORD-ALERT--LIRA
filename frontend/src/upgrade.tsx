@@ -2,7 +2,7 @@
 import { useContext, useEffect, useRef, useState, type PointerEvent as Press } from "react";
 import { createPortal } from "react-dom";
 import QRCode from "qrcode";
-import { stateCodes, stateName, type StateCode } from "../../packages/domain/v2/states.js";
+import { stateCodes, stateName, stateWorkflow, type StateCode } from "../../packages/domain/v2/states.js";
 import { collectiveCandidates, institutionalEconomics } from "../../packages/domain/v2/collective.js";
 import { earlyDetection, familyConsequence, goalPathways, householdSheet, institutionalRoi, stateExpansion, syntheticValuationExample, type LifeEvent } from "../../packages/domain/v2/strategy.js";
 import { alternativePaths, minimumSafeExpense, prioritizeInterventions, renewalAnalysis, understandingCheck } from "../../packages/domain/v2/founder.js";
@@ -15,6 +15,9 @@ import { fromHectare } from "../../packages/domain/v2/paperwork.js";
 import { DisputeCard, InheritanceApplication, ObjectionLetter, PartitionCard } from "./papers";
 import { useDoers } from "./agent";
 import { celebrate } from "./motion";
+import { boundedCrop } from "./crop";
+import { PrivateVoice } from "./private-voice";
+import { StatePreparation } from "./state-preparation";
 import { Badge, Button, Card, Check, Empty, Field, Form, Select, State, ToastContext, useLoad, useSave, useText } from "./ui";
 
 const is = (...roles: string[]) => roles.includes(session!.role);
@@ -24,7 +27,16 @@ const rupees = (value: number | null | undefined) => value === null || value ===
 type View = any;
 const useView = (kase: Case) => {
   const view = useLoad<View>(kase.base + "/upgrades");
-  const write = async (path: string, body: unknown = {}) => { const done = await kase.write(path, body); view.reload(); return done; };
+  useEffect(() => {
+    const refresh = () => view.reload();
+    addEventListener("lira:draft-synced", refresh);
+    return () => removeEventListener("lira:draft-synced", refresh);
+  }, [view.reload]);
+  const write = async (path: string, body: unknown = {}) => {
+    const done = await kase.write<{ status?: string }>(path, body);
+    if (!(kase.offlineDrafts && (path === "/documents" || path === "/land-profile"))) view.reload();
+    return done;
+  };
   return { view, write };
 };
 const flagsOf = (names: string[], values: Record<string, string>) => Object.fromEntries(names.map(name => [name, values[name] === "on"]));
@@ -301,7 +313,7 @@ function Assurance({ heirs }: { heirs: { token: string; assurance: string }[] })
 const saleRows = [0, 1, 2, 3, 4];
 
 export function LandTab({ kase }: { kase: Case }) {
-  const { t } = useText();
+  const { t, lang } = useText();
   const { view, write } = useView(kase);
   const toast = useContext(ToastContext);
   const [pin, setPin] = useState<{ lat: number; lng: number; accuracyMeters: number }>();
@@ -448,14 +460,16 @@ export function LandTab({ kase }: { kase: Case }) {
       {edit && <details><summary>{t("landFacts")}</summary><Form busy={kase.busy} submit="save" onSubmit={values => write("/land-profile", { landRegistryType: values.landRegistryType,
         ...(values.ulpin ? { ulpin: values.ulpin } : {}), ...(values.fruitsFarmerId ? { fruitsFarmerId: values.fruitsFarmerId } : {}),
         state: values.state, ...flagsOf(["scheduledTribe", "agricultural", "forgerySuspected", "notarisedRelinquishment", "willShareOverOneThird", "deceasedUnmutated"], values) })}>
-        <Field label="landRegistryType"><Select name="landRegistryType" options={["BHOOMI_RTC", "ESWATHU_GP", "EAASTHI_URBAN"]} value={record} onChange={setRegistry} /></Field>
+        <Field label="landRegistryType"><Select name="landRegistryType" options={(state || profile.state || "KA") === "KA" ? ["BHOOMI_RTC", "ESWATHU_GP", "EAASTHI_URBAN"] : ["STATE_ROR"]} value={(state || profile.state || "KA") === "KA" ? (record === "STATE_ROR" ? "BHOOMI_RTC" : record) : "STATE_ROR"} onChange={setRegistry} /></Field>
         <Field label="stateName"><Select name="state" options={stateCodes} value={state || profile.state || "KA"} onChange={setState} label={code => stateName(code as StateCode)} /></Field>
+        <div className="notice notice-warn">{lang === "en" ? "Preliminary records to ask about; local review is required and no registry is connected:" : "ಪ್ರಾಥಮಿಕ ದಾಖಲೆಗಳು; ಸ್ಥಳೀಯ ಪರಿಶೀಲನೆ ಅಗತ್ಯ, ಯಾವುದೇ ನೋಂದಣಿ ವ್ಯವಸ್ಥೆ ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ:"} {stateWorkflow((state || profile.state || "KA") as StateCode).records.join(" · ")}</div>
         <Field label="ulpin"><input name="ulpin" pattern="[A-Za-z0-9]{14}" defaultValue={profile.ulpin} /></Field>
-        <Field label="fruitsFarmerId"><input name="fruitsFarmerId" maxLength={30} defaultValue={profile.fruitsFarmerId} /></Field>
+        {(state || profile.state || "KA") === "KA" && <Field label="fruitsFarmerId"><input name="fruitsFarmerId" maxLength={30} defaultValue={profile.fruitsFarmerId} /></Field>}
         {["scheduledTribe", "agricultural", "forgerySuspected", "notarisedRelinquishment", "willShareOverOneThird", "deceasedUnmutated"].map(name => <Check key={name} name={name} label={name} defaultChecked={profile[name]} />)}
       </Form></details>}
     </Card>
     <PartitionCard kase={kase} data={data} write={write} />
+    {data.statePreparation && <StatePreparation kase={kase} preparation={data.statePreparation} reload={view.reload} />}
     <DisputeCard kase={kase} data={data} write={write} />
     <Holds kase={kase} data={data} write={write} />
   </div>;
@@ -470,10 +484,15 @@ function Holds({ data, write, kase }: { data: View; write: (path: string) => Pro
 }
 
 /** Draw black boxes on the picture before anything is sent: the unmasked image stays in this browser tab. */
-function Masker({ onReady }: { onReady: (image: { base64: string; mime: string } | null) => void }) {
-  const { t } = useText();
+type CaptureDigest = { sha256: string; selectedAt: string };
+function Masker({ onReady, onCapture }: { onReady: (image: { base64: string; mime: string } | null) => void; onCapture: (capture: CaptureDigest | null) => void }) {
+  const { t, lang } = useText();
   const canvas = useRef<HTMLCanvasElement>(null);
   const picture = useRef<HTMLImageElement | null>(null);
+  const cropStart = useRef<readonly [number, number] | null>(null);
+  const captureRevision = useRef(0);
+  const [cropMode, setCropMode] = useState(false);
+  const [crop, setCrop] = useState("");
   const [boxes, setBoxes] = useState<number[][]>([]);
   const [drawing, setDrawing] = useState<number[]>();
   const [loaded, setLoaded] = useState(false);
@@ -496,12 +515,20 @@ function Masker({ onReady }: { onReady: (image: { base64: string; mime: string }
   return <div className="stack">
     <Field label="chooseImage"><input type="file" accept="image/png,image/jpeg" capture="environment" onChange={event => {
       const file = event.target.files?.[0];
-      setLoaded(false); setBoxes([]); onReady(null);
+      const revision = ++captureRevision.current;
+      setLoaded(false); setBoxes([]); setCrop(""); setCropMode(false); cropStart.current = null; onReady(null);
+      onCapture(null);
       if (!file) return;
+      const selectedAt = new Date().toISOString();
+      void file.arrayBuffer().then(bytes => crypto.subtle.digest("SHA-256", bytes)).then(digest => {
+        if (revision === captureRevision.current) onCapture({ sha256: Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join(""), selectedAt });
+      }).catch(() => { if (revision === captureRevision.current) onCapture(null); });
       const reader = new FileReader();
       reader.onload = () => {
+        if (revision !== captureRevision.current) return;
         const image = new Image();
         image.onload = () => {
+          if (revision !== captureRevision.current) return;
           const scale = Math.min(1, 1400 / Math.max(image.width, image.height));
           picture.current = image;
           canvas.current!.width = Math.round(image.width * scale); canvas.current!.height = Math.round(image.height * scale);
@@ -512,46 +539,67 @@ function Masker({ onReady }: { onReady: (image: { base64: string; mime: string }
       reader.readAsDataURL(file);
     }} /></Field>
     <p className="notice notice-warn">{t("maskHelp")}</p>
+    {loaded && <div className="row"><Button kind="quiet" onClick={() => { setCropMode(!cropMode); setCrop(""); }}>{cropMode ? (lang === "en" ? "Return to masking" : "ಮರೆಮಾಡುವಿಕೆಗೆ ಹಿಂತಿರುಗಿ") : (lang === "en" ? "Inspect a magnified area" : "ಹಿಗ್ಗಿಸಿದ ಭಾಗ ಪರಿಶೀಲಿಸಿ")}</Button><span>{cropMode ? (lang === "en" ? "Drag over an area to inspect the masked image." : "ಮರೆಮಾಡಿದ ಚಿತ್ರದ ಭಾಗವನ್ನು ಎಳೆದು ಪರಿಶೀಲಿಸಿ.") : ""}</span></div>}
     <canvas ref={canvas} className="masker" hidden={!loaded}
-      onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); const [x, y] = at(event); setDrawing([x, y, 0, 0]); }}
-      onPointerMove={event => { if (!drawing) return; const [x, y] = at(event); setDrawing([drawing[0]!, drawing[1]!, x - drawing[0]!, y - drawing[1]!]); }}
-      onPointerUp={() => { if (drawing && Math.abs(drawing[2]!) > 4) setBoxes([...boxes, drawing]); setDrawing(undefined); }} />
-    {boxes.length > 0 && <Button kind="quiet" onClick={() => setBoxes(boxes.slice(0, -1))}>{t("undo")}</Button>}
+      onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); const [x, y] = at(event); if (cropMode) cropStart.current = [x, y]; else setDrawing([x, y, 0, 0]); }}
+      onPointerMove={event => { if (cropMode || !drawing) return; const [x, y] = at(event); setDrawing([drawing[0]!, drawing[1]!, x - drawing[0]!, y - drawing[1]!]); }}
+      onPointerUp={event => { if (cropMode && cropStart.current) { const rect = boundedCrop(cropStart.current, at(event), event.currentTarget.width, event.currentTarget.height); cropStart.current = null; if (rect) { const out = document.createElement("canvas"); out.width = rect.width; out.height = rect.height; out.getContext("2d")!.drawImage(event.currentTarget, rect.x, rect.y, rect.width, rect.height, 0, 0, rect.width, rect.height); setCrop(out.toDataURL("image/png")); } } else if (drawing) { if (Math.abs(drawing[2]!) > 4 && Math.abs(drawing[3]!) > 4) { setBoxes([...boxes, drawing]); setCrop(""); } setDrawing(undefined); } }} />
+    {crop && <div><p>{lang === "en" ? "Selected area of the masked image · preview only" : "ಮರೆಮಾಡಿದ ಚಿತ್ರದ ಆಯ್ದ ಭಾಗ · ಮುನ್ನೋಟ ಮಾತ್ರ"}</p><img src={crop} alt={lang === "en" ? "Magnified selection" : "ಹಿಗ್ಗಿಸಿದ ಆಯ್ಕೆ"} style={{ maxWidth: "100%", width: "min(100%, 640px)", imageRendering: "auto" }} /></div>}
+    {boxes.length > 0 && <Button kind="quiet" onClick={() => { setBoxes(boxes.slice(0, -1)); setCrop(""); }}>{t("undo")}</Button>}
   </div>;
 }
 
 export function RecordsTab({ kase }: { kase: Case }) {
   const { t, lang } = useText();
+  const toast = useContext(ToastContext);
   const { view, write } = useView(kase);
   const { save, busy } = useSave();
   const [image, setImage] = useState<{ base64: string; mime: string } | null>(null);
+  const [capture, setCapture] = useState<CaptureDigest | null>(null);
   const [masked, setMasked] = useState(false);
+  const [sourceReviewed, setSourceReviewed] = useState(false);
+  const [enhanceFadedScan, setEnhanceFadedScan] = useState(false);
+  const imageRevision = useRef(0);
   const [read, setRead] = useState<{ provider: string; text: string; sha256: string }>();
   const [docType, setDocType] = useState("RATION_CARD");
   if (!view.data) return <State loading={view.loading} error={view.error} />;
   return <div className="stack">
     {is("OPERATOR", "REVIEWER") && <Card title={t("scanTitle")}><div className="stack">
-      <Field label="docType"><Select options={["RATION_CARD", "DEATH_CERT", "RTC_PAHANI", "AKARBAND", "ENCUMBRANCE_CERT", "VAMSHAVRUKSHA", "ESWATHU_FORM9_11B", "MASKED_ID", "OTHER"]} value={docType} onChange={setDocType} /></Field>
-      <Masker onReady={next => { setImage(next); setRead(undefined); }} />
-      <label className="check"><input type="checkbox" checked={masked} onChange={event => setMasked(event.target.checked)} /><span>{t("maskedConfirm")}</span></label>
-      <Button disabled={!image || !masked || busy} onClick={async () => setRead(await save<{ provider: string; text: string; sha256: string }>(kase.base + "/documents/ocr", image))}>{t("readText")}</Button>
+      <Field label="docType"><Select options={["RATION_CARD", "DEATH_CERT", "RTC_PAHANI", "AKARBAND", "ENCUMBRANCE_CERT", "VAMSHAVRUKSHA", "ESWATHU_FORM9_11B", "MASKED_ID", "OTHER"]} value={docType} onChange={next => { setDocType(next); setSourceReviewed(false); }} /></Field>
+      <Masker onCapture={setCapture} onReady={next => { imageRevision.current++; setImage(next); setMasked(false); setSourceReviewed(false); setRead(undefined); }} />
+      {capture && <p className="muted">{lang === "en" ? "Original selected file SHA-256 (computed in this browser; not independently verified): " : "ಆಯ್ದ ಮೂಲ ಕಡತದ SHA-256 (ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಲೆಕ್ಕಿಸಲಾಗಿದೆ; ಸ್ವತಂತ್ರ ಪರಿಶೀಲನೆ ಆಗಿಲ್ಲ): "}<code style={{ overflowWrap: "anywhere" }}>{capture.sha256}</code></p>}
+      <label className="check"><input type="checkbox" checked={masked} onChange={event => { setMasked(event.target.checked); if (!event.target.checked) { imageRevision.current++; setRead(undefined); setSourceReviewed(false); } }} /><span>{t("maskedConfirm")}</span></label>
+      {!kase.offlineDrafts && <label className="check"><input type="checkbox" checked={enhanceFadedScan} onChange={event => {
+        setEnhanceFadedScan(event.target.checked); imageRevision.current++; setRead(undefined); setSourceReviewed(false);
+      }} /><span>{lang === "en" ? "Enhance faded ink and shadows before reading" : "ಓದುವ ಮೊದಲು ಮಸುಕಾದ ಶಾಯಿ ಮತ್ತು ನೆರಳನ್ನು ಸುಧಾರಿಸಿ"}</span></label>}
+      <Button disabled={!image || !masked || busy} onClick={async () => {
+        const revision = imageRevision.current;
+        try {
+          const result = kase.offlineDrafts
+            ? { provider: "TYPED_BY_STAFF", text: "", sha256: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", Uint8Array.from(atob(image!.base64), char => char.charCodeAt(0)))), byte => byte.toString(16).padStart(2, "0")).join("") }
+            : await save<{ provider: string; text: string; sha256: string }>(kase.base + "/documents/ocr", { ...image, enhanceFadedScan });
+          if (revision === imageRevision.current) { setSourceReviewed(false); setRead(result); }
+        } catch { toast({ tone: "bad", message: lang === "en" ? "Could not prepare this image on the device." : "ಈ ಚಿತ್ರವನ್ನು ಸಾಧನದಲ್ಲಿ ಸಿದ್ಧಪಡಿಸಲಾಗಲಿಲ್ಲ." }); }
+      }}>{kase.offlineDrafts ? (lang === "en" ? "Prepare manual reading" : "ಕೈಯಾರೆ ಓದು ಸಿದ್ಧಪಡಿಸಿ") : t("readText")}</Button>
       {read && <>
         {read.text ? <pre className="ocr">{read.text}</pre> : <p className="notice">{t("noOcr")}</p>}
-        <Form busy={kase.busy} submit="saveRecord" onSubmit={values => write("/documents", { docType, sha256: read.sha256, aadhaarMaskingConfirmed: true, ocrProvider: read.provider,
+        <div onChange={event => { if ((event.target as HTMLElement).dataset.reviewConfirmation !== "true") setSourceReviewed(false); }}><Form busy={kase.busy || !masked || !sourceReviewed} submit="saveRecord" onSubmit={values => { if (!masked || !sourceReviewed) return; return write("/documents", { docType, sha256: read.sha256, ...(capture ? { sourceCapture: capture } : {}), aadhaarMaskingConfirmed: true, sourceReviewConfirmed: true, ocrProvider: read.provider,
           fields: { ...(values.membersOnDocument ? { membersOnDocument: Number(values.membersOnDocument) } : {}), ...(values.unlistedMembers ? { unlistedMembers: Number(values.unlistedMembers) } : {}),
             ...(values.kharabBGuntas ? { kharabBGuntas: Number(values.kharabBGuntas) } : {}), ...(values.col10 ? { col10: values.col10 } : {}),
-            ...flagsOf(["col11Liability", "col11CourtStay", "col12Mismatch"], values) } })}>
+            ...flagsOf(["col11Liability", "col11CourtStay", "col12Mismatch"], values) } }); }}>
           {(["RATION_CARD", "VAMSHAVRUKSHA", "DEATH_CERT"].includes(docType)) && <><Field label="membersOnDocument"><input name="membersOnDocument" type="number" min={0} /></Field>
             <Field label="unlistedMembers"><input name="unlistedMembers" type="number" min={0} /></Field></>}
           {["RTC_PAHANI", "AKARBAND", "ENCUMBRANCE_CERT"].includes(docType) && <><Field label="kharabBGuntas"><input name="kharabBGuntas" type="number" min={0} /></Field>
             <Field label="col10"><Select name="col10" options={["NONE", "PTCL_GRANT", "DARKHAST"]} /></Field>
             <Check name="col11Liability" label="col11Liability" /><Check name="col11CourtStay" label="col11CourtStay" /><Check name="col12Mismatch" label="col12Mismatch" /></>}
-        </Form>
+          <label className="check"><input type="checkbox" data-review-confirmation="true" checked={sourceReviewed} onChange={event => setSourceReviewed(event.target.checked)} /><span>{t("ocrSourceReviewConfirm")}</span></label>
+        </Form></div>
       </>}
     </div></Card>}
     <Card title={t("differences")}>
       {view.data.documents.length ? view.data.documents.map((doc: any) => <div key={doc.id} className="finding">
         <div className="row between"><strong>{t(doc.docType)}</strong><code>{doc.sha256Hash.slice(0, 16)}</code></div>
+        {doc.sourceCapture && <details><summary>{lang === "en" ? "View capture digests" : "ದಾಖಲೆ ಹ್ಯಾಶ್‌ಗಳನ್ನು ನೋಡಿ"}</summary><p>{lang === "en" ? "Masked image SHA-256 (as submitted):" : "ಮರೆಮಾಡಿದ ಚಿತ್ರದ SHA-256 (ಸಲ್ಲಿಸಿದಂತೆ):"} <code style={{ overflowWrap: "anywhere" }}>{doc.sha256Hash}</code></p><p>{lang === "en" ? "Original file SHA-256 (reported by browser; unverified):" : "ಮೂಲ ಕಡತದ SHA-256 (ಬ್ರೌಸರ್ ವರದಿ; ಪರಿಶೀಲಿಸಿಲ್ಲ):"} <code style={{ overflowWrap: "anywhere" }}>{doc.sourceCapture.sha256}</code></p><p>{lang === "en" ? "Browser selection time:" : "ಬ್ರೌಸರ್ ಆಯ್ಕೆ ಸಮಯ:"} {doc.sourceCapture.selectedAt}</p></details>}
         {doc.discrepancyFlags.length ? doc.discrepancyFlags.map((flag: any) => <p key={flag.code} className={"notice notice-" + (flag.severity === "BLOCKER" ? "bad" : "warn")}>{lang === "en" ? flag.summaryEn : flag.summaryKn}</p>) : <p className="muted">{t("noDifferences")}</p>}
       </div>) : <Empty />}
     </Card>
@@ -628,6 +676,7 @@ function Sheet({ sealed, close }: { sealed: any; close: () => void }) {
       {payload.outreach.length > 0 && <><h2>{t("outreachLog")}</h2><table><tbody>{payload.outreach.map((row: any, index: number) => <tr key={index}><td>{row.token}</td><td>{t(row.channel)}</td><td>{t(row.outcome)}</td><td>{row.at.slice(0, 16).replace("T", " ")}</td></tr>)}</tbody></table></>}
     </>}
     <h2>{t("bsaTitle")}</h2>
+    <p className="notice notice-warn">{t("evidenceAnnexWarning")}</p>
     {[certificate.partA, certificate.partB].map(part => <table key={part.heading} className="cert"><caption>{part.heading}</caption><tbody>
       <tr><th>{t("sealHash")}</th><td><code>{part.hash}</code></td></tr><tr><th>{t("timeIst")}</th><td>{part.sealedAtIST}</td></tr><tr><th>{t("sourceDevice")}</th><td>{part.source}</td></tr>
       <tr><th>{t("deviceId")}</th><td /></tr><tr><th>{t("place")}</th><td /></tr><tr><th>{t("signature")}</th><td /></tr></tbody></table>)}
@@ -681,16 +730,12 @@ export function AgentAnswer({ value }: { value: unknown }) {
 
 export function MoreAgents({ kase, reload }: { kase: Case; reload: () => void }) {
   const { t } = useText();
-  const ask = async (agent: string, transcript?: unknown) => { const done = await kase.write("/agents", { agent, ...(transcript ? { transcript } : {}) }); reload(); return done; };
+  const ask = async (agent: string) => { const done = await kase.write("/agents", { agent }); reload(); return done; };
   const agents = [["case_planner", ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"]], ["doc_crosschecker", ["OPERATOR", "REVIEWER"]], ["gap_audit", ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"]], ["bank_objector", ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"]],
     ["price_narrator", ["OPERATOR", "REVIEWER"]], ["resolution_guide", ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"]]] as const;
   return <Card title={t("moreAgents")}>
     <div className="row">{agents.filter(([, roles]) => is(...roles)).map(([agent]) => <Button key={agent} kind="quiet" disabled={kase.busy} onClick={() => void ask(agent)}><Icon name="assist" />{t("agent_" + agent)}</Button>)}</div>
-    {is("CENTRAL_REVIEWER") && <Form busy={kase.busy} submit="triage" onSubmit={values => ask("voice_triage", { heirToken: values.heirToken, language: values.language, sttTranscript: values.sttTranscript })}>
-      <Field label="heirToken"><Select name="heirToken" options={kase.people.map(person => person.displayToken)} label={value => value} /></Field>
-      <Field label="preferredLanguage"><Select name="language" options={["kn", "en", "ta", "te", "mr"]} label={value => value} /></Field>
-      <Field label="transcript" wide><textarea name="sttTranscript" maxLength={1500} required /></Field>
-    </Form>}
+    {is("CENTRAL_REVIEWER") && <PrivateVoice key={kase.id} />}
   </Card>;
 }
 

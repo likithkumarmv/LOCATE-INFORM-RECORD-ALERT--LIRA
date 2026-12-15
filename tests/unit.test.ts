@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import { loadConfig } from "../apps/api/config.js";
+import { boundedCrop } from "../frontend/src/crop.js";
+import { stateWorkflow } from "../packages/domain/v2/states.js";
+import { encryptDraft, decryptDraft } from "../frontend/src/offline-envelope.js";
 import { LyzrFixtureModel } from "../apps/api/lyzr.js";
 import { fixtureSource } from "../fixtures/corpus.js";
 import { Cursor, digest } from "../apps/api/integrity.js";
@@ -214,5 +217,34 @@ test("B10 canonical hashing and expired, tampered or wrong-scope signed cursors"
 test("B15 print font is bundled and Chromium adapter is available to the API", async () => {
   assert((await readFile("packages/reporting/assets/NotoSansKannada.ttf")).length > 100_000);
   assert.equal(typeof new ChromiumPrinter().pdf, "function");
+});
+
+test("document crop is bounded to the image for either drag direction", () => {
+  assert.deepEqual(boundedCrop([120, 90], [-10, 10], 100, 80), { x: 0, y: 10, width: 100, height: 70 });
+  assert.deepEqual(boundedCrop([10, 20], [30, 50], 100, 80), { x: 10, y: 20, width: 20, height: 30 });
+  assert.equal(boundedCrop([1, 1], [2, 2], 100, 80), null);
+  assert.equal(boundedCrop([NaN, 1], [20, 20], 100, 80), null);
+});
+
+test("state intake prompts remain advisory and never claim a registry connection", () => {
+  for (const state of ["KA", "TS", "MH", "TN", "UP"] as const) {
+    const plan = stateWorkflow(state);
+    assert.equal(plan.status, "REVIEW_REQUIRED");
+    assert.equal(plan.registryConnected, false);
+    assert.equal(plan.legalReviewRequired, true);
+    assert.equal(plan.records.length, 3);
+  }
+  assert.match(stateWorkflow("MH").records[0]!, /7\/12/);
+  assert.match(stateWorkflow("UP").records[0]!, /Khatauni/);
+});
+
+test("offline draft encryption binds ciphertext to the owner and rejects changes", async () => {
+  const envelope = await encryptDraft({ sample: "private" }, "a sufficiently long passphrase", "org/user");
+  assert.deepEqual(await decryptDraft(envelope, "a sufficiently long passphrase", "org/user"), { sample: "private" });
+  await assert.rejects(decryptDraft(envelope, "a sufficiently long passphrase", "other/user"));
+  await assert.rejects(decryptDraft(envelope, "wrong passphrase here", "org/user"));
+  const damaged = { ...envelope, ciphertext: [...envelope.ciphertext] };
+  damaged.ciphertext[0] = damaged.ciphertext[0]! ^ 1;
+  await assert.rejects(decryptDraft(damaged, "a sufficiently long passphrase", "org/user"));
 });
 

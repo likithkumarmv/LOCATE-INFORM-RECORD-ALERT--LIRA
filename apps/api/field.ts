@@ -11,12 +11,13 @@ export const fieldNote = T.Object({
   village: T.String({ minLength: 1, maxLength: 80 }),
   source: T.Union([T.Literal("FAMILY"), T.Literal("BANK_STAFF"), T.Literal("VILLAGE_ACCOUNTANT"), T.Literal("DOCUMENT_WRITER"), T.Literal("ADVOCATE")]),
   familiesAsked: count(10_000), familiesInDeadName: count(10_000),
-  stoppedBy: pick(["NO_DEATH_PAPER", "FAMILY_DISAGREES", "HEIR_AWAY", "COST", "DISTANCE", "DID_NOT_KNOW", "OTHER_REASON"] as const),
+  stoppedBy: pick(["NO_DEATH_PAPER", "FAMILY_DISAGREES", "HEIR_AWAY", "COST", "DISTANCE", "DID_NOT_KNOW", "UNLINKED_ID", "INFORMAL_PARTITION", "OTHER_REASON"] as const),
+  institution: pick(["PUBLIC_BANK", "REGIONAL_RURAL_BANK", "COOPERATIVE_BANK", "RURAL_NBFC", "OTHER"] as const),
   bankAsks: words, bankRefusal: words,
   worthDecidedBy: pick(["NEIGHBOURS", "BROKER", "GOVT_RATE", "DOCUMENT_WRITER", "OTHER_REASON"] as const),
   mismatch: pick(["NAMES", "EXTENTS", "BOUNDARIES"] as const),
-  disputeSettledBy: pick(["ELDERS", "SURVEY_OFFICE", "REVENUE_COURT", "CIVIL_COURT", "UNSETTLED"] as const), disputeMonths: count(1200),
-  spentInr: count(10_000_000), spentDays: count(3650), paidToReadRecordInr: count(100_000),
+  disputeSettledBy: pick(["ELDERS", "SURVEY_OFFICE", "MEDIATION", "LOK_ADALAT", "REVENUE_COURT", "CIVIL_COURT", "UNSETTLED"] as const), disputeMonths: count(1200),
+  spentInr: count(10_000_000), spentDays: count(3650), paidToReadRecordInr: count(100_000), officeVisits: count(10000), lostWagesInr: count(10_000_000),
 }, { additionalProperties: false });
 type Note = Static<typeof fieldNote>;
 export const clean = (text: string) => guardText(text).replace(/(?:\+?91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5}\b/g, "[number removed]");
@@ -30,8 +31,9 @@ const median = (rows: Note[], key: keyof Note) => {
 export function summarise(rows: Note[]) {
   const sum = (key: keyof Note) => rows.reduce((total, row) => total + (typeof row[key] === "number" ? row[key] as number : 0), 0);
   return { visits: rows.length, villages: new Set(rows.map(row => row.village.trim().toLowerCase())).size, familiesAsked: sum("familiesAsked"), familiesInDeadName: sum("familiesInDeadName"),
-    stoppedBy: tally(rows, "stoppedBy"), worthDecidedBy: tally(rows, "worthDecidedBy"), mismatch: tally(rows, "mismatch"), disputeSettledBy: tally(rows, "disputeSettledBy"),
+    stoppedBy: tally(rows, "stoppedBy"), institution: tally(rows, "institution"), worthDecidedBy: tally(rows, "worthDecidedBy"), mismatch: tally(rows, "mismatch"), disputeSettledBy: tally(rows, "disputeSettledBy"),
     medianDisputeMonths: median(rows, "disputeMonths"), medianSpentInr: median(rows, "spentInr"), medianSpentDays: median(rows, "spentDays"), medianPaidToReadInr: median(rows, "paidToReadRecordInr"),
+    medianOfficeVisits: median(rows, "officeVisits"), medianLostWagesInr: median(rows, "lostWagesInr"),
     bankAsks: rows.flatMap(row => row.bankAsks ? [row.bankAsks] : []).slice(-20), bankRefusals: rows.flatMap(row => row.bankRefusal ? [row.bankRefusal] : []).slice(-20) };
 }
 

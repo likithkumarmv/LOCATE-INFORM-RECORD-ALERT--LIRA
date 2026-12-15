@@ -142,7 +142,7 @@ function App() {
     }}><Icon name={theme === "dark" ? "sun" : "moon"} /></button>
   </>;
   return <LangContext.Provider value={lang}><ToastContext.Provider value={setToast}>
-    {!online && <p role="status" className="notice notice-warn">{lang === "en" ? "Offline. Live case records and submissions need a connection. Practice drafts can be saved in this tab." : "ಸಂಪರ್ಕ ಇಲ್ಲ. ಕಡತ ವೀಕ್ಷಣೆ ಮತ್ತು ಸಲ್ಲಿಕೆಗೆ ಸಂಪರ್ಕ ಬೇಕು."}</p>}
+    {!online && <p role="status" className="notice notice-warn">{lang === "en" ? "Offline. In an open case, use Offline drafts to save a land profile or record reading. Reconnect to view current records or sync a draft." : "ಸಂಪರ್ಕ ಇಲ್ಲ. ತೆರೆದ ಕಡತದಲ್ಲಿ ಭೂ ವಿವರ ಅಥವಾ ದಾಖಲೆ ಓದನ್ನು ಆಫ್‌ಲೈನ್ ಕರಡಾಗಿ ಉಳಿಸಿ. ಹಾಲಿ ದಾಖಲೆ ನೋಡಲು ಅಥವಾ ಕರಡು ಸಲ್ಲಿಸಲು ಮತ್ತೆ ಸಂಪರ್ಕಿಸಿ."}</p>}
     {parts[0] === "demo" ? <DemoPage scenario={parts[1]} language={languageButton} />
       : parts[0] === "public" ? <Public page={parts[1] ?? "help"} language={tools} />
       : session ? <Shell key={session.uid} route={parts} tools={tools} onSignOut={() => signOut()} />

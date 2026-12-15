@@ -36,7 +36,7 @@ const references: Reference[] = [
     check: "Ask the Tahsildar which mutation procedure, land classification, supporting documents and supplementary notifications apply to this date and location." },
   { id: "ts-bhu-bharati-repeal", goals: ["inherit", "sell", "borrow", "keep"], jurisdiction: "TS",
     act: "Telangana Bhu Bharati (Record of Rights in Lands) Act, 2025", sections: ["23"],
-    sourceUrl: "https://prsindia.org/files/bills_acts/acts_states/telangana/2025/Act1of2025TS.pdf",
+    sourceUrl: "https://bhubharati.telangana.gov.in/assets/images/userManuals/Telangana_Gazette_Part_IV_B_Act_No_1_of_2025.pdf",
     use: "Section 23 repeals the 2020 Act and preserves the validity and enforceability of actions taken and decisions made while that Act was in force.",
     check: "Ask which regime applies to the dates of the transaction and any earlier mutation decision." },
   { id: "py-survey-boundaries", goals: ["sell", "keep", "inherit", "borrow"], jurisdiction: "PY",

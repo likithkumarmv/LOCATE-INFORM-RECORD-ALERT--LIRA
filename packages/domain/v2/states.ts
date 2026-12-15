@@ -38,3 +38,34 @@ export function jurisdiction(input: { state?: StateCode; religion?: string; sche
   return { state, name: names[state], law, notes, needsAdvocate, ...(recordNames[state] ? { recordName: recordNames[state] } : {}) };
 }
 export const stateName = (code: StateCode) => names[code];
+
+/** Preliminary intake prompts only. A state-qualified reviewer must validate the route and current requirements. */
+export function stateWorkflow(state: StateCode, goal = "inherit") {
+  const records: Partial<Record<StateCode, string[]>> = {
+    KA: ["RTC (Pahani)", "mutation record", "survey sketch"],
+    TS: ["Pahani", "record of rights", "mutation record"],
+    MH: ["7/12 extract", "mutation record", "survey sketch"],
+    TN: ["Patta and Chitta", "mutation record", "survey sketch"],
+    UP: ["Khatauni", "mutation record", "survey sketch"],
+  };
+  const local = {
+    KA: { portal: "https://landrecords.karnataka.gov.in/service2", channel: "Bhoomi and the taluk survey office", survey: "Ask whether a survey correction, phodi or an 11E sketch is needed." },
+    TS: { portal: "https://bhubharati.telangana.gov.in/knowLandStatus", channel: "Bhu Bharati and the mandal revenue office", survey: "Compare the Pahani with the current record of rights and ask about any migration discrepancy." },
+    MH: { portal: "https://mahabhumi.gov.in/mahabhumilink", channel: "Mahabhumi and the local land records office", survey: "Compare the 7/12 with the mutation entry and ask whether official measurement is needed." },
+    TN: { portal: "https://eservices.tn.gov.in/", channel: "Tamil Nadu land e-services and the taluk office", survey: "Compare the Patta and Chitta with the Field Measurement Book sketch." },
+    UP: { portal: "https://upbhulekh.gov.in", channel: "UP Bhulekh and the tehsil office", survey: "Compare Khatauni, the parcel reference and the relevant mutation entry." },
+  } as const;
+  const route = local[state as keyof typeof local];
+  const goalQuestion = goal === "borrow" ? "Ask the lender and local reviewer what papers they require and verify encumbrance records."
+    : goal === "sell" ? "Ask the local reviewer to check the ownership chain, co-owner objections and encumbrances."
+    : "Ask the local reviewer to check the succession route and what relationship and death records the office requires.";
+  return { state, stateName: names[state], records: records[state] ?? ["current record of rights", "mutation record", "survey sketch"],
+    status: "REVIEW_REQUIRED" as const, legalReviewRequired: true, registryConnected: false,
+    channel: route?.channel ?? "Competent local land records office", portal: route?.portal ?? null,
+    steps: [
+      { code: "RECORDS", prompt: "Compare the holder, parcel and extent against current records." },
+      { code: "SURVEY", prompt: route?.survey ?? "Ask the competent office to check the map and any boundary or extent difference." },
+      { code: "ROUTE", prompt: goalQuestion },
+    ],
+    next: ["Obtain current records from the competent office", "Compare holder, parcel and extent against the source", "Ask a qualified local reviewer to confirm the route"] };
+}

@@ -4,7 +4,7 @@ export type LandClass = "DRY" | "WET" | "GARDEN";
 export type Irrigation = "CANAL_PERENNIAL" | "BOREWELL" | "TANK" | "RAINFED";
 export type RoadAccess = "NH" | "SH" | "VILLAGE_TAR" | "CART_TRACK" | "LANDLOCKED";
 export type HeirConsensus = "ALL_CONFIRMED" | "UNREACHED" | "DISPUTED" | "DECEASED_UNMUTATED";
-export type Registry = "BHOOMI_RTC" | "ESWATHU_GP" | "EAASTHI_URBAN";
+export type Registry = "BHOOMI_RTC" | "ESWATHU_GP" | "EAASTHI_URBAN" | "STATE_ROR";
 export type SurveyRoute = "NONE" | "MOJINI_SWAVALAMBI_7_10D" | "MOJINI_TATKAL_PHODI" | "AC_SEC_136_3_DURASTI";
 
 /** A.GG.AA: 40 guntas to the acre, 16 annas to the gunta. 1.21.00 is 1.525 acres, never 1.21. */

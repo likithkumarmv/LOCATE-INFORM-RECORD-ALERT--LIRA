@@ -23158,6 +23158,9 @@
                                         ]
                                       }
                                     ]
+                                  },
+                                  "contrastRecovery": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
@@ -40317,7 +40320,53 @@
                       {
                         "type": "string",
                         "enum": [
+                          "UNLINKED_ID"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "INFORMAL_PARTITION"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
                           "OTHER_REASON"
+                        ]
+                      }
+                    ]
+                  },
+                  "institution": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "PUBLIC_BANK"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "REGIONAL_RURAL_BANK"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "COOPERATIVE_BANK"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "RURAL_NBFC"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "OTHER"
                         ]
                       }
                     ]
@@ -40403,6 +40452,18 @@
                       {
                         "type": "string",
                         "enum": [
+                          "MEDIATION"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "LOK_ADALAT"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
                           "REVENUE_COURT"
                         ]
                       },
@@ -40438,6 +40499,16 @@
                   "paidToReadRecordInr": {
                     "minimum": 0,
                     "maximum": 100000,
+                    "type": "integer"
+                  },
+                  "officeVisits": {
+                    "minimum": 0,
+                    "maximum": 10000,
+                    "type": "integer"
+                  },
+                  "lostWagesInr": {
+                    "minimum": 0,
+                    "maximum": 10000000,
                     "type": "integer"
                   }
                 },
@@ -54611,6 +54682,12 @@
                         "enum": [
                           "EAASTHI_URBAN"
                         ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "STATE_ROR"
+                        ]
                       }
                     ]
                   },
@@ -54646,6 +54723,474 @@
                   "notarisedRelinquishment",
                   "willShareOverOneThird",
                   "deceasedUnmutated"
+                ]
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "orgId",
+            "required": true
+          },
+          {
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "caseId",
+            "required": true
+          },
+          {
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{7,95}$",
+              "type": "string"
+            },
+            "in": "header",
+            "name": "idempotency-key",
+            "required": true
+          },
+          {
+            "schema": {
+              "pattern": "^\"v[1-9][0-9]{0,8}\"$",
+              "type": "string"
+            },
+            "in": "header",
+            "name": "if-match",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "StaffToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/def-0"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orgs/{orgId}/cases/{caseId}/state-workflow-review": {
+      "post": {
+        "summary": "Record a reviewer check against sources from this case",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "AP"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "AR"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "AS"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "BR"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "CG"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "GA"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "GJ"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "HR"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "HP"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "JH"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "KA"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "KL"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "MP"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "MH"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "MN"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "ML"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "MZ"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "NL"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "OD"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "PB"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "RJ"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "SK"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "TN"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "TS"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "TR"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "UP"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "UK"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "WB"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "AN"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "CH"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "DD"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "DL"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "JK"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "LA"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "LD"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "PY"
+                        ]
+                      }
+                    ]
+                  },
+                  "step": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "RECORDS"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "SURVEY"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "ROUTE"
+                        ]
+                      }
+                    ]
+                  },
+                  "sourceIds": {
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "uniqueItems": true,
+                    "type": "array",
+                    "items": {
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$",
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "state",
+                  "step",
+                  "sourceIds"
                 ]
               }
             }
@@ -56208,6 +56753,9 @@
                         ]
                       }
                     ]
+                  },
+                  "enhanceFadedScan": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -56468,11 +57016,32 @@
                     "pattern": "^[a-f0-9]{64}$",
                     "type": "string"
                   },
+                  "sourceCapture": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "sha256": {
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      },
+                      "selectedAt": {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "sha256",
+                      "selectedAt"
+                    ]
+                  },
                   "aadhaarMaskingConfirmed": {
                     "type": "boolean",
                     "enum": [
                       true
                     ]
+                  },
+                  "sourceReviewConfirmed": {
+                    "type": "boolean"
                   },
                   "ocrProvider": {
                     "anyOf": [

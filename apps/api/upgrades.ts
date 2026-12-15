@@ -13,7 +13,7 @@ import { syncFamily } from "./adapters/graph.js";
 import { saleEvidence, type Sale } from "../../packages/domain/v2/sales.js";
 import { capFigures, disputeNext, partitionCheck, type DisputeStep, type Part } from "../../packages/domain/v2/paperwork.js";
 import { digipin } from "../../packages/domain/v2/digipin.js";
-import { jurisdiction, type StateCode } from "../../packages/domain/v2/states.js";
+import { jurisdiction, stateWorkflow, type StateCode } from "../../packages/domain/v2/states.js";
 import { legalGates } from "../../packages/domain/v2/gates.js";
 import { assurance, checklist, daysSince, nextSteps, exceptions, limits, priceWarnings, transferCost, treeMismatch, type Filing } from "../../packages/domain/v2/filing.js";
 import { priceReadiness, reconcile, type HeirConsensus, type PriceInput, type SpatialInput } from "../../packages/domain/v2/land.js";
@@ -34,7 +34,7 @@ import { impactEvidence, manualComparison, returnReasonAnalysis } from "../../pa
 import { cultivationHistory, independentBenchmark, prioritizeInterventions, requirementConflicts, valuationRange } from "../../packages/domain/v2/founder.js";
 
 export interface Profile {
-  landRegistryType: "BHOOMI_RTC" | "ESWATHU_GP" | "EAASTHI_URBAN"; ulpin?: string; fruitsFarmerId?: string; agricultural: boolean;
+  landRegistryType: SpatialInput["registry"]; ulpin?: string; fruitsFarmerId?: string; agricultural: boolean;
   state?: StateCode; scheduledTribe?: boolean;
   forgerySuspected: boolean; notarisedRelinquishment: boolean; willShareOverOneThird: boolean; deceasedUnmutated: boolean;
 }
@@ -57,6 +57,7 @@ export const packTypes = ["VAO_POUTHI", "BANK_COLLATERAL", "DLSA_APPEAL", "POSTA
 export type PackType = typeof packTypes[number];
 
 const defaults: Profile = { landRegistryType: "BHOOMI_RTC", agricultural: true, forgerySuspected: false, notarisedRelinquishment: false, willShareOverOneThird: false, deceasedUnmutated: false };
+type StateReview = { code: string; sourceIds: string[]; at: string; binding: string; state: StateCode; reviewer: string };
 const staff: Role[] = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER", "SAFETY_LEAD"];
 
 /** The upgrade's additive records. Everything here sits beside the v1 data and changes none of it. */
@@ -247,6 +248,7 @@ export class Upgrades {
         reader.get<{ decision: string; at: string }>(this.at(scope.org, scope.id, "v2/superflow")),
       ]);
       const profile: Profile = { ...defaults, ...profileRow };
+      if (profile.state && profile.state !== "KA") profile.landRegistryType = "STATE_ROR";
       const listed = new Set(state.rules?.contactList.map(item => item.personId) ?? []);
       const notReached = state.people.some(person => listed.has(person.id) && unreached(person));
       const gates = legalGates({ ...family?.answers, ...profile, hasMinorHeir: state.people.some(person => person.minor),
@@ -326,9 +328,17 @@ export class Upgrades {
         status: review.caseEvidence?.find(item => item.id === scope.id)?.digest === digest({ parcel: row.material.input.parcel, sources: row.material.sources }) ? "CURRENT" : "RECHECK_SOURCE",
       }));
       const cultivation = await reader.list<{ reportedBy: string; asOf: string; description: string; source: string }>(this.at(scope.org, scope.id, "cultivation"), { limit: 100 });
+      const workflow = stateWorkflow(profile.state ?? "KA", row.material.input.goal);
+      const reviews = await reader.list<StateReview>(this.at(scope.org, scope.id, "stateWorkflowChecks"), { limit: 3 });
+      const binding = reviews.length ? await evidenceBinding(reader, scope.org, row) : null;
+      const statePreparation = { ...workflow, sources: row.material.sources.map(source => ({ id: source.id, kind: source.kind })),
+        steps: workflow.steps.map(step => {
+          const review = reviews.find(item => item.code === step.code && item.state === workflow.state);
+          return { ...step, review: review ? { sourceIds: review.sourceIds, at: review.at, current: review.binding === binding } : null };
+        }) };
       return { version: row.version, checkedAt: now, parcel: row.material.input.parcel ?? spatial?.parcel ?? null, profile, spatial: spatial ?? null, reconciliation, price: price ?? null, evidence, heirsStatus, result: shownFigures, complete: state.result.state === "COMPLETE", digitalTwin, evidenceLoop,
         cultivation: cultivationHistory(cultivation), valuationRange: valuationRange(shownFigures ?? {}, evidence?.count ?? 0, valuationAbstention),
-        closureReview, collectiveCaseAlerts,
+        closureReview, collectiveCaseAlerts, statePreparation,
         valuationAbstention, buyout: null, gates, dispute, partition: partitionRow ? { parts: partitionRow.parts, check: partitionCheck(partitionRow.parts, land, living) } : null, landGuntas: +land.toFixed(2),
         next: nextSteps({ frozen: state.freezes.some(freeze => !freeze.liftedAt), disputed, blocked: spoiled, reasons: state.result.reasons,
           papersMissing: checklist(filing).papers.filter(item => !item.done && !["registrable", "ptclPermission", "minorCourtOrder", "akarbandTippan"].includes(item.code)).length,
@@ -339,6 +349,21 @@ export class Upgrades {
         filing, checklist: checklist(filing), exceptions: faults, heirs, limits, treeMismatch: treeMismatch(filing, state.people.length),
         priceWarnings: priceWarnings({ agricultural: profile.agricultural, ...(loan ? { loanInr: Number(loan) / 100 } : {}) }),
         transferCost: karnataka && figures && !figures.hardBlock && figures.realizableMidInr ? transferCost(figures.realizableMidInr) : null };
+  }
+
+  async reviewStateStep(scope: Scope, request: WriteInput, input: { state: StateCode; step: string; sourceIds: string[] }) {
+    return this.write(scope, request, ["REVIEWER", "CENTRAL_REVIEWER"], async ctx => {
+      const row = ctx.record!;
+      const profile = await ctx.tx.get<Profile>(this.at(ctx.org, scope.id, "v2/profile"));
+      const active = profile?.state ?? "KA";
+      if (active !== input.state || !stateWorkflow(active, row.material.input.goal).steps.some(step => step.code === input.step)) throw conflict("STATE_WORKFLOW_CHANGED");
+      if (input.sourceIds.some(id => !row.material.sources.some(source => source.id === id))) throw block("STATE_WORKFLOW_SOURCE_REQUIRED");
+      const binding = await evidenceBinding(ctx.tx, ctx.org, row);
+      ctx.tx.put(this.at(ctx.org, scope.id, "stateWorkflowChecks/" + input.step), {
+        id: input.step, code: input.step, state: active, sourceIds: input.sourceIds, at: ctx.now, reviewer: ctx.member.uid, binding,
+      });
+      return { id: input.step, status: "STATE_WORKFLOW_REVIEWED" };
+    });
   }
 
   async profile(scope: Scope, request: WriteInput, input: Profile) {
@@ -352,7 +377,8 @@ export class Upgrades {
         if (taken && taken.caseId !== scope.id) throw conflict("PARCEL_ALREADY_HAS_CASE");
         ctx.tx.put(path, { caseId: scope.id });
       }
-      ctx.tx.put(this.at(ctx.org, scope.id, "v2/profile"), { id: "profile", ...input });
+      ctx.tx.put(this.at(ctx.org, scope.id, "v2/profile"), { id: "profile", ...input,
+        landRegistryType: input.state && input.state !== "KA" ? "STATE_ROR" : input.landRegistryType });
       return { id: "profile", status: "LAND_PROFILE_SAVED" };
     });
   }
@@ -487,15 +513,17 @@ export class Upgrades {
     });
   }
 
-  async ocr(scope: Scope, image: { base64: string; mime: string }) {
+  async ocr(scope: Scope, image: { base64: string; mime: string; enhanceFadedScan?: boolean }) {
     await this.core.read(scope, async () => undefined, ["OPERATOR", "REVIEWER"]);
     sniff(Buffer.from(image.base64, "base64"), image.mime);
     return { ...await ocrImage(this.core.config.ocr, image), sha256: sha256(Buffer.from(image.base64, "base64")) };
   }
 
   /** Only the confirmed values and a digest are kept; the picture never is. */
-  async document(scope: Scope, request: WriteInput, input: { docType: typeof docTypes[number]; sha256: string; aadhaarMaskingConfirmed: true; ocrProvider: string; fields: DocFields; note?: string }) {
+  async document(scope: Scope, request: WriteInput, input: { docType: typeof docTypes[number]; sha256: string; sourceCapture?: { sha256: string; selectedAt: string }; aadhaarMaskingConfirmed: true; sourceReviewConfirmed?: boolean; ocrProvider: string; fields: DocFields; note?: string }) {
     return this.write(scope, request, ["OPERATOR", "REVIEWER"], async ctx => {
+      if (input.ocrProvider !== "TYPED_BY_STAFF" && input.sourceReviewConfirmed !== true) throw new LiRAError(422, "SOURCE_REVIEW_REQUIRED");
+      if (input.sourceCapture && (!Number.isFinite(Date.parse(input.sourceCapture.selectedAt)) || new Date(input.sourceCapture.selectedAt).toISOString() !== input.sourceCapture.selectedAt)) throw new LiRAError(422, "INVALID_CAPTURE_TIME");
       const people = await ctx.tx.list<Person>(this.at(ctx.org, scope.id, "persons"), { limit: 41 });
       const id = this.core.ids();
       const found = diffDocument(input.fields, people.length);
@@ -503,8 +531,8 @@ export class Upgrades {
       for (const [code, hold] of [["MEMBER_NOT_DECLARED", "RECORD_NAMES_MORE_HEIRS"], ["COURT_STAY", "COURT_STAY_ON_RECORD"]] as const) {
         if (found.some(flag => flag.code === code)) ctx.tx.create(this.at(ctx.org, scope.id, "holds/doc-" + id + "-" + code), { id: "doc-" + id + "-" + code, code: hold, at: ctx.now });
       }
-      ctx.tx.create(this.at(ctx.org, scope.id, "documents/" + id), { id, docType: input.docType, sha256Hash: input.sha256, aadhaarMaskingVerified: true,
-        ocrProvider: input.ocrProvider, structuredFields: input.fields, ...(input.note ? { note: guardText(input.note) } : {}),
+      ctx.tx.create(this.at(ctx.org, scope.id, "documents/" + id), { id, docType: input.docType, sha256Hash: input.sha256, ...(input.sourceCapture ? { sourceCapture: { ...input.sourceCapture, assurance: "CLIENT_REPORTED_UNVERIFIED", recordedAt: ctx.now } } : {}), aadhaarMaskingVerified: true,
+        ocrProvider: input.ocrProvider, ...(input.sourceReviewConfirmed ? { sourceReviewConfirmed: true, sourceReviewedByUid: ctx.member.uid, sourceReviewedAt: ctx.now } : {}), structuredFields: input.fields, ...(input.note ? { note: guardText(input.note) } : {}),
         discrepancyFlags: found, uploadedByUid: ctx.member.uid, uploadedAtIST: istNow(ctx.now) });
       return { id, status: "DOCUMENT_RECORDED" };
     });

@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import sharp from "sharp";
 import type { Candidate, Field } from "../contracts/model.js";
 import { LiRAError } from "../contracts/errors.js";
+import { flattenScanLighting } from "./restore.js";
+import { digits, parseArea } from "../domain/exact.js";
 
 export const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_PIXELS = 20_000_000;
@@ -15,7 +17,7 @@ const MAX_PAGES = 15;
 const BUDGET_MS = 35_000;
 const exec = promisify(execFile);
 const markers: Record<string, Field> = {
-  "SURVEY NUMBER": "PARCEL", "SURVEY NO.": "PARCEL", "SURVEY NO": "PARCEL",
+  "SURVEY NUMBER": "PARCEL", "SURVEY NO.": "PARCEL", "SURVEY NO": "PARCEL", "SURVEY": "PARCEL",
   "SY. NO.": "PARCEL", "SY. NO": "PARCEL", "SY NO.": "PARCEL", "SY NO": "PARCEL",
   "PARCEL": "PARCEL", "ಸರ್ವೇ ಸಂಖ್ಯೆ": "PARCEL", "ಸರ್ವೆ ಸಂಖ್ಯೆ": "PARCEL",
   "EXTENT": "EXTENT", "LAND EXTENT": "EXTENT", "ವಿಸ್ತೀರ್ಣ": "EXTENT", "HOLDER": "HOLDER", "ಹಕ್ಕುದಾರ": "HOLDER",
@@ -24,7 +26,7 @@ const markers: Record<string, Field> = {
 };
 export type EvidenceKind = "pdf" | "jpeg" | "png";
 export interface ExtractionCoverage {
-  pages: { pageIndex: number; textRead: boolean; ocr: "COMPLETED" | "SKIPPED_TEXT_FIELDS_FOUND" | "SKIPPED_LIMIT" }[];
+  pages: { pageIndex: number; textRead: boolean; ocr: "COMPLETED" | "SKIPPED_TEXT_FIELDS_FOUND" | "SKIPPED_LIMIT"; contrastRecovery?: boolean }[];
   candidatesTruncated: boolean;
 }
 export interface Extraction {
@@ -90,6 +92,25 @@ function fromText(text: string, pageIndex: number, sourceId: string, method: "te
   return candidates;
 }
 
+// Restored OCR can lose punctuation after a label. Accept explicit labels only and keep only syntactically
+// complete numbers and extents. Never concatenate separated digits or guess a place name from partial ink.
+const recoveryLabels = Object.keys(markers).sort((left, right) => right.length - left.length);
+function recoveredReadings(text: string, pageIndex: number, sourceId: string): Candidate[] {
+  return text.split(/\r?\n/).flatMap((raw, index) => {
+    const line = raw.trim().normalize("NFC");
+    const upper = line.toUpperCase();
+    const label = recoveryLabels.find(name => upper.startsWith(name) && /^[\s:=]/u.test(line.slice(name.length)));
+    if (!label) return [];
+    const fieldCode = markers[label]!;
+    const original = line.slice(label.length).replace(/^\s*[:=]?\s*/, "");
+    if (!original || original.length > 160) return [];
+    if (fieldCode === "PARCEL" && !/^\d+[A-Z]?(?:\s*\/\s*\d+[A-Z]?){0,3}$/i.test(digits(original))) return [];
+    if (fieldCode === "EXTENT" && (parseArea(original)?.n ?? 0n) <= 0n) return [];
+    if (fieldCode !== "PARCEL" && fieldCode !== "EXTENT" && !/^[\p{L}\p{M}]+(?:[ -][\p{L}\p{M}]+)*$/u.test(original)) return [];
+    return [{ fieldCode, original, pointer: { sourceId, pageIndex, field: "ocr-line-restored-" + (index + 1) } }];
+  });
+}
+
 export class LocalExtractor implements Extractor {
   readonly root: string;
   private busy = 0;
@@ -141,6 +162,35 @@ export class LocalExtractor implements Extractor {
         }
         return rows;
       };
+      // A bounded local fallback for low-contrast scans. Preserve all original readings and
+      // add conflicting restored readings as separate, unconfirmed candidates for review.
+      const ocrWithRecovery = async (file: string, pageIndex: number) => {
+        const rows = await ocr(file, pageIndex);
+        const hasKeyFields = () => rows.some(row => row.fieldCode === "PARCEL" && /^\d+[A-Z]?(?:\s*\/\s*\d+[A-Z]?){0,3}$/i.test(digits(row.original.trim()))) &&
+          rows.some(row => row.fieldCode === "EXTENT" && (parseArea(row.original)?.n ?? 0n) > 0n);
+        if (hasKeyFields()) return { rows, contrastRecovery: false };
+        operation.throwIfAborted();
+        const restored = join(cwd, `contrast-${pageIndex}.png`);
+        await sharp(file, { limitInputPixels: MAX_PIXELS, failOn: "error" }).greyscale().normalise().png().toFile(restored);
+        const text = await run("tesseract", [restored, "stdout", "--tessdata-dir",
+          resolve(process.env.TESSDATA_PREFIX ?? "packages/evidence/tessdata"), "-l", "kan+eng", "--psm", "11"]);
+        for (const row of fromText(text, pageIndex, sourceId, "ocr")) {
+          if (!rows.some(seen => seen.fieldCode === row.fieldCode && seen.original === row.original)) {
+            rows.push({ ...row, pointer: { ...row.pointer, field: row.pointer.field?.replace("ocr-line-", "ocr-line-contrast-") } });
+          }
+        }
+        if (!hasKeyFields()) {
+          operation.throwIfAborted();
+          const flattened = join(cwd, `lighting-${pageIndex}.png`);
+          await writeFile(flattened, await flattenScanLighting(sharp(file, { limitInputPixels: MAX_PIXELS, failOn: "error" })), { mode: 0o600, flag: "wx" });
+          const recovered = await run("tesseract", [flattened, "stdout", "--tessdata-dir",
+            resolve(process.env.TESSDATA_PREFIX ?? "packages/evidence/tessdata"), "-l", "kan+eng", "--psm", "6"]);
+          for (const reading of recoveredReadings(recovered, pageIndex, sourceId)) {
+            if (!rows.some(row => row.fieldCode === reading.fieldCode && row.original === reading.original)) rows.push(reading);
+          }
+        }
+        return { rows, contrastRecovery: true };
+      };
       const upload = join(cwd, "source." + format);
       let pages = 1;
       const candidates: Candidate[] = [];
@@ -181,10 +231,10 @@ export class LocalExtractor implements Extractor {
           await run("pdftoppm", ["-f", String(index + 1), "-l", String(index + 1), "-singlefile", "-scale-to", "2600", "-png", upload, prefix]);
           const imagePath = prefix + ".png";
           if ((await stat(imagePath)).size > MAX_BYTES * 2) throw new LiRAError(422, "PIXEL_LIMIT");
-          const scanned = await ocr(imagePath, index);
-          candidates.push(...scanned.filter(row => !candidates.some(existing => existing.pointer.pageIndex === index &&
+          const scanned = await ocrWithRecovery(imagePath, index);
+          candidates.push(...scanned.rows.filter(row => !candidates.some(existing => existing.pointer.pageIndex === index &&
             existing.fieldCode === row.fieldCode && existing.original === row.original)));
-          coverage.pages.push({ pageIndex: index, textRead: true, ocr: "COMPLETED" });
+          coverage.pages.push({ pageIndex: index, textRead: true, ocr: "COMPLETED", contrastRecovery: scanned.contrastRecovery });
         }
       } else {
         const decoded = sharp(bytes, { limitInputPixels: MAX_PIXELS, failOn: "error", sequentialRead: true });
@@ -194,8 +244,9 @@ export class LocalExtractor implements Extractor {
         const normalized = join(cwd, "normalized.png");
         await decoded.rotate().flatten({ background: "#ffffff" }).greyscale()
           .resize({ width: 2600, height: 2600, fit: "inside", withoutEnlargement: true }).png().toFile(normalized);
-        candidates.push(...await ocr(normalized, 0));
-        coverage.pages.push({ pageIndex: 0, textRead: false, ocr: "COMPLETED" });
+        const scanned = await ocrWithRecovery(normalized, 0);
+        candidates.push(...scanned.rows);
+        coverage.pages.push({ pageIndex: 0, textRead: false, ocr: "COMPLETED", contrastRecovery: scanned.contrastRecovery });
       }
       coverage.candidatesTruncated = candidates.length > 30;
       return { pages, sha256, status: candidates.length ? "CANDIDATES" : "NEEDS_SOURCE", candidates: candidates.slice(0, 30), coverage };

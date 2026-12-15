@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 import { createDesk } from "../apps/desk-web/server.js";
 import { loadConfig } from "../apps/api/config.js";
@@ -73,6 +74,16 @@ try {
   await guest.locator('a[href="#/demo"]').first().click();
   await guest.getByRole("heading", { name: "Experience LiRA, step by step" }).waitFor();
   await guest.getByRole("heading", { name: "You are handling this case" }).waitFor();
+  const privacy = guest.locator(".demo-upgrades-preview");
+  assert.match(await privacy.innerText(), /NEUTRAL PREVIEW/);
+  await guest.getByRole("button", { name: "Show private preview" }).click();
+  assert.match(await privacy.innerText(), /H2, a fictional family record/);
+  await guest.getByRole("button", { name: "Show neutral notice" }).click();
+  assert.doesNotMatch(await privacy.innerText(), /H2/);
+  await guest.getByRole("button", { name: "Hash sample record" }).click();
+  const hash = guest.locator(".demo-upgrades-hash code");
+  await hash.waitFor();
+  assert.equal(await hash.textContent(), createHash("sha256").update("LiRA fictional RTC sample | parcel DEMO-303 | area 2.14 acres").digest("hex"));
   await guest.locator(".demo-lab-records button").first().click();
   await guest.locator(".demo-lab-records button").nth(1).click();
   await guest.getByRole("button", { name: "Accept as settled" }).click();
@@ -90,21 +101,24 @@ try {
   assert.match(await guest.locator(".demo-lab-feedback").innerText(), /later call/);
   await guest.locator(".demo-lab-keypad button").first().click();
   await guest.getByRole("button", { name: "Read back and save simulated response →" }).click();
+  assert.match(await guest.locator(".demo-lab-feedback").innerText(), /use the sample reply/);
+  await guest.getByRole("button", { name: "Use example reply" }).click();
+  await guest.getByRole("button", { name: "Read back and save simulated response →" }).click();
   await guest.getByRole("button", { name: /Mark H1 as the only heir/ }).click();
   assert.match(await guest.locator(".demo-lab-feedback").innerText(), /not identity proof/);
   await guest.getByRole("button", { name: /Keep incomplete; verify H2/ }).click();
   await guest.getByRole("heading", { name: "Keep incomplete; verify H2" }).waitFor();
   await guest.getByRole("button", { name: "Try the next case →" }).click();
   await guest.getByRole("heading", { name: "Land sale", exact: true }).first().waitFor();
-  await guest.getByRole("button", { name: "Watch automatically" }).click();
+  await guest.getByRole("button", { name: "Watch a guided tour" }).click();
   await guest.getByRole("button", { name: "1×" }).click();
   await guest.getByRole("heading", { name: "Land-backed borrowing", exact: true }).first().waitFor({ timeout: 35000 });
   assert.match(await guest.locator(".demo-step-count").innerText(), /Case 3 of 3/);
   await guest.goto(origin + "/#/demo/inherit", { waitUntil: "networkidle" });
   await guest.getByRole("heading", { name: "Experience LiRA, step by step" }).waitFor();
   await guest.getByRole("heading", { name: "The law behind this case" }).waitFor();
-  await guest.getByRole("link", { name: "Official source ↗" }).first().waitFor();
-  await guest.getByRole("button", { name: "Watch automatically" }).click();
+  await guest.getByRole("link", { name: "Read published source ↗" }).first().waitFor();
+  await guest.getByRole("button", { name: "Watch a guided tour" }).click();
   await guest.getByRole("button", { name: "Pause" }).click();
   const pausedAt = await guest.locator(".demo-progress").getAttribute("aria-valuenow");
   await guest.waitForTimeout(1900);
@@ -129,11 +143,17 @@ try {
   await guest.getByRole("button", { name: "WhatsApp" }).click();
   await guest.getByRole("button", { name: "Start simulated call →" }).click();
   await guest.locator(".demo-lab-keypad button").nth(1).click();
+  await guest.getByRole("button", { name: "Use example reply" }).click();
   await guest.getByRole("button", { name: "Read back and save simulated response →" }).click();
   await guest.getByRole("button", { name: /Hold sale for human review/ }).click();
   await guest.getByRole("heading", { name: "Hold sale for human review" }).waitFor();
   await guest.locator('a[href="#/demo/borrow"]').click();
   await guest.getByRole("heading", { name: "Land-backed borrowing", exact: true }).first().waitFor();
+  const slider = guest.locator("#demo-comparables");
+  await slider.fill("0");
+  assert.match(await guest.locator(".demo-upgrades article").first().innerText(), /0\.0%/);
+  await slider.fill("5");
+  assert.match(await guest.locator(".demo-upgrades article").first().innerText(), /50\.0%/);
   assert.match(await guest.locator(".demo-lab-records").innerText(), /Classification to confirm/);
   await guest.locator(".demo-lab-records button").first().click();
   await guest.locator(".demo-lab-records button").nth(1).click();
@@ -143,9 +163,31 @@ try {
   await guest.getByRole("button", { name: "WhatsApp" }).click();
   await guest.getByRole("button", { name: "Start simulated call →" }).click();
   await guest.locator(".demo-lab-keypad button").first().click();
+  await guest.getByRole("button", { name: "Use example reply" }).click();
   await guest.getByRole("button", { name: "Read back and save simulated response →" }).click();
   await guest.getByRole("button", { name: /Prepare packet for lender review/ }).click();
   await guest.getByRole("heading", { name: "Prepare packet for lender review" }).waitFor();
+  const languages = ["kn", "en", "ta", "te", "mr"];
+  const clips = languages.flatMap(language => readdirSync("frontend/public/audio/demo-call/" + language)
+    .filter(file => file.endsWith(".mp3")).map(file => "/audio/demo-call/" + language + "/" + file));
+  assert(languages.every(language => clips.includes("/audio/demo-call/" + language + "/call_OPENING_SAFETY_DPDP.mp3")));
+  const decoded = await guest.evaluate(async paths => {
+    const audio = new OfflineAudioContext(1, 1, 44100);
+    const failed: string[] = [];
+    for (let offset = 0; offset < paths.length; offset += 8) {
+      await Promise.all(paths.slice(offset, offset + 8).map(async path => {
+        try {
+          const response = await fetch(path);
+          if (!response.ok) throw new Error("Audio request failed");
+          const clip = await audio.decodeAudioData(await response.arrayBuffer());
+          if (clip.duration <= 0) failed.push(path);
+        } catch { failed.push(path); }
+      }));
+    }
+    return failed;
+  }, clips);
+  assert.deepEqual(decoded, [], "bundled audio files must decode from the web server");
+  console.log("PASS decoded " + clips.length + " bundled audio clips across five languages");
   assert.deepEqual(guestErrors, []);
   assert.deepEqual(guestPosts, [], "public walkthrough must not mutate or call external services");
   await guest.close();

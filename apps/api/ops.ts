@@ -14,7 +14,7 @@ interface RetentionGate { id: string; caseId: string; planId: string; actor: str
 const children = ["sources", "facts", "findings", "comparables", "revisions", "valuations", "proposals",
   "approvals", "packets", "events", "modelBudgets",
   // v2: people, what they said and how they were contacted. Every document here carries its own `id`.
-  "persons", "statements", "attempts", "flags", "freezes", "referrals", "consents", "aiSuggestions", "officialAlerts", "sellChecks", "deathClaims", "alternateRequests"];
+  "persons", "statements", "attempts", "flags", "freezes", "referrals", "consents", "aiSuggestions", "officialAlerts", "sellChecks", "deathClaims", "alternateRequests", "stateWorkflowChecks"];
 const byCase = ["jobs", "runs", "sandboxInbox", "sandboxReceipts", "idempotency", "backupExports", "retentionRuns", "contactVault", "watches", "alertOutbox", "receipts"];
 // Kept on purpose: the log leaves (salted hashes), DNC list, payments and ledger, grievances and data-rights requests.
 const evidenceDays = 3 * 365; // R13: notice evidence until mutation certified + 3 years

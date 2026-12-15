@@ -4,6 +4,7 @@ import { TryCall } from "./trycall";
 import { useLoad, useText } from "./ui";
 import { InteractiveLab } from "./demo-lab";
 import { demoCallPrompts } from "./demo-call-lines";
+import { DemoUpgrades } from "./demo-upgrades";
 
 type LangLine = readonly [en: string, kn: string];
 export type Goal = "inherit" | "sell" | "borrow";
@@ -161,6 +162,7 @@ export function DemoPage({ scenario, language }: { scenario?: string; language: 
           <button type="button" aria-current={index === at ? "step" : undefined} onClick={() => setStep(index)}><span>{String(index + 1).padStart(2, "0")}</span>{pick(item.title).replace(/^\d+\.\s*/, "").replace(/^[೦-೯]+\.\s*/, "")}</button>
         </li>)}</ol></aside>
       </section>}
+      <DemoUpgrades goal={goal} lang={lang} />
       <section className="demo-law"><div className="demo-law-head"><div><span className="demo-eyebrow">{lang === "en" ? "SOURCE NOTES" : "ಮೂಲ ಟಿಪ್ಪಣಿಗಳು"}</span><h2>{lang === "en" ? "The law behind this case" : "ಈ ಪ್ರಕರಣದ ಹಿಂದಿನ ಕಾನೂನು"}</h2></div><a href="#/public/law">{lang === "en" ? "Browse all references →" : "ಎಲ್ಲ ಉಲ್ಲೇಖಗಳನ್ನು ನೋಡಿ →"}</a></div>
         <p>{lang === "en" ? "Selected published references for Karnataka. These explain what to check; they do not decide the fictional case. Confirm the applicable law and current amendments with a qualified local adviser." : "ಕರ್ನಾಟಕಕ್ಕೆ ಆಯ್ದ ಪ್ರಕಟಿತ ಉಲ್ಲೇಖಗಳು. ಇವು ಏನು ಪರಿಶೀಲಿಸಬೇಕು ಎಂಬುದನ್ನು ವಿವರಿಸುತ್ತವೆ; ಕಲ್ಪಿತ ಪ್ರಕರಣವನ್ನು ತೀರ್ಮಾನಿಸುವುದಿಲ್ಲ. ಅನ್ವಯಿಸುವ ಕಾನೂನು ಮತ್ತು ಹಾಲಿ ತಿದ್ದುಪಡಿಗಳನ್ನು ಅರ್ಹ ಸ್ಥಳೀಯ ಸಲಹೆಗಾರರಿಂದ ದೃಢಪಡಿಸಿ."}</p>
         {law.loading && <p role="status">{lang === "en" ? "Loading sources…" : "ಮೂಲಗಳನ್ನು ತರಲಾಗುತ್ತಿದೆ…"}</p>}

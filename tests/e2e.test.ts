@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { spawn } from "node:child_process";
 import { readFile, readdir } from "node:fs/promises";
@@ -13,6 +13,7 @@ import { expectedReceipt } from "../apps/api/effects.js";
 import { demoEmail, demoPassword } from "../fixtures/seed.js";
 import { syntheticPdf } from "../fixtures/pdf.js";
 import { LocalExtractor, MAX_BYTES, pdfTool, sniff } from "../packages/evidence/importer.js";
+import { damagedScan } from "../fixtures/damaged-scans.js";
 
 /** Four native-text pages followed by a scanned page, generated from fictional labels. */
 async function mixedPdf(imageWithNative = false) {
@@ -104,6 +105,8 @@ test("T03/B05 actual offline scanned-image OCR, bounded pages, MIME and transien
   const png = await sharp(svg).png().toBuffer();
   const scan = await extractor.extract(png, "png", "synthetic-scan");
   assert.equal(scan.status, "CANDIDATES");
+  assert.equal(scan.sha256, createHash("sha256").update(png).digest("hex"));
+  assert.equal(scan.coverage?.pages[0]?.contrastRecovery, false);
   assert(scan.candidates.some(candidate => candidate.fieldCode === "PARCEL" && candidate.original === "42/2A"));
   const kannada = await extractor.extract(await readFile("fixtures/assets/kannada-mutation-scan.png"), "png", "kannada-scan");
   assert(kannada.candidates.some(candidate => candidate.fieldCode === "PARCEL" && candidate.original === "42/2A"));
@@ -111,11 +114,25 @@ test("T03/B05 actual offline scanned-image OCR, bounded pages, MIME and transien
   const blank = await sharp({ create: { width: 800, height: 600, channels: 3, background: "white" } }).jpeg().toBuffer();
   const blankResult = await extractor.extract(blank, "jpeg", "blank-fixture");
   assert.equal(blankResult.status, "NEEDS_SOURCE");
+  assert.equal(blankResult.coverage?.pages[0]?.contrastRecovery, true);
   await assert.rejects(extractor.extract(syntheticPdf(["PARCEL: 42/2"], 16), "pdf", "oversize-document"), /PDF_PAGE_LIMIT/);
   assert.throws(() => sniff(png, "application/pdf"), /UNSUPPORTED_SOURCE/);
   assert.throws(() => sniff(Buffer.alloc(MAX_BYTES + 1), "image/png"), /SOURCE_TOO_LARGE/);
   assert.throws(() => sniff(Buffer.from("%PDF-1.4\n/EmbeddedFiles /OpenAction\n%%EOF\n"), "application/pdf"), /UNSAFE_OR_LOCKED_PDF/);
   assert.deepEqual(await readdir(extractor.root), []);
+});
+
+test("damaged scan recovery reads remaining ink and withholds an erased parcel", { timeout: 30_000 }, async () => {
+  const extractor = new LocalExtractor();
+  const faded = await damagedScan("42/2A");
+  const result = await extractor.extract(faded, "png", "faded-scan");
+  assert.equal(result.sha256, createHash("sha256").update(faded).digest("hex"));
+  assert(result.candidates.some(candidate => candidate.fieldCode === "PARCEL" && candidate.original === "42/2A" &&
+    candidate.pointer.field?.startsWith("ocr-line-restored-")));
+  assert(result.candidates.some(candidate => candidate.fieldCode === "EXTENT" && candidate.original === "2 acres"));
+  const erased = await extractor.extract(await damagedScan("42/2A", true), "png", "erased-scan");
+  assert(!erased.candidates.some(candidate => candidate.fieldCode === "PARCEL"));
+  assert(erased.candidates.some(candidate => candidate.fieldCode === "EXTENT" && candidate.original === "2 acres"));
 });
 
 test("T08/B08 drop response, restart API process, then replay independent acknowledgement", { timeout: 90_000 }, async () => {

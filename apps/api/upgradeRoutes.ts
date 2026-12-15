@@ -29,7 +29,7 @@ const parcel = { district: text(60), taluk: text(60), hobli: text(60), village: 
 const image = { base64: T.String({ minLength: 16, maxLength: 2_800_000, pattern: "^[A-Za-z0-9+/=]+$" }), mime: choice(["image/png", "image/jpeg"] as const) };
 
 export const upgradeBodies = {
-  profile: closed({ state: s.optional(choice(stateCodes)), scheduledTribe: s.optional(T.Boolean()), landRegistryType: choice(["BHOOMI_RTC", "ESWATHU_GP", "EAASTHI_URBAN"] as const), ulpin: s.optional(T.String({ pattern: "^[A-Za-z0-9]{14}$" })),
+  profile: closed({ state: s.optional(choice(stateCodes)), scheduledTribe: s.optional(T.Boolean()), landRegistryType: choice(["BHOOMI_RTC", "ESWATHU_GP", "EAASTHI_URBAN", "STATE_ROR"] as const), ulpin: s.optional(T.String({ pattern: "^[A-Za-z0-9]{14}$" })),
     fruitsFarmerId: s.optional(text(30)), agricultural: T.Boolean(), forgerySuspected: T.Boolean(), notarisedRelinquishment: T.Boolean(), willShareOverOneThird: T.Boolean(), deceasedUnmutated: T.Boolean() }),
   spatial: closed({ rtcGross: extent, akarbandGross: extent, kharabAGuntas: count(400_000), kharabBGuntas: count(400_000), hissaDemarcated: T.Boolean(), multiOwner: T.Boolean(),
     soilClass: choice(["DRY", "WET", "GARDEN"] as const), irrigation: choice(["CANAL_PERENNIAL", "BOREWELL", "TANK", "RAINFED"] as const),
@@ -42,8 +42,8 @@ export const upgradeBodies = {
     acres: count(10_000), guntas: count(39), priceInr: T.Integer({ minimum: 1, maximum: 2_000_000_000 }), related: T.Boolean(), village: s.optional(text(60)), landClass: s.optional(choice(["DRY", "WET", "GARDEN"] as const)), source: s.optional(text(160)) }), { maxItems: 20 }) }),
   filing: closed({ ...Object.fromEntries([...papers, ...officeSteps, ...defects].map(name => [name, s.optional(T.Boolean())])),
     treeAttestationNo: s.optional(text(40)), treeMembers: s.optional(T.Integer({ minimum: 1, maximum: 100 })), ecYears: s.optional(count(60)), earlierSketches: s.optional(count(50)), bankReply: s.optional(choice(["BANK_ACCEPTED", "BANK_ASKED_MORE", "BANK_REFUSED"] as const)), bankNote: s.optional(text(200)), form21Date: s.optional(T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })), orderDate: s.optional(T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" })) }),
-  ocr: closed(image),
-  document: closed({ docType: choice(docTypes), sha256: s.sha, aadhaarMaskingConfirmed: T.Literal(true), ocrProvider: choice(["GEMINI_VISION_FREE", "MOCK_PRACTICE", "TYPED_BY_STAFF"] as const),
+  ocr: closed({ ...image, enhanceFadedScan: s.optional(T.Boolean()) }),
+  document: closed({ docType: choice(docTypes), sha256: s.sha, sourceCapture: s.optional(closed({ sha256: s.sha, selectedAt: T.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" }) })), aadhaarMaskingConfirmed: T.Literal(true), sourceReviewConfirmed: s.optional(T.Boolean()), ocrProvider: choice(["GEMINI_VISION_FREE", "MOCK_PRACTICE", "TYPED_BY_STAFF"] as const),
     fields: closed({ membersOnDocument: s.optional(count(60)), unlistedMembers: s.optional(count(60)), kharabBGuntas: s.optional(count(400_000)), col10: s.optional(choice(["NONE", "PTCL_GRANT", "DARKHAST"] as const)),
       col11Liability: s.optional(T.Boolean()), col11CourtStay: s.optional(T.Boolean()), col12Mismatch: s.optional(T.Boolean()) }), note: s.optional(T.String({ maxLength: 600 })) }),
   outcome: closed({ mrNumber: text(40), officialDatePrinted: text(40), officialHeirTokens: T.Array(T.String({ pattern: "^H[1-9][0-9]{0,2}$" }), { maxItems: 40, uniqueItems: true }) }),
@@ -104,6 +104,9 @@ export function registerUpgradeRoutes(route: Route, upgrades: Upgrades, config: 
     body: closed({ goal: choice(["MUTATION", "PARTITION", "SALE", "LOAN"] as const), change: T.Union([choice(["CURRENT", "ADD_MISSING_HEIR", "RESOLVE_DOCUMENT_CONFLICT", "CLEAR_CHARGE", "COMPLETE_RECORD_CHECKS"] as const), T.Array(choice(["CURRENT", "ADD_MISSING_HEIR", "RESOLVE_DOCUMENT_CONFLICT", "CLEAR_CHARGE", "COMPLETE_RECORD_CHECKS"] as const), { maxItems: 5, uniqueItems: true })]) }) },
   async ({ scope, body }) => simulateTwin((await upgrades.view(scope)).digitalTwin, body.goal as TwinGoal, body.change as TwinChange));
   post(kase + "/land-profile", "Record land registry facts and legal cautions", b.profile, async ({ scope, write, body }) => upgrades.profile(scope, write, body));
+  post(kase + "/state-workflow-review", "Record a reviewer check against sources from this case",
+    closed({ state: choice(stateCodes), step: choice(["RECORDS", "SURVEY", "ROUTE"] as const), sourceIds: T.Array(s.id, { minItems: 1, maxItems: 10, uniqueItems: true }) }),
+    async ({ scope, write, body }) => upgrades.reviewStateStep(scope, write, body));
   post(kase + "/spatial", "Record RTC and Akarband extents and check the watchlist", b.spatial, async ({ scope, write, body }) => upgrades.spatial(scope, write, body));
   route({ method: "POST", path: kase + "/graph", summary: "Send this family, tokens only, to the Neo4j graph", body: s.empty, response: any }, async ({ scope }) => upgrades.graph(scope));
   post(kase + "/filing", "Record the papers, office steps and title defects seen", b.filing, async ({ scope, write, body }) => upgrades.filing(scope, write, body as Filing));

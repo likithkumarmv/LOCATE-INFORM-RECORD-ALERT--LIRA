@@ -24,7 +24,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { buildApp } from "../apps/api/app.js";
 import { loadConfig, type Config } from "../apps/api/config.js";
-import { guardText } from "../apps/api/adapters/ocr.js";
+import { guardText, ocrImage } from "../apps/api/adapters/ocr.js";
+import { damagedScan } from "../fixtures/damaged-scans.js";
 import { StoreTaskQueue } from "../apps/api/adapters/tasks.js";
 import { FakeTelephony } from "../apps/api/adapters/telephony/fake.js";
 import { orgPath } from "../apps/api/core.js";
@@ -609,6 +610,80 @@ test("documents keep confirmed values only, and differ from the declared family"
     const [doc] = (await d.read("/upgrades")).documents;
     assert.equal(doc.discrepancyFlags[0].code, "MEMBER_NOT_DECLARED");
     assert.doesNotMatch(doc.note, /1234 5678/);
+  } finally { await d.app.close(); }
+});
+
+test("OCR-derived records require an explicit source-review attestation", async () => {
+  const d = await desk();
+  try {
+    const input = { docType: "RTC_PAHANI", sha256: "b".repeat(64), aadhaarMaskingConfirmed: true, ocrProvider: "MOCK_PRACTICE", fields: {} };
+    const rejected = await d.post("/documents", input);
+    assert.equal(rejected.statusCode, 422);
+    assert.equal(rejected.json().error.code, "SOURCE_REVIEW_REQUIRED");
+    await d.ok(d.post("/documents", { ...input, sourceReviewConfirmed: true, sourceCapture: { sha256: "c".repeat(64), selectedAt: "2026-12-15T00:00:00.000Z" } }));
+    const docs = (await d.read("/upgrades")).documents;
+    assert.equal(docs.at(-1).sourceReviewConfirmed, true);
+    assert.ok(docs.at(-1).sourceReviewedAt);
+    assert.equal(docs.at(-1).sha256Hash, "b".repeat(64));
+    assert.equal(docs.at(-1).sourceCapture.sha256, "c".repeat(64));
+    assert.equal(docs.at(-1).sourceCapture.assurance, "CLIENT_REPORTED_UNVERIFIED");
+  } finally { await d.app.close(); }
+});
+
+test("masked OCR keeps the submitted bytes and includes a separately enhanced view when requested", async () => {
+  const base64 = (await damagedScan("42/2A")).toString("base64");
+  let requests = 0;
+  const result = await ocrImage({ apiKey: "fixture-only", model: "fixture" },
+    { base64, mime: "image/png", enhanceFadedScan: true }, async (_url, request) => {
+      requests++;
+      const parts = JSON.parse(String(request?.body)).contents[0].parts;
+      assert.match(parts[0].text, /\[unclear\]/);
+      assert.equal(parts[1].inline_data.data, base64);
+      assert.equal(parts[2].inline_data.mime_type, "image/png");
+      assert.notEqual(parts[2].inline_data.data, base64);
+      return Response.json({ candidates: [{ content: { parts: [{ text: "PARCEL: [unclear]" }] } }] });
+    });
+  assert.equal(requests, 1);
+  assert.equal(result.text, "PARCEL: [unclear]");
+});
+
+test("state preparation scopes reviewer checks to case sources and invalidates them on evidence change", async () => {
+  const d = await desk();
+  try {
+    const source = await d.ok(d.post("/sources/fixture", { fixtureId: "rtc-clean-v1" }));
+    const profile = { ...facts(), state: "TS" };
+    await d.ok(d.post("/land-profile", profile));
+    const initial = await d.read("/upgrades");
+    assert.equal(initial.profile.landRegistryType, "STATE_ROR");
+    assert.equal(initial.statePreparation.portal, "https://bhubharati.telangana.gov.in/knowLandStatus");
+    const input = { state: "TS", step: "RECORDS", sourceIds: [source.id] };
+    assert.equal((await d.post("/state-workflow-review", input)).statusCode, 403);
+    assert.equal((await d.post("/state-workflow-review", { ...input, state: "KA" }, "reviewer")).json().error.code, "STATE_WORKFLOW_CHANGED");
+    assert.equal((await d.post("/state-workflow-review", { ...input, sourceIds: ["outside"] }, "reviewer")).json().error.code, "STATE_WORKFLOW_SOURCE_REQUIRED");
+    await d.ok(d.post("/state-workflow-review", input, "reviewer"));
+    assert.equal((await d.read("/upgrades")).statePreparation.steps[0].review.current, true);
+    await d.ok(d.post("/land-profile", { ...profile, deceasedUnmutated: true }));
+    assert.equal((await d.read("/upgrades")).statePreparation.steps[0].review.current, false);
+    await d.ok(d.post("/land-profile", { ...profile, state: "TN" }));
+    assert.equal((await d.read("/upgrades")).statePreparation.steps[0].review, null);
+  } finally { await d.app.close(); }
+});
+
+test("offline document replay retains its original revision and deduplicates after lost replies", async () => {
+  const d = await desk();
+  try {
+    const view = await d.read("/readiness");
+    const send = (key: string) => d.app.inject({ method: "POST", url: d.path + "/documents",
+      headers: { authorization: "Bearer " + tokenOf("operator"), "idempotency-key": key, "if-match": '"v' + view.version + '"' },
+      payload: { ...record({}), sourceReviewConfirmed: true } });
+    const first = await send("offline-record-001");
+    assert.equal(first.statusCode, 201);
+    const replay = await send("offline-record-001");
+    assert.deepEqual(replay.json(), first.json());
+    const conflict = await send("offline-record-002");
+    assert.equal(conflict.statusCode, 412);
+    assert.equal(conflict.json().error.code, "REVISION_CONFLICT");
+    assert.equal((await d.read("/upgrades")).documents.length, 1);
   } finally { await d.app.close(); }
 });
 
@@ -1577,4 +1652,16 @@ test("experts 2: signed log heads still verify after a restart", async () => {
   const before = new LocalLogSigner("a-desk-secret-of-enough-length-0001"), after = new LocalLogSigner("a-desk-secret-of-enough-length-0001");
   assert.equal(before.publicKeyPem(), after.publicKeyPem());
   assert.ok(verify("sha256", Buffer.from("head"), after.publicKeyPem(), Buffer.from(await before.sign("head"), "base64")));
+});
+
+test("field discovery aggregates office visits, lost wages and institution types without inventing observations", () => {
+  const out = summarise([
+    { village: "A", source: "BANK_STAFF", institution: "PUBLIC_BANK", officeVisits: 2, lostWagesInr: 100 },
+    { village: "B", source: "BANK_STAFF", institution: "COOPERATIVE_BANK", officeVisits: 4, lostWagesInr: 300 },
+    { village: "B", source: "FAMILY" },
+  ]);
+  assert.equal(out.medianOfficeVisits, 3);
+  assert.equal(out.medianLostWagesInr, 200);
+  assert.deepEqual(out.institution, { PUBLIC_BANK: 1, COOPERATIVE_BANK: 1 });
+  assert.equal(summarise([]).medianOfficeVisits, null);
 });

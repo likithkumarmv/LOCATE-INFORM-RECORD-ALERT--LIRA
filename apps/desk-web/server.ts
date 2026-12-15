@@ -197,7 +197,7 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   const reply = (response: ServerResponse, status: number, type: string, body: string | Buffer) => {
     response.writeHead(status, { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff",
       "x-frame-options": "DENY", "referrer-policy": "no-referrer", "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin",
-      "permissions-policy": "camera=(), microphone=(), payment=(), geolocation=(self)", ...(hosted ? { "strict-transport-security": "max-age=31536000; includeSubDomains" } : {}),
+      "permissions-policy": "camera=(), microphone=(self), on-device-speech-recognition=(self), payment=(), geolocation=(self)", ...(hosted ? { "strict-transport-security": "max-age=31536000; includeSubDomains" } : {}),
       "content-security-policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'" });
     response.end(body);
   };

@@ -8,12 +8,14 @@ import { ContactsTab, OutreachTab, StatementsTab } from "./case-people";
 import { FamilyTab } from "./case-family";
 import { AgentCard, MissingHeirCard } from "./agent";
 import { DossiersTab, LandTab, MoneyTab, RecordsTab } from "./upgrade";
+import { useOfflineCase } from "./offline-panel";
 import { Badge, Button, Card, Check, day, Empty, Field, Form, go, Select, State, ToastContext, toneFor, useCases, useLoad, useSave, useText } from "./ui";
 
 /** Everything the tabs share. `write` sends the version that was on screen, so a stale page cannot overwrite a newer one. */
 export interface Case {
   id: string; base: string; summary?: CaseSummary; ready: Readiness; people: Person[]; rules?: Rules; outreach: Outreach[]; approvals: Approval[];
   tokens: Record<string, string>; busy: boolean; reload: () => void;
+  offlineDrafts?: boolean;
   write: <T = unknown>(path: string, body?: unknown) => Promise<T | undefined>;
 }
 
@@ -244,15 +246,19 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
   const approvals = useLoad<{ items: Approval[] }>(base + "/approvals");
   const reload = () => { ready.reload(); list.reload(); people.reload(); rules.reload(); outreach.reload(); approvals.reload(); };
   const { save, busy } = useSave(reload);
+  const offline = useOfflineCase(id, base, reload);
   useEffect(() => { if (ready.data) rememberCase(id, ready.data.version); }, [id, ready.data]);
-  if (!ready.data || !people.data) return <State loading={!ready.error} error={ready.error ?? people.error} />;
+  if (!ready.data || !people.data) return <>{offline.panel}<State loading={ready.loading || people.loading} error={ready.error ?? people.error} /></>;
 
   const summary = list.data?.find(row => row.id === id);
   const persons = people.data.items;
   const kase: Case = {
     id, base, summary, ready: ready.data, people: persons, rules: rules.data, outreach: outreach.data?.items ?? [], approvals: approvals.data?.items ?? [],
-    tokens: Object.fromEntries(persons.map(person => [person.id, person.displayToken])), busy, reload,
-    write: <T,>(path: string, body: unknown = {}) => save<T>(base + path, body, ready.data!.version),
+    tokens: Object.fromEntries(persons.map(person => [person.id, person.displayToken])), busy: busy || offline.busy, reload,
+    offlineDrafts: offline.offlineEnabled,
+    write: <T,>(path: string, body: unknown = {}) => offline.offlineEnabled && (path === "/documents" || path === "/land-profile")
+      ? offline.queue(path, body as Record<string, unknown>, ready.data!.version) as Promise<T | undefined>
+      : save<T>(base + path, body, ready.data!.version),
   };
   const tabs = ["overview", "family", "documents", "contacts", "outreach", "statements", "submit", "alerts",
     ...(summary && summary.goal !== "inherit" ? ["checks"] : []), "land", "records", "money", "dossiers", "assist"].filter(name => !["documents", "records"].includes(name) || is("OPERATOR", "REVIEWER"));
@@ -274,6 +280,7 @@ export function CasePage({ id, tab }: { id: string; tab: string }) {
       </div>
     </header>
     {frozen && <p className="notice notice-bad" role="alert">{t("frozenBanner")}</p>}
+    {offline.panel}
     <nav className="flowbar">{stages.map(([group, names]) => { const here = names.filter(name => tabs.includes(name)); return here.length > 0 && <div key={group} className="flowstep">
       {group && <small>{t(group)}</small>}<div className="pills rainbow">{here.map(name => <a key={name} href={"#/case/" + id + "/" + name} aria-current={current === name ? "page" : undefined}>
         <Icon name={name} />{t("tab" + name[0]!.toUpperCase() + name.slice(1))}</a>)}</div></div>; })}</nav>
