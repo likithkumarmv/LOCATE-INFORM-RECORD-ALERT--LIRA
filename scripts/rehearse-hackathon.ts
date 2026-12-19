@@ -7,19 +7,46 @@ import { MemoryStore } from "../packages/firebase/store.js";
 import { fixturePack } from "../packs/karnataka.js";
 import { orgPath } from "../apps/api/core.js";
 const store = new MemoryStore(), org = "lira-demo", token = "browser-synthetic-token-aaaaaaaaaaaaaaaaaaaa";
+const liveAgent = process.argv.includes("--live-agent");
+const config = liveAgent
+  ? loadConfig({ ...process.env, LIRA_TWILIO_ACCOUNT_SID: "", LIRA_BOLNA_API_KEY: "", LIRA_PUBLIC_URL: "" })
+  : loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099" });
+if (liveAgent) assert(config.mode === "HOSTED_FIXTURE" && config.ai.live && !config.twilio && !config.bolna, "Live-agent rehearsal requires fictional credentials and no calling");
 await store.transaction(async tx => {
   tx.put(orgPath(org) + "/members/demo-operator", { uid: "demo-operator", role: "OPERATOR", active: true });
   tx.put(orgPath(org) + "/packs/ka-demo", { id: "ka-demo", version: "ka-fictional-v1" });
   tx.put(orgPath(org) + "/packs/ka-demo/versions/ka-fictional-v1", fixturePack("2026-12-01", "2027-01-01"));
 });
-const desk = await createDesk({ store, config: loadConfig({ FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099" }),
+const listeningPort = liveAgent ? 4320 : 0;
+if (liveAgent) config.hosts.push("127.0.0.1:" + listeningPort);
+const desk = await createDesk({ store, config,
   auth: { async verify(given) { assert.equal(given, token); return "demo-operator"; } },
   accounts: { async signIn() { return token; }, async sendReset() {}, async claim() { return "demo-operator"; }, async uidFor() { return "demo-operator"; }, async email() { return "synthetic@example.test"; } } });
-await new Promise<void>(done => desk.server.listen(0, "127.0.0.1", done));
+await new Promise<void>(done => desk.server.listen(listeningPort, "127.0.0.1", done));
 const origin = "http://127.0.0.1:" + (desk.server.address() as { port: number }).port;
 let browser;
 let context;
 mkdirSync("artifacts/hackathon", { recursive: true });
+if (liveAgent) {
+  try {
+    const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
+    const cases = origin + "/v1/orgs/" + org + "/cases";
+    const made = await fetch(cases, { method: "POST", headers: { ...headers, "idempotency-key": "live-agent-rehearsal" },
+      body: JSON.stringify({ goal: "inherit", locale: "en", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "demo-v1",
+        parcel: { district: "Demo", taluk: "Demo", hobli: "Demo", village: "Fictional Village", surveyNumber: "991205", hissaNumber: "1" } }) });
+    assert.equal(made.status, 201, await made.clone().text());
+    const record = await made.json() as { id: string; version: number };
+    const url = cases + "/" + record.id + "/agent-work";
+    const ran = await fetch(url, { method: "POST", headers: { ...headers, "idempotency-key": "live-agent-rehearsal-run", "if-match": '"v' + record.version + '"' }, body: "{}" });
+    assert(ran.ok, await ran.clone().text());
+    const result = await (await fetch(url, { headers })).json() as { latest: { activity: { agent: string; transport?: string; status: string; cached?: boolean }[] } };
+    assert(result.latest.activity.some(row => row.agent === "case_planner" && row.transport === "LYZR" && row.status === "VALIDATED" && !row.cached),
+      JSON.stringify(result.latest.activity));
+    console.log(JSON.stringify(result.latest.activity.map(({ agent, status, transport, cached }) => ({ agent, status, transport, cached }))));
+  } finally {
+    await desk.close();
+  }
+} else {
 try {
   const made = await fetch(origin + "/v1/orgs/" + org + "/cases", { method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json", "idempotency-key": "synthetic-browser-case" },
     body: JSON.stringify({ goal: "inherit", locale: "en", locality: "ka-demo", purpose: "ADVICE_AND_SANDBOX", consentVersion: "demo-v1" }) });
@@ -56,6 +83,23 @@ try {
   };
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await page.addInitScript(({ token, org }) => { sessionStorage.setItem("session", JSON.stringify({ token, org, role: "OPERATOR", uid: "demo-operator", practice: true })); localStorage.setItem("lang", "en"); }, { token, org });
+  await page.goto(origin + "/#/cases");
+  const prepare = page.getByRole("button", { name: "Prepare showcase cases" });
+  await prepare.click();
+  const titles = ["Inheritance · Possible missing heir", "Sale · Conflicting parcel extents", "Agricultural loan · Existing charge"];
+  const links = await Promise.all(titles.map(async name => {
+    const link = page.getByRole("link", { name, exact: true });
+    await link.waitFor({ timeout: 15_000 });
+    return link.getAttribute("href");
+  }));
+  assert.equal(new Set(links).size, 3);
+  await prepare.click();
+  await page.getByRole("button", { name: "Preparing cases…" }).waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("alert").count(), 0);
+  await page.goto(origin + links[0]);
+  await page.getByRole("button", { name: "Let the agent work" }).click();
+  await page.getByText("Simulated agent", { exact: false }).first().waitFor();
+  console.log("PASS three staff showcase cases and case agent activity");
   await page.goto(origin + "/#/case/" + id + "/land");
   await page.getByText("Land rights digital twin", { exact: true }).waitFor();
   await page.getByText("Financial opportunity finder", { exact: true }).waitFor();
@@ -95,3 +139,4 @@ try {
   writeFileSync("artifacts/hackathon/rehearsal.json", JSON.stringify({ synthetic: true, caseId: id, checks: ["reported family", "conflicting extents", "scenario comparison", "baseline history", "changed-evidence alerts", "practice draft restoration"], browserErrors: errors, concurrentReads: 100, p95Ms: Math.round(latencies[94]!), video: "lira-demo.webm" }, null, 2));
   console.log("PASS full synthetic Locate → Inform → Record → Alert rehearsal. Backup video artifacts/hackathon/lira-demo.webm");
 } finally { await context?.close(); await browser?.close(); await desk.close(); }
+}

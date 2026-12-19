@@ -13,7 +13,15 @@ import type { Files } from "./files.js";
 import type { Upgrades } from "./upgrades.js";
 
 export interface Step { kind: "WORK_LOOKED" | "WORK_CHANGED" | "WORK_SEARCHED" | "WORK_PLANNED" | "WORK_ASKED" | "WORK_STOPPED"; codes: string[]; agent?: UpgradeAgentKey }
-export interface Work { id: string; at: string; by: string; steps: Step[]; next: string[]; why: { code: string; whyEn: string; whyKn: string }[]; situations: Situation[]; cases: number[] }
+export interface AgentActivity {
+  agent: UpgradeAgentKey;
+  status: "RUNNING" | "VALIDATED" | "REJECTED" | "FAILED";
+  transport?: "LYZR" | "FIXTURE";
+  cached?: boolean;
+  elapsedMs?: number;
+  codes: string[];
+}
+export interface Work { id: string; at: string; by: string; steps: Step[]; next: string[]; why: { code: string; whyEn: string; whyKn: string }[]; situations: Situation[]; cases: number[]; activity?: AgentActivity[] }
 
 const staff: Role[] = ["OPERATOR", "REVIEWER", "CENTRAL_REVIEWER"];
 const rounds = 2;
@@ -29,6 +37,8 @@ const findingsOf = (agent: UpgradeAgentKey, output: unknown): string[] => {
 };
 
 export class AgentWork {
+  private readonly active = new Map<string, AgentActivity[]>();
+
   constructor(readonly core: Core, private readonly ai: Ai, private readonly upgrades: Upgrades, private readonly files: Files) {}
 
   private history(scope: Scope) {
@@ -37,10 +47,43 @@ export class AgentWork {
 
   async latest(scope: Scope) {
     const runs = await this.history(scope);
-    return { runs: runs.length, latest: runs.at(-1) ?? null };
+    return { runs: runs.length, latest: runs.at(-1) ?? null, active: this.active.get(casePath(scope.org, scope.id)) ?? null };
   }
 
   async run(scope: Scope, request: WriteInput) {
+    await this.core.read(scope, async () => undefined, staff);
+    const path = casePath(scope.org, scope.id);
+    if (this.active.has(path)) throw new LiRAError(409, "AGENT_RUN_ACTIVE");
+    const activity: AgentActivity[] = [];
+    this.active.set(path, activity);
+    try {
+      return await this.runCase(scope, request, activity);
+    } finally {
+      this.active.delete(path);
+    }
+  }
+
+  private async ask(scope: Scope, activity: AgentActivity[], agent: UpgradeAgentKey, extra?: object) {
+    const row: AgentActivity = { agent, status: "RUNNING", codes: [] };
+    const start = performance.now();
+    activity.push(row);
+    try {
+      const result = await this.ai.ask(scope, agent, extra);
+      row.status = result.valid ? "VALIDATED" : "REJECTED";
+      row.transport = result.transport;
+      row.cached = result.cached;
+      if (result.valid && agent !== "case_planner") row.codes = findingsOf(agent, result.output);
+      return result;
+    } catch (error) {
+      row.status = "FAILED";
+      row.codes = [error instanceof LiRAError ? error.code : "AI_PROVIDER_UNAVAILABLE"];
+      throw error;
+    } finally {
+      row.elapsedMs = Math.round(performance.now() - start);
+    }
+  }
+
+  private async runCase(scope: Scope, request: WriteInput, activity: AgentActivity[]) {
     const view = await this.upgrades.view(scope);
     const { state, goal, loan, will, role } = await this.core.read(scope, async (row, reader, _now, member) => ({ state: await this.files.state(reader, scope.org, scope.id),
       goal: row.material.input.goal, loan: row.material.input.loanAmountPaise, role: member.role,
@@ -61,18 +104,19 @@ export class AgentWork {
     for (let round = 0; round < rounds; round++) {
       let plan: Awaited<ReturnType<Ai["ask"]>>;
       try {
-        plan = await this.ai.ask(scope, "case_planner", { situations: found, alreadyAsked: asked, findings });
+        plan = await this.ask(scope, activity, "case_planner", { situations: found, alreadyAsked: asked, findings });
       } catch (error) { steps.push({ kind: "WORK_STOPPED", codes: [error instanceof LiRAError ? error.code : "AI_PROVIDER_UNAVAILABLE"] }); break; }
       if (!plan.valid) { steps.push({ kind: "WORK_STOPPED", codes: ["AI_ANSWER_REJECTED"] }); break; }
       const output = plan.output as { orderedSteps: Work["why"]; consult: UpgradeAgentKey[] };
       // A model may name a document that does not exist; such a sentence is not shown.
       why = output.orderedSteps.map(row => !view.documents.length && /DOC_\d/.test(row.whyEn + row.whyKn) ? { code: row.code, whyEn: "", whyKn: "" } : row); next = why.length ? why.map(row => row.code) : view.next;
       const wanted = output.consult.filter(key => !asked.includes(key) && this.ai.mayAsk(key, role));
+      activity.at(-1)!.codes = wanted;
       steps.push({ kind: "WORK_PLANNED", codes: wanted });
       if (!wanted.length) break;
       for (const key of wanted) {
         asked.push(key);
-        const result = await this.ai.ask(scope, key).catch(() => undefined);
+        const result = await this.ask(scope, activity, key).catch(() => undefined);
         if (!result?.valid) { steps.push({ kind: "WORK_STOPPED", codes: ["AI_PROVIDER_UNAVAILABLE"], agent: key }); continue; }
         const codes = findingsOf(key, result.output);
         answers.push({ key, result }); findings.push({ agent: key, codes });
@@ -82,7 +126,7 @@ export class AgentWork {
 
     return this.core.write(scope, request, { roles: staff, match: true, open: true, case: scope.id }, async ctx => {
       const id = this.core.ids();
-      ctx.tx.create(casePath(ctx.org, scope.id) + "/agentWork/" + id, { id, at: ctx.now, by: ctx.member.uid, steps, next, why, situations: found, cases } satisfies Work);
+      ctx.tx.create(casePath(ctx.org, scope.id) + "/agentWork/" + id, { id, at: ctx.now, by: ctx.member.uid, steps, next, why, situations: found, cases, activity } satisfies Work);
       for (const answer of answers) this.ai.keep(ctx, scope.id, answer.key, answer.result);
       const record = { ...ctx.record!, version: ctx.record!.version + 1, updatedAt: ctx.now };
       ctx.tx.put(casePath(ctx.org, scope.id), record);

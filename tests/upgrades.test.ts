@@ -1253,6 +1253,9 @@ scenario("the case agent plans, asks, plans again, remembers, and changes nothin
   const before = await d.read("/readiness");
   await d.ok(d.post("/agent-work"));
   const first = (await d.read("/agent-work")).latest;
+  assert.deepEqual(first.activity.map((row: { agent: string }) => row.agent), ["case_planner", first.steps[3].agent, "case_planner", first.steps[5].agent]);
+  assert.ok(first.activity.every((row: { status: string; transport: string; elapsedMs: number }) =>
+    row.status === "VALIDATED" && row.transport === "FIXTURE" && row.elapsedMs >= 0));
   assert.deepEqual(first.steps.map((step: { kind: string }) => step.kind), ["WORK_LOOKED", "WORK_SEARCHED", "WORK_PLANNED", "WORK_ASKED", "WORK_PLANNED", "WORK_ASKED"]);
   assert.notEqual(first.steps[3].agent, first.steps[5].agent, "the second round asks someone new");
   assert.ok(first.cases.length > 0 && first.next.length > 0);
@@ -1262,6 +1265,7 @@ scenario("the case agent plans, asks, plans again, remembers, and changes nothin
   await d.call(d.ids.H2!, ["1", "2", "1", "1", "1"]);
   await d.ok(d.post("/agent-work"));
   const second = await d.read("/agent-work");
+  assert.equal(second.active, null);
   assert.equal(second.runs, 2);
   assert.ok(second.latest.steps.find((step: { kind: string }) => step.kind === "WORK_CHANGED").codes.includes("+HEIR_LEFT_OUT"));
   const today = await d.app.inject({ url: root + "/today", headers: { authorization: "Bearer " + tokenOf("operator") } });

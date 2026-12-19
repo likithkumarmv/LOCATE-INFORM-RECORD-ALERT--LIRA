@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { Land } from "./land";
 import { transition } from "./motion";
+import { ShowcaseCases } from "./showcase";
 import { org, session, type CaseSummary, type Mutation, type Person, type Readiness } from "./api";
 import { Heirs, Icon } from "./art";
 import { Badge, Button, Card, Check, Count, Empty, Field, Form, go, PageHead, Select, State, toneFor, day, useCases, useLoad, useSave, useText } from "./ui";
@@ -99,6 +100,7 @@ export function CasesPage() {
     <PageHead icon={<Icon name="cases" size={26} />} title={t("navCases")} note={t("casesNote")}>
       <Button kind="quiet" onClick={list.reload}>{t("refresh")}</Button>{session!.role === "OPERATOR" && <Button onClick={() => setCreating(true)}><Icon name="plus" />{t("newCase")}</Button>}</PageHead>
     {creating && <Intake close={() => setCreating(false)} />}
+    <ShowcaseCases onPrepared={list.reload} />
     <Today />
     <div className="orbs">{Object.keys(groups).map(key => <button key={key} type="button" className={"orb orb-" + key} aria-pressed={filter === key} onClick={() => transition(() => flushSync(() => setFilter(key)))}>
       <Icon name={key === "allCases" ? "cases" : key === "inOutreach" ? "outreach" : key === "submitted" ? "submit" : "rights"} size={30} />

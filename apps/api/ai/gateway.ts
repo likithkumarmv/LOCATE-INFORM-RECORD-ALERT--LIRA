@@ -98,7 +98,7 @@ export class AiGateway {
     const inputSha = sha(message);
     const cachePath = orgPath(scope.org) + "/aiCache/" + sha(JSON.stringify([agentKey, agentId ?? null, this.core.config.ai.kbVersion ?? "v1", this.transport.kind, message]));
     const cached = await this.core.store.get<{ output: unknown; outputSha: string }>(cachePath);
-    if (cached) return { agentKey, valid: true, output: cached.output, inputSha, outputSha: cached.outputSha, cached: true };
+    if (cached) return { agentKey, valid: true, output: cached.output, inputSha, outputSha: cached.outputSha, cached: true, transport: this.transport.kind };
     await this.reserve(scope.org, scope.caseId);
     let raw: string;
     try {
@@ -116,7 +116,7 @@ export class AiGateway {
       tx.create(orgPath(scope.org) + "/aiCalls/" + id, { id, agentKey, inputSha, outputSha, valid, at: this.core.clock(), mode: this.core.config.mode });
       if (valid) tx.put(cachePath, { id: cachePath.split("/").at(-1), agentKey, output, outputSha, at: this.core.clock() });
     });
-    return { agentKey, valid, output: valid ? output : null, inputSha, outputSha, cached: false };
+    return { agentKey, valid, output: valid ? output : null, inputSha, outputSha, cached: false, transport: this.transport.kind };
   }
 
   async call<K extends AgentKey>(agentKey: K, scope: { org: string; caseId: string }, payload: unknown): Promise<AiResult<K>> {
