@@ -223,7 +223,23 @@ function Statements({ kase, person }: { kase: Case; person: Person }) {
 
 export function StatementsTab({ kase }: { kase: Case }) {
   const { t } = useText();
-  if (!kase.people.length) return <Empty />;
+  const desk = useLoad<{ mode: string }>("/api/health");
+  const demo = desk.data?.mode === "HOSTED_FIXTURE" || desk.data?.mode === "EMULATOR";
   return <div className="stack"><p className="notice">{t("statementsNote")}</p>
-    <div className="grid">{kase.people.map(person => <Statements key={person.id + kase.ready.version} kase={kase} person={person} />)}</div></div>;
+    {demo && <Card title={t("demoStatementTitle")} tone="warn">
+      <p>{t("demoStatementNotice")}</p>
+      <details>
+        <summary>{t("demoStatementOpen")}</summary>
+        <ul>
+          <li>{t("ANYONE_MISSING")} <strong>{t("NONE")}</strong></li>
+          <li>{t("ANYONE_WRONG")} <strong>{t("NONE")}</strong></li>
+          <li>{t("demoStatementReadback")}</li>
+          <li>{t("demoStatementConsent")}</li>
+        </ul>
+      </details>
+    </Card>}
+    {kase.people.length
+      ? <div className="grid">{kase.people.map(person => <Statements key={person.id + kase.ready.version} kase={kase} person={person} />)}</div>
+      : <Empty />}
+  </div>;
 }

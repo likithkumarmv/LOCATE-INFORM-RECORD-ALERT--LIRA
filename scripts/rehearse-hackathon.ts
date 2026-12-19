@@ -96,6 +96,14 @@ try {
   await prepare.click();
   await page.getByRole("button", { name: "Preparing cases…" }).waitFor({ state: "hidden" });
   assert.equal(await page.getByRole("alert").count(), 0);
+  await page.goto(origin + links[0]!.replace("/overview", "/statements"));
+  await page.getByText("Simulated call statement", { exact: true }).waitFor();
+  await page.getByText("Show sample answers", { exact: true }).click();
+  await page.getByText("Sample read-back: LiRA repeats the answers and the heir confirms them.", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Recorded", { exact: true }).count(), 0);
+  await page.reload();
+  await page.getByText("Show sample answers", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Recorded", { exact: true }).count(), 0);
   await page.goto(origin + links[0]);
   await page.getByRole("button", { name: "Let the agent work" }).click();
   await page.getByText("Simulated agent", { exact: false }).first().waitFor();
