@@ -10,6 +10,7 @@ import type { Transaction } from "../../packages/firebase/store.js";
 import { casePath, Core, orgPath, type Scope, type WriteInput } from "./core.js";
 import type { Statements } from "./statements.js";
 import { StoreTaskQueue } from "./adapters/tasks.js";
+import { TwilioTelephony } from "./adapters/telephony/twilio.js";
 import { CloudTasksQueue } from "./adapters/gcp.js";
 import { digest } from "./integrity.js";
 
@@ -62,7 +63,11 @@ export class Outreach {
       for (const { personId } of rules.contactList) {
         const person = await ctx.tx.get<Person>(this.personPath(ctx.org, scope.id, personId));
         if (!person || person.ladder || person.dnc) continue;
-        ctx.tx.put(this.personPath(ctx.org, scope.id, personId), { ...person, ladder: { startedAt: ctx.now, spentPaise: 0 }, version: person.version + 1 });
+        const fastDemoFirstCall = this.core.config.mode === "HOSTED_FIXTURE" && this.core.config.fastDemoCalls && this.telephony instanceof TwilioTelephony;
+        ctx.tx.put(this.personPath(ctx.org, scope.id, personId), {
+          ...person, ladder: { startedAt: ctx.now, spentPaise: 0, ...(fastDemoFirstCall ? { fastDemoFirstCall: true } : {}) },
+          version: person.version + 1,
+        });
         this.schedule(ctx.tx, { kind: "LADDER", org: ctx.org, caseId: scope.id, personId, at: ctx.now }, queued);
         started++;
       }
@@ -173,7 +178,13 @@ export class Outreach {
       }
       if (action.at > now) { this.schedule(tx, { ...task, at: action.at }, later); return; }
       sends.push(...await this.execute(loaded, action, now));
-      const next = this.next(loaded, now);
+      let next = this.next(loaded, now);
+      // With no SMS dispatch to wait for, prepare the eligible first call in the same transaction.
+      if (loaded.person.ladder?.fastDemoFirstCall && action.kind === "SMS_HEADSUP" &&
+        next.kind === "PUSH_CALL" && next.at <= now && !loaded.attempts.some(row => row.channel === "PUSH_CALL")) {
+        sends.push(...await this.execute(loaded, next, now));
+        next = this.next(loaded, now);
+      }
       if ("at" in next) this.schedule(tx, { ...task, at: next.at > now ? next.at : now }, later);
     });
     for (const send of sends) await send();

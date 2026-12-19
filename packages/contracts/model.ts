@@ -154,7 +154,7 @@ export interface Person {
   /** Spoken-consent time, and a silent duress signal that only central and safety staff may learn of. */
   dpdpConsentAt?: string; duressAt?: string; objectionWithdrawnAt?: string;
   ownPhone: boolean; elderly: boolean;
-  ladder?: { startedAt: string; alternateRequestedAt?: string; handedOffAt?: string; spentPaise: number };
+  ladder?: { startedAt: string; alternateRequestedAt?: string; handedOffAt?: string; spentPaise: number; fastDemoFirstCall?: true };
   version: number;
 }
 export const religions = ["HINDU", "BUDDHIST", "JAIN", "SIKH", "MUSLIM", "CHRISTIAN", "PARSI", "JEWISH", "OTHER", "UNKNOWN"] as const;

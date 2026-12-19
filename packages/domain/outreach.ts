@@ -61,8 +61,9 @@ export function nextAction(input: { person: Person; attempts: ContactAttempt[]; 
     if (contactGuard(attempts, "SMS_HEADSUP", input.consented, settings) && (!headsUp || (last && headsUp.scheduledAt <= last.scheduledAt))) {
       candidates.push({ kind: "SMS_HEADSUP", at: callAt });
     } else {
-      // The heads-up goes 10 minutes before the call it announces.
-      candidates.push({ kind: "PUSH_CALL", at: headsUp && (!last || headsUp.scheduledAt > last.scheduledAt) ? plus(headsUp.scheduledAt, settings.headsUpMinutes) : callAt });
+      // A demo first call can follow an unavailable SMS immediately. Real heads-ups and retries keep their delay.
+      const delay = person.ladder.fastDemoFirstCall && !last && headsUp?.outcome === "NOT_SENT" ? 0 : settings.headsUpMinutes;
+      candidates.push({ kind: "PUSH_CALL", at: headsUp && (!last || headsUp.scheduledAt > last.scheduledAt) ? plus(headsUp.scheduledAt, delay) : callAt });
     }
   }
   if (!person.ladder.alternateRequestedAt) candidates.push({ kind: "ALTERNATE_NUMBER_REQUEST", at: plus(start, 2 * 1440) });

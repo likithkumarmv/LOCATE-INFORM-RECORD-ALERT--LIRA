@@ -78,11 +78,11 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
   const phone = new MockPhone(app, telephony, config.webhookToken, new Proxy({}, { get: (_target, number) => personaFor(String(number)) }));
 
   /** Runs what is due now; a step that fails is put back for the next tick. */
-  async function runDue() {
+  async function runDue(scope?: { org: string; caseId: string }) {
     // Queuing calls nobody can place would use up a heir's two calls; leave the steps waiting instead.
     if (!canCall) return 0;
     let ran = 0;
-    for (const task of await tasks.take(clock())) {
+    for (const task of await tasks.take(clock(), scope)) {
       try {
         const done = await app.inject({ method: "POST", url: "/v1/internal/tasks", headers: { "x-lira-webhook-token": config.webhookToken }, payload: task });
         await tasks.finish(task, done.statusCode < 300);
@@ -378,6 +378,16 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
     }
     const result = await app.inject({ method, url: url.pathname + url.search, headers, ...(hosted ? { remoteAddress: ip } : {}), ...(method !== "GET" ? { payload: await body(request) } : {}) });
     reply(response, result.statusCode, String(result.headers["content-type"] ?? "application/json"), result.rawPayload);
+    if (method === "POST" && config.fastDemoCalls && twilio && result.statusCode === 200) {
+      const match = /^\/v1\/orgs\/([^/]+)\/cases\/([^/]+)\/outreach\/start$/.exec(url.pathname);
+      // The successful API response has already verified assignment and Operator permissions.
+      if (match && Number(result.json().count) > 0) {
+        const scope = { org: match[1]!, caseId: match[2]! };
+        void runDue(scope).catch(() => {
+          console.error("Immediate demo call processing needs retry; queued work is retained");
+        });
+      }
+    }
   }
 
   const server = createServer((request, response) => {

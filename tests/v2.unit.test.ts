@@ -21,8 +21,23 @@ import { MemoryTaskQueue } from "../apps/api/adapters/tasks.js";
 import { Files } from "../apps/api/files.js";
 import { MemoryStore } from "../packages/firebase/store.js";
 import { assertProductionAdapters } from "../apps/api/live.js";
-import type { Person } from "../packages/contracts/model.js";
+import type { ContactAttempt, Person } from "../packages/contracts/model.js";
 import { succession } from "../packages/domain/succession.js";
+import { defaultLadder, nextAction } from "../packages/domain/outreach.js";
+
+test("fast demo only removes the first-call wait after an unsent heads-up", () => {
+  const now = "2026-12-19T08:30:00.000Z";
+  const heir = { ...person("H1", "CHILD", "F"), ladder: { startedAt: now, spentPaise: 25, fastDemoFirstCall: true as const } };
+  const sms: ContactAttempt = { id: "sms", personId: heir.id, channel: "SMS_HEADSUP", scheduledAt: now, outcome: "NOT_SENT", preConsent: true, costPaise: 25 };
+  const input = { person: heir, attempts: [sms], hasNumber: true, consented: false, now, settings: { ...defaultLadder, headsUpMinutes: 1, retryMinutes: 2 } };
+  assert.deepEqual(nextAction(input), { kind: "PUSH_CALL", at: now });
+  assert.deepEqual(nextAction({ ...input, attempts: [{ ...sms, outcome: "DELIVERED" }] }), { kind: "PUSH_CALL", at: "2026-12-19T08:31:00.000Z" });
+  assert.deepEqual(nextAction({ ...input, person: { ...heir, ladder: { startedAt: now, spentPaise: 25 } } }), { kind: "PUSH_CALL", at: "2026-12-19T08:31:00.000Z" });
+  const call: ContactAttempt = { ...sms, id: "call", channel: "PUSH_CALL", outcome: "NO_ANSWER" };
+  assert.deepEqual(nextAction({ ...input, attempts: [sms, call] }), { kind: "PUSH_CALL", at: "2026-12-19T08:32:00.000Z" });
+  assert.notEqual(nextAction({ ...input, attempts: [sms, call, { ...call, id: "retry" }] }).kind, "PUSH_CALL");
+  assert.notEqual(nextAction({ ...input, person: { ...heir, protected: true } }).kind, "PUSH_CALL");
+});
 
 const tokens = (result: ReturnType<typeof succession>) => result.contactList.map(row => row.token);
 

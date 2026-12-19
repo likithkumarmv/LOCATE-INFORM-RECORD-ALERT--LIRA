@@ -53,8 +53,9 @@ export class StoreTaskQueue implements TaskQueue {
   }
   async pending() { return (await this.jobs()).map(row => this.task(row)); }
   /** Leases remain in storage until acknowledged, so a stopped worker can be retried. */
-  async take(now: string) {
-    const due = (await this.jobs()).filter(job => job.at <= now && (!job.leaseUntil || job.leaseUntil <= now)).slice(0, 25);
+  async take(now: string, scope?: { org: string; caseId: string }) {
+    const due = (await this.jobs()).filter(job => job.at <= now && (!job.leaseUntil || job.leaseUntil <= now) &&
+      (!scope || (job.kind === "LADDER" && job.org === scope.org && job.caseId === scope.caseId))).slice(0, 25);
     const claimed: Task[] = [];
     for (const candidate of due) {
       const path = "outreachJobs/" + candidate.id;
