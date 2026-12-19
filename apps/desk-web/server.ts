@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
+import { parseEnv } from "node:util";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { deleteApp } from "firebase-admin/app";
 import { firebaseServices } from "../../packages/firebase/admin.js";
@@ -397,7 +398,17 @@ export async function createDesk({ config, store, auth, accounts }: DeskDeps) {
 }
 
 if (process.argv[1]?.replaceAll("\\", "/").endsWith("desk-web/server.ts")) {
-  const config = loadConfig();
+  const environment = { ...process.env };
+  if (environment.RENDER === "true" && environment.LIRA_MODE === "HOSTED_FIXTURE") {
+    const secret = await readFile("/etc/secrets/lira-lyzr.env", "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return "";
+    });
+    for (const [key, value] of Object.entries(parseEnv(secret))) {
+      if (key === "LIRA_AI_SYNTHETIC_LIVE" || /^LIRA_LYZR_(API_KEY|AGENT_[A-Z_]+)$/.test(key)) environment[key] = value;
+    }
+  }
+  const config = loadConfig(environment);
   const hosted = config.mode === "HOSTED_FIXTURE";
   if (!hosted && config.mode !== "EMULATOR") throw new Error(demoOnly);
   const key = process.env.LIRA_FIREBASE_WEB_API_KEY ?? "", firstAdmin = (process.env.LIRA_ADMIN_EMAIL ?? "").trim().toLowerCase();
