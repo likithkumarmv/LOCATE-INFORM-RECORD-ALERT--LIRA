@@ -32,7 +32,6 @@ const nav: { path: string; label: string; roles: Role[] }[] = [
   { path: "report", label: "navReport", roles: ["CENTRAL_REVIEWER", "SAFETY_LEAD", "ADMIN"] },
   { path: "scripts", label: "navScripts", roles: ["CENTRAL_REVIEWER", "REVIEWER"] },
 ];
-const idleMs = 10 * 60_000;
 
 /** Ctrl+K: jump to a page or a case. A native dialog gives focus trapping and Escape for free. */
 function Palette({ pages, close }: { pages: { path: string; label: string }[]; close: () => void }) {
@@ -117,20 +116,11 @@ function App() {
     const timer = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(timer);
   }, [toast]);
-  const signOut = useCallback((message = "") => {
-    setSession(null); setSeat(undefined); location.hash = ""; setToast(message ? { tone: "info", message, retry: () => setToast(null) } : null);
+  const signOut = useCallback(() => {
+    setSession(null); setSeat(undefined); location.hash = ""; setToast(null);
   }, []);
   // Sign-in tokens last an hour online: go back to the desks instead of showing errors.
   useEffect(() => { const expired = () => signOut(); addEventListener("lira:expired", expired); return () => removeEventListener("lira:expired", expired); }, [signOut]);
-  // Shared desk PCs: sign out after ten idle minutes.
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (session) signOut(lang === "en" ? "Signed out after 10 minutes without use" : "10 ನಿಮಿಷ ಬಳಸದ ಕಾರಣ ಸೈನ್ ಔಟ್ ಆಗಿದೆ"); }, idleMs); };
-    const events = ["pointerdown", "keydown", "scroll"] as const;
-    events.forEach(name => addEventListener(name, arm, { passive: true }));
-    arm();
-    return () => { clearTimeout(timer); events.forEach(name => removeEventListener(name, arm)); };
-  }, [lang, signOut]);
 
   const parts = route.replace(/^#\//, "").split("/").filter(Boolean);
   const languageButton = <button type="button" className="iconbtn" onClick={() => setLang(lang === "en" ? "kn" : "en")}>{lang === "en" ? "ಕನ್ನಡ" : "English"}</button>;
